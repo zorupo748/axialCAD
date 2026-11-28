@@ -73,6 +73,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.toggle.statusbar", "Status Bar", &["Window", "Status Bar"], None),
     ("ui.toggle.cmdline", "Command Line", &["Window", "Command Line"], Some("Cmd+9")),
     ("ui.toggle.viewcube", "ViewCube", &["View", "ViewCube", "On"], None),
+    ("ui.toggle.viewcube_model", "ViewCube Miniature Model", &["View", "ViewCube", "Show Model"], None),
     ("ui.toggle.ucsicon", "UCS Icon", &["View", "UCS Icon", "On"], None),
     ("ui.trackpad.toggle", "Toggle Trackpad Mode", &["View", "Trackpad", "Toggle Pan/Orbit"], None),
     ("ui.trackpad.pan", "Trackpad Pan Mode", &["View", "Trackpad", "Pan"], None),
@@ -394,6 +395,10 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         }
         "ui.toggle.viewcube" => {
             toggle(&mut app.ui.show_viewcube, params);
+            Ok(Value::Null)
+        }
+        "ui.toggle.viewcube_model" => {
+            toggle(&mut app.ui.show_viewcube_model, params);
             Ok(Value::Null)
         }
         "ui.toggle.ucsicon" => {

@@ -50,6 +50,7 @@ pub mod shortcut_menus;
 pub mod theme;
 pub mod thumbnails;
 pub mod viewcube;
+pub mod viewcube_model;
 pub mod vpscale;
 
 pub mod exchange;
@@ -85,6 +86,7 @@ pub struct UiState {
     pub show_status_bar: bool,
     pub show_command_line: bool,
     pub show_viewcube: bool,
+    pub show_viewcube_model: bool,
     pub show_ucs_icon: bool,
     pub show_layer_list: bool,
     /// Keep the system cursor visible over the drawing area (a small crosshair at the centre of the
@@ -214,6 +216,7 @@ impl Default for UiState {
             show_status_bar: true,
             show_command_line: true,
             show_viewcube: true,
+            show_viewcube_model: true,
             show_ucs_icon: true,
             show_layer_list: false,
             system_cursor: std::env::var("CADCRAFT_SYSTEM_CURSOR").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false" | "off")),
