@@ -47,12 +47,12 @@ pub struct ViewCubeWireframe {
     /// For 3D models, segments are centered around the origin and scale to occupy `~75%`
     /// of the cube volume (spanning roughly `[-0.75, 0.75]^3`).
     ///
-    /// For 2D models, segments are laid out as a flat sheet on the bottom face of the cube
-    /// (`z = -0.98`), scaled uniformly to occupy `~75%` of the XY cube extent.
+    /// For 2D models, segments are centered around the origin on the XY plane (`z = 0.0`),
+    /// scaled uniformly to occupy `~75%` of the XY cube extent.
     pub segments: Vec<WireSegment>,
     /// The true 3D bounding box of the extracted geometry in world coordinates (WCS).
     pub bounds: Bounds3,
-    /// Whether the model was classified as 2D (sheet lying on the bottom face).
+    /// Whether the model was classified as 2D (flat model centered on the XY plane at `z = 0.0`).
     pub is_2d: bool,
 }
 
@@ -108,7 +108,7 @@ impl ViewCubeWireframe {
             let scale = target_span / max_dim;
             let center_x = (bounds.min.x + bounds.max.x) * 0.5;
             let center_y = (bounds.min.y + bounds.max.y) * 0.5;
-            let bottom_z = -0.98; // Bottom face of the cube [-1, 1]
+            let bottom_z = 0.0; // Centered at origin of the cube [-1, 1]
 
             for seg in raw_segments {
                 let a = Vec3::new((seg.a.x - center_x) * scale, (seg.a.y - center_y) * scale, bottom_z);
@@ -482,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn test_2d_planar_model_is_sheet_on_bottom_face() {
+    fn test_2d_planar_model_is_centered_in_cube() {
         let mut doc = Drawing::default();
         // A 2D rectangle in XY at Z=0
         let h1 = Handle(1);
@@ -500,11 +500,51 @@ mod tests {
         assert!(wf.is_2d, "Planar Z=0 drawing must be classified as 2D");
         assert_eq!(wf.segments.len(), 2);
         for s in &wf.segments {
-            assert!((s.a.z - (-0.98)).abs() < 1e-6, "2D model segments must lie on the bottom face");
-            assert!((s.b.z - (-0.98)).abs() < 1e-6, "2D model segments must lie on the bottom face");
+            assert_eq!(s.a.z, 0.0, "2D model segments must lie on z = 0");
+            assert_eq!(s.b.z, 0.0, "2D model segments must lie on z = 0");
             assert!(s.a.x >= -0.75 - 1e-6 && s.a.x <= 0.75 + 1e-6);
             assert!(s.a.y >= -0.75 - 1e-6 && s.a.y <= 0.75 + 1e-6);
+            assert!(s.b.x >= -0.75 - 1e-6 && s.b.x <= 0.75 + 1e-6);
+            assert!(s.b.y >= -0.75 - 1e-6 && s.b.y <= 0.75 + 1e-6);
         }
+
+        // Center of the 2D model (bounding box center) must be at the origin (0, 0, 0)
+        let mut seg_bounds = Bounds3::EMPTY;
+        for s in &wf.segments {
+            seg_bounds.add_point(s.a);
+            seg_bounds.add_point(s.b);
+        }
+        let center = (seg_bounds.min + seg_bounds.max) * 0.5;
+        assert!(center.len() < 1e-6, "2D model must be centered at the origin: {center:?}");
+
+        // Elevated sheet (Z = 25.0) that is planar must also end up at z = 0
+        let mut doc_elevated = Drawing::default();
+        doc_elevated.model.push(Entity::new(
+            Handle(3),
+            EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 25.0), b: Vec3::new(10.0, 0.0, 25.0) }),
+        ));
+        doc_elevated.model.push(Entity::new(
+            Handle(4),
+            EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 25.0), b: Vec3::new(10.0, 5.0, 25.0) }),
+        ));
+        let wf_elevated = ViewCubeWireframe::build(&doc_elevated, &doc_elevated.model);
+        assert!(wf_elevated.is_2d, "Planar drawing at Z=25 must be classified as 2D");
+        assert_eq!(wf_elevated.segments.len(), 2);
+        for s in &wf_elevated.segments {
+            assert_eq!(s.a.z, 0.0, "Elevated sheet must project to z = 0");
+            assert_eq!(s.b.z, 0.0, "Elevated sheet must project to z = 0");
+            assert!(s.a.x >= -0.75 - 1e-6 && s.a.x <= 0.75 + 1e-6);
+            assert!(s.a.y >= -0.75 - 1e-6 && s.a.y <= 0.75 + 1e-6);
+            assert!(s.b.x >= -0.75 - 1e-6 && s.b.x <= 0.75 + 1e-6);
+            assert!(s.b.y >= -0.75 - 1e-6 && s.b.y <= 0.75 + 1e-6);
+        }
+        let mut elev_bounds = Bounds3::EMPTY;
+        for s in &wf_elevated.segments {
+            elev_bounds.add_point(s.a);
+            elev_bounds.add_point(s.b);
+        }
+        let elev_center = (elev_bounds.min + elev_bounds.max) * 0.5;
+        assert!(elev_center.len() < 1e-6, "Elevated sheet must be centered at the origin: {elev_center:?}");
     }
 
     #[test]
