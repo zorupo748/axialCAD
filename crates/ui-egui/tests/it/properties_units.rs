@@ -94,10 +94,7 @@ fn leader_properties_no_selection_adjusts_new_leaders_and_rejects_invalid() {
     let mut app = CadApp::new(Session::default(), Services::default());
     app.ui.show_palettes = true;
     // Draw an existing leader with default 2.0 first.
-    let existing = app.run("directrizzr", json!({ "points": [[0, 0], [20, 0]] })).unwrap()["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let existing = app.run("directrizzr", json!({ "points": [[0, 0], [20, 0]] })).unwrap()["handle"].as_str().unwrap().to_string();
 
     let mut h = properties_harness(app);
     // Reads effective metric style value (2.0000), not hardcoded.
@@ -126,14 +123,9 @@ fn leader_properties_no_selection_adjusts_new_leaders_and_rejects_invalid() {
     let EntityKind::MLeader(old_ml) = &d.entity(existing_h).unwrap().kind else { panic!("expected MLeader") };
     assert!((old_ml.arrow_size - 2.0).abs() < 1e-9);
 
-    let created = h.state_mut().run("directrizzr", json!({ "points": [[0, 30], [20, 30]] })).unwrap()["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let created = h.state_mut().run("directrizzr", json!({ "points": [[0, 30], [20, 30]] })).unwrap()["handle"].as_str().unwrap().to_string();
     let created_h = cadcraft_engine::doc::Handle::parse_hex(&created).unwrap();
-    let EntityKind::MLeader(new_ml) = &h.state().session.doc().unwrap().entity(created_h).unwrap().kind else {
-        panic!("expected MLeader")
-    };
+    let EntityKind::MLeader(new_ml) = &h.state().session.doc().unwrap().entity(created_h).unwrap().kind else { panic!("expected MLeader") };
     assert!((new_ml.arrow_size - 12.75).abs() < 1e-9);
 }
 
@@ -164,9 +156,7 @@ fn leader_properties_selected_edits_only_selected_with_undo_redo_and_units() {
     // Undo and redo update the entity and displayed UI field immediately (undo/redo clears selection).
     h.state_mut().run("u", serde_json::Value::Null).unwrap();
     {
-        let EntityKind::MLeader(m1) = &h.state().session.doc().unwrap().entity(handle1).unwrap().kind else {
-            panic!("expected MLeader")
-        };
+        let EntityKind::MLeader(m1) = &h.state().session.doc().unwrap().entity(handle1).unwrap().kind else { panic!("expected MLeader") };
         assert!((m1.arrow_size - 2.0).abs() < 1e-9);
     }
     h.state_mut().run("select", json!({ "handles": [h1.clone()] })).unwrap();
@@ -175,9 +165,7 @@ fn leader_properties_selected_edits_only_selected_with_undo_redo_and_units() {
 
     h.state_mut().run("redo", serde_json::Value::Null).unwrap();
     {
-        let EntityKind::MLeader(m1) = &h.state().session.doc().unwrap().entity(handle1).unwrap().kind else {
-            panic!("expected MLeader")
-        };
+        let EntityKind::MLeader(m1) = &h.state().session.doc().unwrap().entity(handle1).unwrap().kind else { panic!("expected MLeader") };
         assert!((m1.arrow_size - 42.5).abs() < 1e-9);
     }
     h.state_mut().run("select", json!({ "handles": [h1.clone()] })).unwrap();
@@ -207,4 +195,3 @@ fn leader_properties_selected_edits_only_selected_with_undo_redo_and_units() {
     menu_app.start("ui.panel.leaderproperties");
     assert!(menu_app.ui.docking.layout.contains(&cadcraft_ui_egui::docking::Panel::Properties));
 }
-

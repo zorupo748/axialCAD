@@ -209,10 +209,7 @@ impl TriangleMesh {
 
         let report = self.analyze_topology(merge_tol);
         if report.degenerate_faces > 0 {
-            return Err(BrepError::InvalidGeometry(format!(
-                "STL validation failed: {} degenerate triangle(s) detected",
-                report.degenerate_faces
-            )));
+            return Err(BrepError::InvalidGeometry(format!("STL validation failed: {} degenerate triangle(s) detected", report.degenerate_faces)));
         }
         if report.open_edges > 0 {
             return Err(BrepError::InvalidGeometry(format!(
@@ -221,10 +218,7 @@ impl TriangleMesh {
             )));
         }
         if report.non_manifold_edges > 0 {
-            return Err(BrepError::InvalidGeometry(format!(
-                "STL validation failed: {} non-manifold edge(s) detected",
-                report.non_manifold_edges
-            )));
+            return Err(BrepError::InvalidGeometry(format!("STL validation failed: {} non-manifold edge(s) detected", report.non_manifold_edges)));
         }
         if !report.consistent_orientation {
             return Err(BrepError::InvalidGeometry("STL validation failed: inconsistent triangle winding orientation".into()));

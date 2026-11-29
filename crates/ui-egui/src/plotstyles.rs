@@ -40,15 +40,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         let load_path = if is_load { p.get("path").and_then(Value::as_str).map(str::to_string) } else { None };
         match app.run(cmd, p) {
             Ok(res) => {
-                if cmd == "stylesmanager" {
-                    if let Some(n) = res.get("name").and_then(Value::as_str) {
-                        set_temp(ctx, "pstyle_sel", n.to_string());
-                        if is_load {
-                            let msg = format!("Tabla {n} importada correctamente");
-                            set_temp(ctx, "pstyle_banner", Some((true, msg.clone())));
-                            app.set_status(&msg);
-                            app.session.echo(&msg);
-                        }
+                if cmd == "stylesmanager"
+                    && let Some(n) = res.get("name").and_then(Value::as_str)
+                {
+                    set_temp(ctx, "pstyle_sel", n.to_string());
+                    if is_load {
+                        let msg = format!("Tabla {n} importada correctamente");
+                        set_temp(ctx, "pstyle_banner", Some((true, msg.clone())));
+                        app.set_status(&msg);
+                        app.session.echo(&msg);
                     }
                 }
             }
@@ -118,12 +118,14 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             if ui.button(crate::tl!("New STB")).clicked() {
                 action = Some(("stylesmanager", json!({ "action": "new", "name": "new.stb" })));
             }
-            if ui.button(crate::tl!("Import JSON...")).on_hover_text(crate::tl!("Import an axialCAD plot style table (.json) into the drawing")).clicked() {
-                if let Some(pick) = app.services.pick_open.as_ref() {
-                    if let Some(path) = pick(None) {
-                        action = Some(("stylesmanager", json!({ "action": "load", "path": path })));
-                    }
-                }
+            if ui
+                .button(crate::tl!("Import JSON..."))
+                .on_hover_text(crate::tl!("Import an axialCAD plot style table (.json) into the drawing"))
+                .clicked()
+                && let Some(pick) = app.services.pick_open.as_ref()
+                && let Some(path) = pick(None)
+            {
+                action = Some(("stylesmanager", json!({ "action": "load", "path": path })));
             }
             if ui.add_enabled(in_drawing, egui::Button::new(crate::tl!("Delete"))).clicked() {
                 action = Some(("stylesmanager", json!({ "action": "delete", "name": sel })));

@@ -181,11 +181,7 @@ pub fn classify_macos_open_result(status_success: bool, stderr: &str) -> LaunchO
         LaunchOutcome::Success
     } else {
         let trimmed = stderr.trim();
-        LaunchOutcome::Failed(if trimmed.is_empty() {
-            "application failed to open".to_string()
-        } else {
-            trimmed.to_string()
-        })
+        LaunchOutcome::Failed(if trimmed.is_empty() { "application failed to open".to_string() } else { trimmed.to_string() })
     }
 }
 
@@ -201,9 +197,9 @@ pub fn launch_on_macos_with(port: u16, mut launcher: impl FnMut(&str, u16) -> La
         LaunchOutcome::AppNotFound => match launcher("CADCraft", port) {
             LaunchOutcome::Success => Ok(()),
             LaunchOutcome::Failed(err) => Err(std::io::Error::other(format!("could not open CADCraft: {err}"))),
-            LaunchOutcome::AppNotFound => Err(std::io::Error::other(
-                "could not open axialCAD or CADCraft (neither application was found; are they in Applications?)",
-            )),
+            LaunchOutcome::AppNotFound => {
+                Err(std::io::Error::other("could not open axialCAD or CADCraft (neither application was found; are they in Applications?)"))
+            }
         },
     }
 }
@@ -211,9 +207,7 @@ pub fn launch_on_macos_with(port: u16, mut launcher: impl FnMut(&str, u16) -> La
 #[cfg(target_os = "macos")]
 fn default_macos_launcher(app_name: &str, port: u16) -> LaunchOutcome {
     let port_str = port.to_string();
-    let res = std::process::Command::new("open")
-        .args(["-a", app_name, "--args", "--control", &port_str])
-        .output();
+    let res = std::process::Command::new("open").args(["-a", app_name, "--args", "--control", &port_str]).output();
     match res {
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -242,19 +236,13 @@ pub fn launch_app(addr: &str) -> std::io::Result<()> {
 
 /// Open the app with the control port of `addr`, using the given launcher implementation for macOS.
 pub fn launch_app_with(addr: &str, launcher: impl FnMut(&str, u16) -> LaunchOutcome) -> std::io::Result<()> {
-    let port = addr
-        .rsplit(':')
-        .next()
-        .filter(|p| p.parse::<u16>().is_ok())
-        .ok_or_else(|| std::io::Error::other(format!("no port in {addr}")))?;
+    let port = addr.rsplit(':').next().filter(|p| p.parse::<u16>().is_ok()).ok_or_else(|| std::io::Error::other(format!("no port in {addr}")))?;
     let port_num = port.parse::<u16>().map_err(|e| std::io::Error::other(e.to_string()))?;
 
     if cfg!(target_os = "macos") {
         launch_on_macos_with(port_num, launcher)
     } else {
-        Err(std::io::Error::other(format!(
-            "axialCAD is not running; start it with `cadcraft --control {port}`"
-        )))
+        Err(std::io::Error::other(format!("axialCAD is not running; start it with `cadcraft --control {port}`")))
     }
 }
 
@@ -682,24 +670,15 @@ mod tests {
     #[test]
     fn macos_classifier_preserves_error_without_assuming_absence() {
         // 1. Success exit status always yields Success
-        assert_eq!(
-            super::classify_macos_open_result(true, ""),
-            super::LaunchOutcome::Success
-        );
+        assert_eq!(super::classify_macos_open_result(true, ""), super::LaunchOutcome::Success);
 
         // 2. Failure with error message -> Failed preserving observable error
         let failure_err = super::classify_macos_open_result(false, "Gatekeeper blocked app");
-        assert_eq!(
-            failure_err,
-            super::LaunchOutcome::Failed("Gatekeeper blocked app".to_string())
-        );
+        assert_eq!(failure_err, super::LaunchOutcome::Failed("Gatekeeper blocked app".to_string()));
 
         // 3. Failure with empty or generic stderr -> Failed preserving observable error
         // (Never converts failure into AppNotFound because absence across system is not authoritatively demonstrated)
         let failure_generic = super::classify_macos_open_result(false, "");
-        assert_eq!(
-            failure_generic,
-            super::LaunchOutcome::Failed("application failed to open".to_string())
-        );
+        assert_eq!(failure_generic, super::LaunchOutcome::Failed("application failed to open".to_string()));
     }
 }

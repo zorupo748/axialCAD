@@ -25,8 +25,8 @@ pub(crate) fn edge_mode(s: &Session) -> bool {
 }
 /// PROJMODE: 0 None (default), 1 UCS, 2 View.
 pub(crate) fn proj_mode(s: &Session) -> i64 {
-    match s.doc().map(|d| d.header.i64("PROJMODE", 0)) {
-        Ok(mode @ (1 | 2)) => mode,
+    match s.doc().map(|d| d.header.i64("PROJMODE", 0)).unwrap_or_default() {
+        mode @ (1 | 2) => mode,
         _ => 0,
     }
 }

@@ -124,10 +124,7 @@ mod tests {
 
         // 1. Shift+Copy event -> "copybase"
         let raw_shift = egui::RawInput {
-            events: vec![
-                egui::Event::ModifiersChanged(egui::Modifiers { shift: true, ..Default::default() }),
-                egui::Event::Copy,
-            ],
+            events: vec![egui::Event::ModifiersChanged(egui::Modifiers { shift: true, ..Default::default() }), egui::Event::Copy],
             ..Default::default()
         };
         let mut out1 = ctx.run_ui(raw_shift, |_ui| {
@@ -138,10 +135,7 @@ mod tests {
 
         // 2. Regular Copy event -> "copyclip"
         let raw_plain = egui::RawInput {
-            events: vec![
-                egui::Event::ModifiersChanged(egui::Modifiers { shift: false, ..Default::default() }),
-                egui::Event::Copy,
-            ],
+            events: vec![egui::Event::ModifiersChanged(egui::Modifiers { shift: false, ..Default::default() }), egui::Event::Copy],
             ..Default::default()
         };
         let mut out2 = ctx.run_ui(raw_plain, |_ui| {

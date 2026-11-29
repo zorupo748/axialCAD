@@ -1,9 +1,9 @@
 //! Diagnostic instrumentation for cursor transition issues.
 //! Active only when `AXIALCAD_DEBUG_CURSOR=1` is set in the environment.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 use egui::{Context, CursorIcon, Pos2, Rect};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 static EVENT_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
@@ -95,14 +95,7 @@ pub fn trace_inside(
     });
 }
 
-pub fn trace_cmdline_grip(
-    ctx: &Context,
-    bar: Rect,
-    lines: Option<Rect>,
-    grip: Rect,
-    ptr: Option<Pos2>,
-    on_grip: bool,
-) {
+pub fn trace_cmdline_grip(ctx: &Context, bar: Rect, lines: Option<Rect>, grip: Rect, ptr: Option<Pos2>, on_grip: bool) {
     with_state(|s| {
         if s.last_on_grip != Some(on_grip) {
             let hdr = header(ctx);
@@ -145,7 +138,12 @@ pub fn trace_vnav_start(ctx: &Context, is_orbit: bool, anchor: Pos2, virt: Pos2)
         let ppp = ctx.pixels_per_point();
         eprintln!(
             "{hdr} VNAV_START: is_orbit={is_orbit} anchor_pts=({:.1},{:.1}) anchor_px=({:.1},{:.1}) virt_pts=({:.1},{:.1}) ppp={ppp:.2}",
-            anchor.x, anchor.y, anchor.x * ppp, anchor.y * ppp, virt.x, virt.y
+            anchor.x,
+            anchor.y,
+            anchor.x * ppp,
+            anchor.y * ppp,
+            virt.x,
+            virt.y
         );
         s.last_vnav = Some(true);
     });

@@ -101,7 +101,7 @@ fn text_in_ucs_view_preserves_plane_and_extrusion() {
     assert!(ent.common.extrusion.near(view_dir, 1e-6), "Extrusion {:?} must match view dir {:?}", ent.common.extrusion, view_dir);
     if let EntityKind::Text(t) = &ent.kind {
         // Strokes in 3D should be perpendicular to view_dir
-        let strokes = cadcraft_render::text_strokes_3d(&doc, t, ent.common.extrusion);
+        let strokes = cadcraft_render::text_strokes_3d(doc, t, ent.common.extrusion);
         assert!(!strokes.is_empty(), "Text must generate 3D strokes");
         for stroke in &strokes {
             for seg in stroke.windows(2) {
@@ -129,7 +129,7 @@ fn text_in_inclined_ucs_preserves_plane() {
     if let EntityKind::Text(t) = &ent.kind {
         // Insertion point on YZ plane has X ~ 0
         assert!(t.insert.x.abs() < 1e-6);
-        let strokes = cadcraft_render::text_strokes_3d(&doc, t, ent.common.extrusion);
+        let strokes = cadcraft_render::text_strokes_3d(doc, t, ent.common.extrusion);
         assert!(!strokes.is_empty());
         for stroke in &strokes {
             for seg in stroke.windows(2) {

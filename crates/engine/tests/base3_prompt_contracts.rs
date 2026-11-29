@@ -39,10 +39,13 @@ fn pedit_prompt() -> Prompt {
     let mut s = Session::new();
     s.script("PLINE 2,3 5,4\n\n").unwrap();
     let handle = s.doc().unwrap().model.last().unwrap().handle;
-    s.doc_mut().unwrap().modify_entity(handle, |e| {
-        let cadcraft_doc::EntityKind::LwPolyline(p) = &mut e.kind else { panic!("expected polyline") };
-        p.elevation = POINT.z;
-    }).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(handle, |e| {
+            let cadcraft_doc::EntityKind::LwPolyline(p) = &mut e.kind else { panic!("expected polyline") };
+            p.elevation = POINT.z;
+        })
+        .unwrap();
     s.start("pedit").unwrap();
     s.input(Input::Point(POINT.xy())).unwrap();
     s.input(Input::Keyword("Edit vertex".into())).unwrap();
@@ -59,8 +62,12 @@ fn lisp_prompt() -> Prompt {
 #[test]
 fn base3_excluded_prompts_keep_their_planar_contracts() {
     for (name, prompt) in [
-        ("OFFSET", offset_prompt()), ("ARRAYRECT", array_prompt()), ("PLINE", drawing_prompt()),
-        ("DIMLINEAR", dimension_prompt()), ("PEDIT", pedit_prompt()), ("getpoint", lisp_prompt()),
+        ("OFFSET", offset_prompt()),
+        ("ARRAYRECT", array_prompt()),
+        ("PLINE", drawing_prompt()),
+        ("DIMLINEAR", dimension_prompt()),
+        ("PEDIT", pedit_prompt()),
+        ("getpoint", lisp_prompt()),
     ] {
         assert!(!prompt.spatial_point, "{name}");
         assert_eq!(prompt.base, Some(Vec2::new(2.0, 3.0)), "{name}: {}", prompt.message);

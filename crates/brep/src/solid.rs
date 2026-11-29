@@ -304,10 +304,7 @@ impl BrepSolid {
 
     /// Compute volume by fine tessellation divergence theorem.
     pub fn volume(&self) -> Result<f64, BrepError> {
-        let mesh = self
-            .triangulate(0.02)
-            .or_else(|_| self.triangulate(0.1))
-            .or_else(|_| self.triangulate(0.25))?;
+        let mesh = self.triangulate(0.02).or_else(|_| self.triangulate(0.1)).or_else(|_| self.triangulate(0.25))?;
         Ok(mesh.signed_volume().abs())
     }
 

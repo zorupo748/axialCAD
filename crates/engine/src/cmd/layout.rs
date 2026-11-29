@@ -825,13 +825,10 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         None => space.tab_name().to_string(),
     };
     let pages = sheets.as_ref().map_or(1, Vec::len);
-    let table_name = opts
-        .get("plotStyleTable")
-        .and_then(Value::as_str)
-        .or_else(|| match &space {
-            Space::Paper(n) => s.doc().ok()?.layout(n).map(|l| l.page.plot_style_table.as_str()),
-            _ => None,
-        });
+    let table_name = opts.get("plotStyleTable").and_then(Value::as_str).or_else(|| match &space {
+        Space::Paper(n) => s.doc().ok()?.layout(n).map(|l| l.page.plot_style_table.as_str()),
+        _ => None,
+    });
     let table_warning = if let Some(tbl) = table_name {
         if !tbl.is_empty() && !cadcraft_doc::no_plot_style_table(tbl) && cadcraft_doc::plot_style_table(s.doc()?, tbl).is_none() {
             Some(format!(
@@ -1343,10 +1340,10 @@ mod tests {
         s.execute("mview", &json!({"p1": [1, 1], "p2": [5, 4]})).unwrap();
         let (vh, _) = viewports(&s, "Layout1").into_iter().find(|(_, v)| v.id != 1).unwrap();
         s.execute("vpclip", &json!({"handle": vh.hex(), "points": [[1, 1], [4, 1], [4, 3], [1, 3]]})).unwrap();
-        let old = match &s.doc().unwrap().entity(vh).unwrap().kind {
-            EntityKind::Viewport(v) => v.clip.unwrap(),
-            _ => unreachable!(),
+        let EntityKind::Viewport(v) = &s.doc().unwrap().entity(vh).unwrap().kind else {
+            panic!("expected Viewport");
         };
+        let old = v.clip.unwrap();
         let result = s.execute("vpclip", &json!({"handle": vh.hex(), "points": [[2, 2], [6, 2], [6, 5], [2, 5]]})).unwrap();
         let new = Handle::parse_hex(result["clip"].as_str().unwrap()).unwrap();
         assert_ne!(new, old);
@@ -1368,10 +1365,10 @@ mod tests {
         s.execute("mview", &json!({"p1": [1, 1], "p2": [5, 4]})).unwrap();
         let (vh, _) = viewports(&s, "Layout1").into_iter().find(|(_, v)| v.id != 1).unwrap();
         s.execute("vpclip", &json!({"handle": vh.hex(), "points": [[1, 1], [4, 1], [4, 3], [1, 3]]})).unwrap();
-        let old = match &s.doc().unwrap().entity(vh).unwrap().kind {
-            EntityKind::Viewport(v) => v.clip.unwrap(),
-            _ => unreachable!(),
+        let EntityKind::Viewport(v) = &s.doc().unwrap().entity(vh).unwrap().kind else {
+            panic!("expected Viewport");
         };
+        let old = v.clip.unwrap();
 
         s.execute("mview", &json!({"p1": [7, 1], "p2": [11, 4]})).unwrap();
         let other = viewports(&s, "Layout1").into_iter().find(|(h, v)| *h != vh && v.id != 1).unwrap().0;

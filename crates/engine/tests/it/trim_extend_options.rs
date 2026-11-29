@@ -1556,7 +1556,7 @@ fn trim_successive_cuts_circle_none_ucs_view_identical() {
             .iter()
             .find(|e| matches!(e.kind, EntityKind::Arc(_)))
             .map(|e| e.handle)
-            .expect(&format!("remaining arc must exist after cut 1 for mode {mode}"));
+            .unwrap_or_else(|| panic!("remaining arc must exist after cut 1 for mode {mode}"));
 
         // Cut 2: remaining bottom semicircle (pick at (0, -10))
         let pick2 = Vec3::new(0.0, -10.0, 0.0);
@@ -1600,7 +1600,7 @@ fn trim_successive_cuts_line_none_ucs_view_identical() {
             .iter()
             .find(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.near(Vec3::new(10.0, 0.0, 0.0), 1e-6)))
             .map(|e| e.handle)
-            .expect(&format!("segment 10..30 must exist for mode {mode}"));
+            .unwrap_or_else(|| panic!("segment 10..30 must exist for mode {mode}"));
 
         // Cut 2: trim segment 20..30 (pick at (25, 0))
         let pick2 = Vec3::new(25.0, 0.0, 0.0);
@@ -1617,7 +1617,7 @@ fn trim_successive_cuts_line_none_ucs_view_identical() {
                 |e| matches!(&e.kind, EntityKind::Line(l) if l.a.near(Vec3::new(10.0, 0.0, 0.0), 1e-6) && l.b.near(Vec3::new(20.0, 0.0, 0.0), 1e-6)),
             )
             .map(|e| e.handle)
-            .expect(&format!("middle segment 10..20 must exist for mode {mode}"));
+            .unwrap_or_else(|| panic!("middle segment 10..20 must exist for mode {mode}"));
 
         // Cut 3: trim remaining middle segment 10..20 (pick at (15, 0))
         // Its endpoints (10, 0) and (20, 0) both lie on cutting edges.

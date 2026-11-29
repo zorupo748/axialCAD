@@ -2,24 +2,24 @@
 //! - Loading via `stylesmanager load`
 //! - Disappearance of missing plot style table warning once loaded
 //! - Verification of numerical lineweights and colors:
-//!     Normal          -> preserves object/layer color & lineweight (never forces hairline 0.0)
-//!     Pen_Thin        -> #000000 black, 0.20 mm (0.567 pt)
-//!     Pen_Medium      -> #000000 black, 0.40 mm (1.134 pt)
-//!     Pen_Thick       -> #000000 black, 0.80 mm (2.268 pt)
-//!     Pen_Medium_Dup  -> second style with identical properties (0.40 mm, black)
-//!     Pen_Custom_Red  -> #FF0000 red, 0.50 mm (1.417 pt)
+//!   Normal          -> preserves object/layer color & lineweight (never forces hairline 0.0)
+//!   Pen_Thin        -> #000000 black, 0.20 mm (0.567 pt)
+//!   Pen_Medium      -> #000000 black, 0.40 mm (1.134 pt)
+//!   Pen_Thick       -> #000000 black, 0.80 mm (2.268 pt)
+//!   Pen_Medium_Dup  -> second style with identical properties (0.40 mm, black)
+//!   Pen_Custom_Red  -> #FF0000 red, 0.50 mm (1.417 pt)
 //! - Precedence: entity direct override vs layer plot style
 //! - Persistence across DXF saveas / reopen
 //!
 //! Note: Templates used here are ASCII DXF serialized with .dwt extension.
 
-use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use cadcraft_doc::PageSetup;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use serde_json::json;
+use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn setup_io() {
     set_io(IoHooks {
@@ -249,12 +249,16 @@ fn test_all_styles_and_precedence() {
     s.execute("plotstyle", &json!({ "handles": [h_override], "name": "Normal" })).unwrap();
 
     let path_pdf = test_dir.join("test_all_styles.pdf");
-    s.execute("plot", &json!({
-        "deviceEquivalent": "pdf",
-        "plotStyleTable": "test_named_styles.stb",
-        "compress": false,
-        "path": path_pdf.to_str().unwrap()
-    })).unwrap();
+    s.execute(
+        "plot",
+        &json!({
+            "deviceEquivalent": "pdf",
+            "plotStyleTable": "test_named_styles.stb",
+            "compress": false,
+            "path": path_pdf.to_str().unwrap()
+        }),
+    )
+    .unwrap();
 
     let bytes = fs::read(&path_pdf).unwrap();
     let text = String::from_utf8_lossy(&bytes);

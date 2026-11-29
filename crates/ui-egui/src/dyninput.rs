@@ -328,6 +328,47 @@ impl OptionsMenu {
     }
 }
 
+/// Number of coordinate components currently present in the buffer.
+pub fn component_count(text: &str, frame: &Frame) -> usize {
+    let Some(e) = parse(text, frame) else { return 1 };
+    if e.split_z {
+        3
+    } else if e.split {
+        2
+    } else {
+        1
+    }
+}
+
+/// Update a specific component field in the buffer string.
+pub fn update_component_field(buffer: &str, field_idx: usize, ch: Option<char>, backspace: bool) -> String {
+    let t = buffer.trim();
+    let (prefix, rest) = if let Some(r) = t.strip_prefix("@*") {
+        ("@*", r)
+    } else if let Some(r) = t.strip_prefix("*@") {
+        ("*@", r)
+    } else if let Some(r) = t.strip_prefix('@') {
+        ("@", r)
+    } else if let Some(r) = t.strip_prefix('#') {
+        ("#", r)
+    } else if let Some(r) = t.strip_prefix('*') {
+        ("*", r)
+    } else {
+        ("", t)
+    };
+
+    let sep = if rest.contains('<') { '<' } else { ',' };
+    let mut parts: Vec<String> = rest.split(sep).map(str::to_string).collect();
+    if field_idx < parts.len() {
+        if backspace {
+            parts[field_idx].pop();
+        } else if let Some(c) = ch {
+            parts[field_idx].push(c);
+        }
+    }
+    format!("{prefix}{}", parts.join(&sep.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,45 +637,4 @@ mod tests {
         assert_eq!(tab_separator("10,20,", &f), None);
         assert!(can_lock_second("10,20,30", &f));
     }
-}
-
-/// Number of coordinate components currently present in the buffer.
-pub fn component_count(text: &str, frame: &Frame) -> usize {
-    let Some(e) = parse(text, frame) else { return 1 };
-    if e.split_z {
-        3
-    } else if e.split {
-        2
-    } else {
-        1
-    }
-}
-
-/// Update a specific component field in the buffer string.
-pub fn update_component_field(buffer: &str, field_idx: usize, ch: Option<char>, backspace: bool) -> String {
-    let t = buffer.trim();
-    let (prefix, rest) = if let Some(r) = t.strip_prefix("@*") {
-        ("@*", r)
-    } else if let Some(r) = t.strip_prefix("*@") {
-        ("*@", r)
-    } else if let Some(r) = t.strip_prefix('@') {
-        ("@", r)
-    } else if let Some(r) = t.strip_prefix('#') {
-        ("#", r)
-    } else if let Some(r) = t.strip_prefix('*') {
-        ("*", r)
-    } else {
-        ("", t)
-    };
-
-    let sep = if rest.contains('<') { '<' } else { ',' };
-    let mut parts: Vec<String> = rest.split(sep).map(str::to_string).collect();
-    if field_idx < parts.len() {
-        if backspace {
-            parts[field_idx].pop();
-        } else if let Some(c) = ch {
-            parts[field_idx].push(c);
-        }
-    }
-    format!("{prefix}{}", parts.join(&sep.to_string()))
 }

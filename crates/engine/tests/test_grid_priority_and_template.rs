@@ -93,7 +93,7 @@ fn test_template_loads_with_grid_off_and_limits_ref_height() {
 
     // 2. Estado efectivo en Session y drafting_settings
     let ds = s.drafting_settings();
-    assert_eq!(ds.gridmode, false, "drafting_settings().gridmode debe ser false al crear desde la plantilla");
+    assert!(!ds.gridmode, "drafting_settings().gridmode debe ser false al crear desde la plantilla");
     assert!((s.state().unwrap().ref_height - 297.0).abs() < 1.0, "ref_height inicial debe inicializarse al encuadre de límites (297.0)");
 
     let _ = fs::remove_dir_all(&test_dir);
@@ -112,7 +112,7 @@ fn test_template_with_grid_on_loads_with_grid_on() {
 
     let d = s.doc().unwrap();
     assert_eq!(d.header.grid_mode(), Some(true));
-    assert_eq!(s.drafting_settings().gridmode, true);
+    assert!(s.drafting_settings().gridmode);
 
     let _ = fs::remove_dir_all(&test_dir);
 }
@@ -128,8 +128,8 @@ fn test_manual_toggle_and_save_reopen_persists_grid_without_altering_snap() {
     s.settings.snapmode = true;
     s.execute("grid", &json!({ "on": false })).unwrap();
 
-    assert_eq!(s.settings.gridmode, false);
-    assert_eq!(s.settings.snapmode, true, "Cambiar GRID no debe tocar SNAPMODE");
+    assert!(!s.settings.gridmode);
+    assert!(s.settings.snapmode, "Cambiar GRID no debe tocar SNAPMODE");
     assert_eq!(s.doc().unwrap().header.grid_mode(), Some(false));
 
     // Guardar en DXF
@@ -141,7 +141,7 @@ fn test_manual_toggle_and_save_reopen_persists_grid_without_altering_snap() {
     s2.execute("open", &json!({ "path": tmp_dxf.to_str().unwrap() })).unwrap();
 
     assert_eq!(s2.doc().unwrap().header.grid_mode(), Some(false));
-    assert_eq!(s2.drafting_settings().gridmode, false);
+    assert!(!s2.drafting_settings().gridmode);
 
     let _ = fs::remove_dir_all(&test_dir);
 }
@@ -153,38 +153,38 @@ fn test_grid_sync_across_new_open_switch_close_without_inheriting_or_changing_sn
     s.settings.snapmode = true;
 
     // Doc 0 (inicial): rejilla activa
-    assert_eq!(s.settings.gridmode, true);
-    assert_eq!(s.drafting_settings().gridmode, true);
+    assert!(s.settings.gridmode);
+    assert!(s.drafting_settings().gridmode);
 
     // Abrir Doc 1 con rejilla desactivada
     let mut d_off = Drawing::new_metric();
     d_off.header.set_grid_mode(false);
     let idx_off = s.open_drawing(d_off, "DocOff", None);
     assert_eq!(s.active, idx_off);
-    assert_eq!(s.settings.gridmode, false);
-    assert_eq!(s.drafting_settings().gridmode, false);
+    assert!(!s.settings.gridmode);
+    assert!(!s.drafting_settings().gridmode);
     assert_eq!(cadcraft_engine::sysvars::get(&s, "GRIDMODE"), Some(json!(0)));
-    assert_eq!(s.settings.snapmode, true, "SNAPMODE no debe alterarse");
+    assert!(s.settings.snapmode, "SNAPMODE no debe alterarse");
 
     // Cambiar de vuelta a Doc 0 mediante document.switch -> debe sincronizar gridmode = true
     s.execute("document.switch", &json!({ "index": 0 })).unwrap();
-    assert_eq!(s.settings.gridmode, true);
-    assert_eq!(s.drafting_settings().gridmode, true);
+    assert!(s.settings.gridmode);
+    assert!(s.drafting_settings().gridmode);
     assert_eq!(cadcraft_engine::sysvars::get(&s, "GRIDMODE"), Some(json!(1)));
 
     // Volver a Doc 1 (grid OFF) y crear un nuevo dibujo en blanco -> no debe heredar grid OFF
     s.execute("document.switch", &json!({ "index": idx_off })).unwrap();
-    assert_eq!(s.settings.gridmode, false);
+    assert!(!s.settings.gridmode);
     let idx_new = s.new_drawing(true);
     assert_eq!(s.active, idx_new);
-    assert_eq!(s.settings.gridmode, true, "Un dibujo nuevo en blanco no debe heredar gridmode=false del documento anterior");
-    assert_eq!(s.drafting_settings().gridmode, true);
+    assert!(s.settings.gridmode, "Un dibujo nuevo en blanco no debe heredar gridmode=false del documento anterior");
+    assert!(s.drafting_settings().gridmode);
 
     // Activar Doc 1 (grid OFF) y cerrarlo -> el documento que queda activo (idx_new) tiene grid ON
     s.execute("document.switch", &json!({ "index": idx_off })).unwrap();
-    assert_eq!(s.settings.gridmode, false);
+    assert!(!s.settings.gridmode);
     s.execute("close", &json!({ "index": idx_off })).unwrap();
-    assert_eq!(s.settings.gridmode, true, "Cerrar el documento sin rejilla debe sincronizar el estado con el documento que queda activo");
-    assert_eq!(s.drafting_settings().gridmode, true);
-    assert_eq!(s.settings.snapmode, true);
+    assert!(s.settings.gridmode, "Cerrar el documento sin rejilla debe sincronizar el estado con el documento que queda activo");
+    assert!(s.drafting_settings().gridmode);
+    assert!(s.settings.snapmode);
 }

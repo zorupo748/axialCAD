@@ -217,6 +217,7 @@ pub struct CanvasState {
     /// Milliseconds spent converting the display list to vertex data (last rebuild).
     pub mesh_ms: f64,
     pub rect: Option<Rect>,
+    pub zlock_btn_rect: Option<Rect>,
     pub xf: Option<Xf>,
     pub hover: Option<Handle>,
     pub snap: Option<SnapHit>,
@@ -1119,16 +1120,22 @@ fn screen_entity_point(app: &CadApp, xf: &Xf, at: Pos2) -> cadcraft_engine::Resu
         Some((at.distance(start + delta * t), a + (b - a) * f64::from(t)))
     };
     let nearest = |points: &[Vec3]| {
-        points.windows(2).filter_map(|pair| {
-            let [a, b] = pair else { return None };
-            projection(*a, *b)
-        }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p)
+        points
+            .windows(2)
+            .filter_map(|pair| {
+                let [a, b] = pair else { return None };
+                projection(*a, *b)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| p)
     };
     let point3 = if let Some(e) = handle.and_then(|h| app.session.doc().ok()?.entity(h)) {
         match &e.kind {
-            cadcraft_doc::EntityKind::Line(line) => Some(projection(line.a, line.b).ok_or_else(|| {
-                cadcraft_engine::EngineError::Other("Degenerate projection: the line projects to a point in this view.".into())
-            })?.1),
+            cadcraft_doc::EntityKind::Line(line) => Some(
+                projection(line.a, line.b)
+                    .ok_or_else(|| cadcraft_engine::EngineError::Other("Degenerate projection: the line projects to a point in this view.".into()))?
+                    .1,
+            ),
             cadcraft_doc::EntityKind::Circle(circle) => {
                 let mut points = circle.sample_points_3d(e.common.extrusion, 64);
                 if let Some(first) = points.first().copied() {
@@ -1236,9 +1243,7 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                 let points = arc.sample_points_3d(e.common.extrusion, 64);
                 draw_spatial_polyline(painter, xf, &points, stroke, look.is_some_and(|look| look.dashed));
             }
-            cadcraft_doc::EntityKind::Circle(c)
-                if c.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) =>
-            {
+            cadcraft_doc::EntityKind::Circle(c) if c.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let pts3 = c.sample_points_3d(e.common.extrusion, 64);
                 let screen_pts: Vec<Pos2> = pts3.into_iter().map(|p| xf.to_screen3(p)).collect();
                 if screen_pts.len() >= 2 {
@@ -1249,18 +1254,14 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                     }
                 }
             }
-            cadcraft_doc::EntityKind::LwPolyline(pl)
-                if pl.elevation.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) =>
-            {
+            cadcraft_doc::EntityKind::LwPolyline(pl) if pl.elevation.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let pts3 = spatial_lwpolyline_path(pl, e.common.extrusion, 1.0 / xf.scale.max(1e-12));
                 draw_spatial_polyline(painter, xf, &pts3, stroke, look.is_some_and(|l| l.dashed));
             }
             cadcraft_doc::EntityKind::Polyline3d(pl) if pl.is_spatial() => {
                 draw_spatial_polyline(painter, xf, &pl.path_3d(), stroke, look.is_some_and(|l| l.dashed));
             }
-            cadcraft_doc::EntityKind::Text(text)
-                if text.insert.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) =>
-            {
+            cadcraft_doc::EntityKind::Text(text) if text.insert.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let strokes = cadcraft_render::text_strokes_3d(&st.doc, text, e.common.extrusion);
                 for s in strokes {
                     let screen_pts: Vec<Pos2> = s.into_iter().map(|p| xf.to_screen3(p)).collect();
@@ -1274,9 +1275,7 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                 let transparency = if app.session.settings.transparency_display {
                     match e.common.transparency {
                         cadcraft_doc::Transparency::Percent(p) => p.min(90),
-                        cadcraft_doc::Transparency::ByLayer => {
-                            st.doc.layer(&e.common.layer).map_or(0, |l| l.transparency.min(90))
-                        }
+                        cadcraft_doc::Transparency::ByLayer => st.doc.layer(&e.common.layer).map_or(0, |l| l.transparency.min(90)),
                         cadcraft_doc::Transparency::ByBlock => 0,
                     }
                 } else {
@@ -1290,9 +1289,7 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                 let transparency = if app.session.settings.transparency_display {
                     match e.common.transparency {
                         cadcraft_doc::Transparency::Percent(p) => p.min(90),
-                        cadcraft_doc::Transparency::ByLayer => {
-                            st.doc.layer(&e.common.layer).map_or(0, |l| l.transparency.min(90))
-                        }
+                        cadcraft_doc::Transparency::ByLayer => st.doc.layer(&e.common.layer).map_or(0, |l| l.transparency.min(90)),
                         cadcraft_doc::Transparency::ByBlock => 0,
                     }
                 } else {
@@ -1307,15 +1304,7 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
     }
 }
 
-fn draw_face3d(
-    painter: &egui::Painter,
-    xf: &Xf,
-    f: &cadcraft_doc::Face3d,
-    stroke: Stroke,
-    is_conceptual: bool,
-    color: Color32,
-    alpha: u8,
-) {
+fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, stroke: Stroke, is_conceptual: bool, color: Color32, alpha: u8) {
     let c = &f.corners;
     let is_triangle = c[2] == c[3];
     if is_conceptual {
@@ -1368,11 +1357,10 @@ fn draw_face3d(
 const CREASE_ANGLE_DOT_HEURISTIC: f64 = 0.866_025_403_784_438_6;
 
 fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
-    let quantize = |v: Vec3| -> (i64, i64, i64) {
-        ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64)
-    };
+    let quantize = |v: Vec3| -> (i64, i64, i64) { ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64) };
 
-    let is_smooth_curved = s.recipe.features.iter().any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
+    let is_smooth_curved =
+        s.recipe.features.iter().any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
 
     struct EdgeRecord {
         p1: Vec3,
@@ -1380,8 +1368,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
         normals: Vec<Vec3>,
     }
 
-    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), EdgeRecord> =
-        std::collections::HashMap::new();
+    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), EdgeRecord> = std::collections::HashMap::new();
 
     for f in &s.faces {
         let c = &f.corners;
@@ -1408,11 +1395,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                 continue;
             }
             let key = if q1 < q2 { (q1, q2) } else { (q2, q1) };
-            let rec = edges.entry(key).or_insert_with(|| EdgeRecord {
-                p1,
-                p2,
-                normals: Vec::with_capacity(2),
-            });
+            let rec = edges.entry(key).or_insert_with(|| EdgeRecord { p1, p2, normals: Vec::with_capacity(2) });
             if rec.normals.len() < 8 {
                 rec.normals.push(normal);
             }
@@ -1453,9 +1436,8 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                             has_back = true;
                         }
 
-                        for j in (i + 1)..rec.normals.len() {
-                            let nj = rec.normals[j];
-                            if ni.dot(nj) < CREASE_ANGLE_DOT_HEURISTIC {
+                        for nj in rec.normals.iter().skip(i + 1) {
+                            if ni.dot(*nj) < CREASE_ANGLE_DOT_HEURISTIC {
                                 is_crease = true;
                                 break;
                             }
@@ -1465,13 +1447,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                         }
                     }
 
-                    if is_crease {
-                        true
-                    } else if view_dir.len() > 1e-6 && has_front && has_back {
-                        true
-                    } else {
-                        false
-                    }
+                    is_crease || (view_dir.len() > 1e-6 && has_front && has_back)
                 }
             }
         };
@@ -1585,9 +1561,7 @@ pub(crate) fn build_3d_mesh(
         let transparency = if session.settings.transparency_display {
             match e.common.transparency {
                 cadcraft_doc::Transparency::Percent(p) => p.min(90),
-                cadcraft_doc::Transparency::ByLayer => {
-                    st.doc.layer(&e.common.layer).map_or(0, |l| l.transparency.min(90))
-                }
+                cadcraft_doc::Transparency::ByLayer => st.doc.layer(&e.common.layer).map_or(0, |l| l.transparency.min(90)),
                 cadcraft_doc::Transparency::ByBlock => 0,
             }
         } else {
@@ -1614,16 +1588,16 @@ pub(crate) fn build_3d_mesh(
                         let b = ((f32::from(color_b) * factor).clamp(0.0, 255.0)) as u8;
                         let fill_col = crate::gpu::premultiplied_u8([r, g, b], alpha);
 
-                        let p0 = [ (c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32 ];
-                        let p1 = [ (c[1].x - origin.x) as f32, (c[1].y - origin.y) as f32, (c[1].z - origin.z) as f32 ];
-                        let p2 = [ (c[2].x - origin.x) as f32, (c[2].y - origin.y) as f32, (c[2].z - origin.z) as f32 ];
+                        let p0 = [(c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32];
+                        let p1 = [(c[1].x - origin.x) as f32, (c[1].y - origin.y) as f32, (c[1].z - origin.z) as f32];
+                        let p2 = [(c[2].x - origin.x) as f32, (c[2].y - origin.y) as f32, (c[2].z - origin.z) as f32];
 
                         crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
                         crate::gpu::push_vertex3d(&mut m.tris, p1, fill_col);
                         crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
 
                         if !is_triangle {
-                            let p3 = [ (c[3].x - origin.x) as f32, (c[3].y - origin.y) as f32, (c[3].z - origin.z) as f32 ];
+                            let p3 = [(c[3].x - origin.x) as f32, (c[3].y - origin.y) as f32, (c[3].z - origin.z) as f32];
                             crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
                             crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
                             crate::gpu::push_vertex3d(&mut m.tris, p3, fill_col);
@@ -1638,8 +1612,8 @@ pub(crate) fn build_3d_mesh(
                         let p1 = c[i];
                         let p2 = c[next];
                         if p1 != p2 {
-                            let rel1 = [ (p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32 ];
-                            let rel2 = [ (p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32 ];
+                            let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
+                            let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
                             crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
                             crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
                         }
@@ -1669,16 +1643,16 @@ pub(crate) fn build_3d_mesh(
                         let b = ((f32::from(color_b) * factor).clamp(0.0, 255.0)) as u8;
                         let fill_col = crate::gpu::premultiplied_u8([r, g, b], alpha);
 
-                        let p0 = [ (c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32 ];
-                        let p1 = [ (c[1].x - origin.x) as f32, (c[1].y - origin.y) as f32, (c[1].z - origin.z) as f32 ];
-                        let p2 = [ (c[2].x - origin.x) as f32, (c[2].y - origin.y) as f32, (c[2].z - origin.z) as f32 ];
+                        let p0 = [(c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32];
+                        let p1 = [(c[1].x - origin.x) as f32, (c[1].y - origin.y) as f32, (c[1].z - origin.z) as f32];
+                        let p2 = [(c[2].x - origin.x) as f32, (c[2].y - origin.y) as f32, (c[2].z - origin.z) as f32];
 
                         crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
                         crate::gpu::push_vertex3d(&mut m.tris, p1, fill_col);
                         crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
 
                         if !is_triangle {
-                            let p3 = [ (c[3].x - origin.x) as f32, (c[3].y - origin.y) as f32, (c[3].z - origin.z) as f32 ];
+                            let p3 = [(c[3].x - origin.x) as f32, (c[3].y - origin.y) as f32, (c[3].z - origin.z) as f32];
                             crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
                             crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
                             crate::gpu::push_vertex3d(&mut m.tris, p3, fill_col);
@@ -1688,31 +1662,29 @@ pub(crate) fn build_3d_mesh(
                 // 2. Classified edges
                 let edges = classify_solid_edges(s, view_dir);
                 for (p1, p2) in edges {
-                    let rel1 = [ (p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32 ];
-                    let rel2 = [ (p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32 ];
+                    let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
+                    let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
                     crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
                     crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
                 }
             }
             cadcraft_doc::EntityKind::Line(l) if l.a.z != 0.0 || l.b.z != 0.0 => {
-                let rel1 = [ (l.a.x - origin.x) as f32, (l.a.y - origin.y) as f32, (l.a.z - origin.z) as f32 ];
-                let rel2 = [ (l.b.x - origin.x) as f32, (l.b.y - origin.y) as f32, (l.b.z - origin.z) as f32 ];
+                let rel1 = [(l.a.x - origin.x) as f32, (l.a.y - origin.y) as f32, (l.a.z - origin.z) as f32];
+                let rel2 = [(l.b.x - origin.x) as f32, (l.b.y - origin.y) as f32, (l.b.z - origin.z) as f32];
                 crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
                 crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
             }
-            cadcraft_doc::EntityKind::Circle(c)
-                if c.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) =>
-            {
+            cadcraft_doc::EntityKind::Circle(c) if c.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let pts3 = c.sample_points_3d(e.common.extrusion, 64);
                 for seg in pts3.windows(2) {
-                    let rel1 = [ (seg[0].x - origin.x) as f32, (seg[0].y - origin.y) as f32, (seg[0].z - origin.z) as f32 ];
-                    let rel2 = [ (seg[1].x - origin.x) as f32, (seg[1].y - origin.y) as f32, (seg[1].z - origin.z) as f32 ];
+                    let rel1 = [(seg[0].x - origin.x) as f32, (seg[0].y - origin.y) as f32, (seg[0].z - origin.z) as f32];
+                    let rel2 = [(seg[1].x - origin.x) as f32, (seg[1].y - origin.y) as f32, (seg[1].z - origin.z) as f32];
                     crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
                     crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
                 }
                 if let (Some(first), Some(last)) = (pts3.first(), pts3.last()) {
-                    let rel1 = [ (last.x - origin.x) as f32, (last.y - origin.y) as f32, (last.z - origin.z) as f32 ];
-                    let rel2 = [ (first.x - origin.x) as f32, (first.y - origin.y) as f32, (first.z - origin.z) as f32 ];
+                    let rel1 = [(last.x - origin.x) as f32, (last.y - origin.y) as f32, (last.z - origin.z) as f32];
+                    let rel2 = [(first.x - origin.x) as f32, (first.y - origin.y) as f32, (first.z - origin.z) as f32];
                     crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
                     crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
                 }
@@ -1721,23 +1693,19 @@ pub(crate) fn build_3d_mesh(
                 let points = arc.sample_points_3d(e.common.extrusion, 64);
                 push_3d_polyline(&mut m.lines, origin, &points, edge_col);
             }
-            cadcraft_doc::EntityKind::LwPolyline(pl)
-                if pl.elevation.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) =>
-            {
+            cadcraft_doc::EntityKind::LwPolyline(pl) if pl.elevation.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let pts3 = spatial_lwpolyline_path(pl, e.common.extrusion, session.pixel_size());
                 push_3d_polyline(&mut m.lines, origin, &pts3, edge_col);
             }
             cadcraft_doc::EntityKind::Polyline3d(pl) if pl.is_spatial() => {
                 push_3d_polyline(&mut m.lines, origin, &pl.path_3d(), edge_col);
             }
-            cadcraft_doc::EntityKind::Text(text)
-                if text.insert.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) =>
-            {
+            cadcraft_doc::EntityKind::Text(text) if text.insert.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let strokes = cadcraft_render::text_strokes_3d(&st.doc, text, e.common.extrusion);
                 for s in strokes {
                     for seg in s.windows(2) {
-                        let rel1 = [ (seg[0].x - origin.x) as f32, (seg[0].y - origin.y) as f32, (seg[0].z - origin.z) as f32 ];
-                        let rel2 = [ (seg[1].x - origin.x) as f32, (seg[1].y - origin.y) as f32, (seg[1].z - origin.z) as f32 ];
+                        let rel1 = [(seg[0].x - origin.x) as f32, (seg[0].y - origin.y) as f32, (seg[0].z - origin.z) as f32];
+                        let rel2 = [(seg[1].x - origin.x) as f32, (seg[1].y - origin.y) as f32, (seg[1].z - origin.z) as f32];
                         crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
                         crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
                     }
@@ -1750,12 +1718,7 @@ pub(crate) fn build_3d_mesh(
     m
 }
 
-pub(crate) fn draw_spatial_gpu(
-    c: &mut CanvasState,
-    session: &cadcraft_engine::Session,
-    painter: &egui::Painter,
-    xf: &Xf,
-) {
+pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::Session, painter: &egui::Painter, xf: &Xf) {
     let cam = session.camera();
     let is_conceptual = session.settings.vscurrent.eq_ignore_ascii_case("conceptual");
     let target = cam.target;
@@ -1795,10 +1758,13 @@ pub(crate) fn draw_spatial_gpu(
     }
 
     let depth_range = {
-        let extents_span = session.state().map(|st| {
-            let bb = st.doc.extents(&space);
-            (bb.max - bb.min).len()
-        }).unwrap_or(1000.0);
+        let extents_span = session
+            .state()
+            .map(|st| {
+                let bb = st.doc.extents(&space);
+                (bb.max - bb.min).len()
+            })
+            .unwrap_or(1000.0);
         let view_span = (xf.rect.width().max(xf.rect.height()) as f64 / xf.scale.max(1e-6)) * 4.0;
         extents_span.max(view_span).max(2000.0) as f32
     };
@@ -2970,10 +2936,7 @@ fn resolve_point_before_apparent_snap(
     let continuation_offset = if is_auto_oblique_line { 0.0 } else { app.session.drawing_plane_offset_for(prompt_base3) };
     let fixed_plane = prompt.and_then(|prompt| prompt.point_plane);
     let shifted_ucs = if spatial && !is_world_ucs && !app.session.drawing_plane_offset_is_manual() {
-        prompt_base3.map(|base| cadcraft_geom::UcsFrame {
-            origin: ucs.origin + ucs.z_axis * ucs.to_local(base).z,
-            ..ucs
-        })
+        prompt_base3.map(|base| cadcraft_geom::UcsFrame { origin: ucs.origin + ucs.z_axis * ucs.to_local(base).z, ..ucs })
     } else {
         None
     };
@@ -2990,8 +2953,13 @@ fn resolve_point_before_apparent_snap(
         } else {
             xf.to_world3_with_offset(hp, plane, continuation_offset)
         };
-        let r2 = if spatial { pp.map_or(raw_world, Vec3::xy) }
-            else if line_prompt { pp.map_or(raw_world, |p| plane.coordinates(p)) } else { raw_world };
+        let r2 = if spatial {
+            pp.map_or(raw_world, Vec3::xy)
+        } else if line_prompt {
+            pp.map_or(raw_world, |p| plane.coordinates(p))
+        } else {
+            raw_world
+        };
         (pp, r2)
     };
     let prompt_point = |p: Vec2| {
@@ -3002,7 +2970,9 @@ fn resolve_point_before_apparent_snap(
                     cadcraft_geom::DrawingPlane::XZ => Vec3::Y,
                     cadcraft_geom::DrawingPlane::YZ => Vec3::X,
                 }
-            } else { ucs.z_axis };
+            } else {
+                ucs.z_axis
+            };
             let flat = p.to3(origin.z);
             if normal.z.abs() > 1e-9 {
                 flat - Vec3::Z * ((flat - origin).dot(normal) / normal.z)
@@ -3024,12 +2994,19 @@ fn resolve_point_before_apparent_snap(
         && e.first_locked().is_some()
     {
         let dyn_continuation_offset = app.session.drawing_plane_offset_for(prompt_base3);
-        let dyn_plane_point = if spatial || fixed_plane.is_some() { plane_point } else { xf.to_world3_with_offset(hp, plane, dyn_continuation_offset) };
+        let dyn_plane_point =
+            if spatial || fixed_plane.is_some() { plane_point } else { xf.to_world3_with_offset(hp, plane, dyn_continuation_offset) };
         if (spatial || line_prompt) && dyn_plane_point.is_none() && !(app.cmd.second_locked() && e.second_value().is_some()) {
             app.canvas.parallel_plane_warning = true;
             return None;
         }
-        let dyn_raw2 = if spatial || fixed_plane.is_some() { raw2 } else if line_prompt { dyn_plane_point.map_or(raw_world, |p| plane.coordinates(p)) } else { raw_world };
+        let dyn_raw2 = if spatial || fixed_plane.is_some() {
+            raw2
+        } else if line_prompt {
+            dyn_plane_point.map_or(raw_world, |p| plane.coordinates(p))
+        } else {
+            raw_world
+        };
         let eff = crate::dyninput::constrain(&e, &f, dyn_raw2, app.cmd.second_locked());
         app.canvas.snap = None;
         app.canvas.track = None;
@@ -3077,7 +3054,9 @@ fn resolve_point_before_apparent_snap(
             && let Some(hit3d) = snap::snap_3d_endpoints(&st.doc, &st.edit_space(), &cam, q, ap_cam, osmode & snap_modes_3d, cycle_idx)
         {
             let p3 = hit3d.point3.unwrap_or_else(|| Vec3::new(hit3d.point.x, hit3d.point.y, 0.0));
-            let at2 = if spatial { p3.xy() } else if !is_world_ucs {
+            let at2 = if spatial {
+                p3.xy()
+            } else if !is_world_ucs {
                 ucs.to_local(p3).xy()
             } else if line_prompt {
                 plane.coordinates(p3)
@@ -3121,7 +3100,16 @@ fn resolve_point_before_apparent_snap(
             && let Some(p3) = hit.point3
             && (spatial || line_prompt || fixed_plane.is_some())
         {
-            return Some((if spatial { p3.xy() } else if line_prompt { plane.coordinates(p3) } else { ucs.to_local(p3).xy() }, p3));
+            return Some((
+                if spatial {
+                    p3.xy()
+                } else if line_prompt {
+                    plane.coordinates(p3)
+                } else {
+                    ucs.to_local(p3).xy()
+                },
+                p3,
+            ));
         } else {
             prompt_point(eff)
         };
@@ -3206,7 +3194,9 @@ fn resolve_point_before_apparent_snap(
     match plane_point {
         Some(p3) => {
             app.canvas.parallel_plane_warning = false;
-            let pt2 = if spatial { p3.xy() } else if !is_world_ucs {
+            let pt2 = if spatial {
+                p3.xy()
+            } else if !is_world_ucs {
                 ucs.to_local(p3).xy()
             } else if line_prompt {
                 plane.coordinates(p3)
@@ -3464,15 +3454,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             app.canvas.pinch_diag_active = true;
             let now = std::time::Instant::now();
             app.canvas.pinch_diag_start = Some(now);
-            let time_since_pointer_ms = app.canvas.last_pointer_move_time
-                .map(|t| now.duration_since(t).as_millis())
-                .unwrap_or(0);
+            let time_since_pointer_ms = app.canvas.last_pointer_move_time.map(|t| now.duration_since(t).as_millis()).unwrap_or(0);
             let msg = format!(
                 "[PINCH_DIAG] START | dt_since_last_ptr_move={}ms ptr_events_before={} inside={} on_menu={}",
-                time_since_pointer_ms,
-                app.canvas.pointer_motion_count_before_gesture,
-                inside,
-                on_menu
+                time_since_pointer_ms, app.canvas.pointer_motion_count_before_gesture, inside, on_menu
             );
             log::info!(target: "cadcraft_ui_egui::pinch", "{msg}");
             if std::env::var_os("CADCRAFT_NAV_DEBUG").is_some() || std::env::var_os("CADCRAFT_DEBUG").is_some() {
@@ -3482,9 +3467,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     } else if app.canvas.pinch_diag_active {
         app.canvas.pinch_diag_active = false;
-        let duration_ms = app.canvas.pinch_diag_start
-            .map(|t| std::time::Instant::now().duration_since(t).as_millis())
-            .unwrap_or(0);
+        let duration_ms = app.canvas.pinch_diag_start.map(|t| std::time::Instant::now().duration_since(t).as_millis()).unwrap_or(0);
         let msg = format!("[PINCH_DIAG] END | duration={}ms", duration_ms);
         log::info!(target: "cadcraft_ui_egui::pinch", "{msg}");
         if std::env::var_os("CADCRAFT_NAV_DEBUG").is_some() || std::env::var_os("CADCRAFT_DEBUG").is_some() {
@@ -3558,10 +3541,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
 
     let wheel = ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, rect.height()));
-    if chosen_action == "none"
-        && !app.canvas.scroll_pans
-        && wheel != 0.0
-    {
+    if chosen_action == "none" && !app.canvas.scroll_pans && wheel != 0.0 {
         if inside && !on_menu {
             if let Some(hp) = hover_pos {
                 // Zoom with the mouse wheel about the cursor, each notch at once.
@@ -3575,6 +3555,22 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         } else {
             chosen_action = "ignored";
             action_reason = if !inside { "wheel_outside_canvas" } else { "wheel_blocked_on_menu" };
+        }
+    }
+
+    let egui_zoom = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
+    if chosen_action == "none" && (egui_zoom - 1.0).abs() > 1e-4 {
+        if inside && !on_menu {
+            if let Some(hp) = hover_pos {
+                let c = rect.center();
+                let q = Vec2::new(f64::from(hp.x - c.x) / scale, -f64::from(hp.y - c.y) / scale);
+                let _ = app.session.zoom_about_camera(f64::from(egui_zoom), q);
+                chosen_action = "zoom";
+                action_reason = "egui_zoom_gesture";
+            }
+        } else {
+            chosen_action = "ignored";
+            action_reason = if !inside { "zoom_outside_canvas" } else { "zoom_blocked_on_menu" };
         }
     }
 
@@ -3596,16 +3592,21 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         let should_log = touch_started
             || touch_ended
             || app.canvas.last_diag_action != Some(chosen_action)
-            || app.canvas.last_diag_time.map_or(true, |t| now.duration_since(t).as_millis() >= 250);
+            || app.canvas.last_diag_time.is_none_or(|t| now.duration_since(t).as_millis() >= 250);
 
         if should_log {
             app.canvas.last_diag_time = Some(now);
             app.canvas.last_diag_action = Some(chosen_action);
             let msg = format!(
                 "[NAV_DIAG] backend={backend} dev={dev_str} ev={ev_str} unit={unit_str} delta=({:.1},{:.1}) shift={is_shift} ctrl={is_ctrl} inside={inside} on_menu={on_menu} action={chosen_action} reason=\"{action_reason}\" target=[{:.2},{:.2},{:.2}] az={:.1}° el={:.1}° h={:.1}",
-                delta.x, delta.y,
-                cam.target.x, cam.target.y, cam.target.z,
-                cam.azimuth.to_degrees(), cam.elevation.to_degrees(), cam.height
+                delta.x,
+                delta.y,
+                cam.target.x,
+                cam.target.y,
+                cam.target.z,
+                cam.azimuth.to_degrees(),
+                cam.elevation.to_degrees(),
+                cam.height
             );
             log::info!(target: "cadcraft_ui_egui::nav", "{msg}");
             if std::env::var_os("CADCRAFT_NAV_DEBUG").is_some() || std::env::var_os("CADCRAFT_DEBUG").is_some() {
@@ -3627,7 +3628,17 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         let button_held = middle_down || (app.session.orbit_active() && primary_down);
         let viewport_ok = vnav.doc_uid == doc_uid && vnav.viewport_rect == rect && rect.width() >= 10.0 && rect.height() >= 10.0;
         if !focused || escape_pressed || !button_held || !viewport_ok {
-            let reason = if !focused { "lost_focus" } else if escape_pressed { "escape_pressed" } else if !button_held { "button_released" } else if !viewport_ok { "viewport_invalid" } else { "other" };
+            let reason = if !focused {
+                "lost_focus"
+            } else if escape_pressed {
+                "escape_pressed"
+            } else if !button_held {
+                "button_released"
+            } else if !viewport_ok {
+                "viewport_invalid"
+            } else {
+                "other"
+            };
             crate::debug_cursor::trace_vnav_release(ui.ctx(), reason);
             release_virtual_nav_mode(ui.ctx(), &mut app.canvas, !focused);
         }
@@ -3648,14 +3659,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         let hp = hover_pos.unwrap_or_else(|| rect.center());
         let margin = egui::vec2((rect.width() * 0.25).min(16.0), (rect.height() * 0.25).min(16.0));
         let anchor_pos = rect.shrink2(margin).clamp(hp);
-        app.canvas.virtual_nav = Some(VirtualNavState {
-            is_orbit,
-            virtual_pos: hp,
-            anchor_pos,
-            viewport_rect: rect,
-            doc_uid,
-            using_relative: false,
-        });
+        app.canvas.virtual_nav = Some(VirtualNavState { is_orbit, virtual_pos: hp, anchor_pos, viewport_rect: rect, doc_uid, using_relative: false });
         app.canvas.pan_last = Some(hp);
         crate::debug_cursor::trace_vnav_start(ui.ctx(), is_orbit, anchor_pos, hp);
         crate::debug_cursor::trace_local_cursor_req(ui.ctx(), "canvas::nav_start", egui::CursorIcon::None);
@@ -3896,7 +3900,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.session.pending_window = None;
         app.canvas.drag_window = false;
     }
-    let pressed_primary = pressed_primary && !app.session.in_script && !app.canvas.height_adjust && !offset_adjust_confirmed && !picked && !hatch_dialog && !idle_dbl;
+    let pressed_primary =
+        pressed_primary && !app.session.in_script && !app.canvas.height_adjust && !offset_adjust_confirmed && !picked && !hatch_dialog && !idle_dbl;
     let pressed_secondary = pressed_secondary && !app.session.in_script;
     if app.session.in_script {
         app.canvas.selection_window = None;
@@ -5298,11 +5303,7 @@ fn draw_ucs_icon(app: &CadApp, p: &egui::Painter, rect: Rect, hovered: bool) {
     let cam = app.session.camera();
     let is_world = ucs.is_world();
     const UCS_HOVER_COLOR: Color32 = Color32::from_rgb(255, 215, 0); // Yellow/gold hover confirmation
-    let st = if hovered {
-        Stroke::new(2.0, UCS_HOVER_COLOR)
-    } else {
-        Stroke::new(1.0, t.canvas_ink)
-    };
+    let st = if hovered { Stroke::new(2.0, UCS_HOVER_COLOR) } else { Stroke::new(1.0, t.canvas_ink) };
 
     if is_world && cam.is_plan() {
         p.line_segment([o, o + vec2(60.0, 0.0)], st);
@@ -5322,9 +5323,7 @@ fn draw_ucs_icon(app: &CadApp, p: &egui::Painter, rect: Rect, hovered: bool) {
     }
 
     // 3D projected UCS icon
-    let proj_dir = |v: Vec3| -> Vec2 {
-        Vec2::new(v.dot(cam.right_dir()), -v.dot(cam.up_dir()))
-    };
+    let proj_dir = |v: Vec3| -> Vec2 { Vec2::new(v.dot(cam.right_dir()), -v.dot(cam.up_dir())) };
     let arm_len = 50.0;
     let f = egui::FontId::proportional(12.0);
 
@@ -5378,12 +5377,7 @@ fn draw_candidate_ucs_triad(app: &CadApp, p: &egui::Painter, xf: &Xf, _rect: Rec
         let cursor_screen = xf.to_screen3(cursor3);
         if cursor_screen.x.is_finite() && cursor_screen.y.is_finite() {
             let guide_col = Color32::from_rgb(0xff, 0xd7, 0x00); // Gold
-            p.extend(egui::Shape::dashed_line(
-                &[origin_screen, cursor_screen],
-                Stroke::new(1.8, guide_col),
-                6.0,
-                4.0,
-            ));
+            p.extend(egui::Shape::dashed_line(&[origin_screen, cursor_screen], Stroke::new(1.8, guide_col), 6.0, 4.0));
             p.circle_filled(cursor_screen, 3.5, guide_col);
             p.circle_stroke(cursor_screen, 4.5, Stroke::new(1.0, Color32::BLACK));
         }
@@ -5402,13 +5396,7 @@ fn draw_candidate_ucs_triad(app: &CadApp, p: &egui::Painter, xf: &Xf, _rect: Rec
 
     // Badge label "SCP candidato"
     let badge_pos = origin_screen + vec2(10.0, 12.0);
-    p.text(
-        badge_pos,
-        egui::Align2::LEFT_TOP,
-        crate::tl!("SCP candidato"),
-        egui::FontId::proportional(10.5),
-        Color32::from_rgb(0xff, 0xd7, 0x00),
-    );
+    p.text(badge_pos, egui::Align2::LEFT_TOP, crate::tl!("SCP candidato"), egui::FontId::proportional(10.5), Color32::from_rgb(0xff, 0xd7, 0x00));
 
     // Project each axis arm (X = Red, Y = Green, Z = Blue)
     let axes = [
@@ -6018,7 +6006,17 @@ mod hatch_pick_tests {
                 let a = Vec3::new(-4.0, 1.0, 30.0);
                 let b = Vec3::new(4.0, 1.0, 30.0);
                 let target = app.session.add_entity(EntityKind::Line(Line { a, b })).unwrap();
-                let point = Vec3::new(-2.0, 5.0, if snapped { 20.0 } else if manual { 10.0 } else { 30.0 });
+                let point = Vec3::new(
+                    -2.0,
+                    5.0,
+                    if snapped {
+                        20.0
+                    } else if manual {
+                        10.0
+                    } else {
+                        30.0
+                    },
+                );
                 if snapped {
                     app.session.settings.osmode = cadcraft_engine::snap::mode::END;
                     app.session.add_entity(EntityKind::Line(Line { a: point, b: point + Vec3::Y * 3.0 })).unwrap();
@@ -6058,14 +6056,12 @@ mod hatch_pick_tests {
 
         #[test]
         fn one_shot_end_retains_the_other_elevation_for_stretch_and_move() {
-            use cadcraft_doc::{EntityKind, Line};
             use super::super::{store_cursor_resolution, submit_canvas_point};
+            use cadcraft_doc::{EntityKind, Line};
 
-            for (mode, point) in [
-                ("grip stretch", Vec3::new(-2.0, 5.0, 20.0)),
-                ("grip move", Vec3::new(-4.0, 1.0, 20.0)),
-                ("move", Vec3::new(-2.0, 5.0, 20.0)),
-            ] {
+            for (mode, point) in
+                [("grip stretch", Vec3::new(-2.0, 5.0, 20.0)), ("grip move", Vec3::new(-4.0, 1.0, 20.0)), ("move", Vec3::new(-2.0, 5.0, 20.0))]
+            {
                 let mut app = app_on_plane(DrawingPlane::XY, 0.0);
                 app.session.set_drawing_plane_offset_automatic();
                 let a = Vec3::new(-4.0, 1.0, 30.0);
@@ -6256,15 +6252,16 @@ mod hatch_pick_tests {
             assert!(cursor.1.near(center + Vec3::X * 2.0, 1e-5));
             super::super::store_cursor_resolution(&mut app, Some(cursor));
             let preview = app.session.preview(cursor.0);
-            let circle = preview.iter().find_map(|e| match &e.kind {
-                cadcraft_doc::EntityKind::Circle(c) => Some(c.clone()),
-                _ => None,
-            }).unwrap();
+            let circle = preview
+                .iter()
+                .find_map(|e| match &e.kind {
+                    cadcraft_doc::EntityKind::Circle(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .unwrap();
             assert!((circle.radius - 2.0).abs() < 1e-5);
             super::super::submit_canvas_point(&mut app, cursor.1).unwrap();
-            assert!(app.session.doc().unwrap().model.iter().any(|e| {
-                matches!(&e.kind, cadcraft_doc::EntityKind::Circle(c) if *c == circle)
-            }));
+            assert!(app.session.doc().unwrap().model.iter().any(|e| { matches!(&e.kind, cadcraft_doc::EntityKind::Circle(c) if *c == circle) }));
         }
 
         #[test]
@@ -6920,8 +6917,12 @@ mod hatch_pick_tests {
         struct SpatialProbe(cadcraft_engine::Prompt);
 
         impl cadcraft_engine::Interactive for SpatialProbe {
-            fn name(&self) -> &'static str { "SPATIALPROBE" }
-            fn prompt(&self, _: &Session) -> cadcraft_engine::Prompt { self.0.clone() }
+            fn name(&self) -> &'static str {
+                "SPATIALPROBE"
+            }
+            fn prompt(&self, _: &Session) -> cadcraft_engine::Prompt {
+                self.0.clone()
+            }
             fn input(&mut self, _: &mut Session, _: Input) -> cadcraft_engine::Result<cadcraft_engine::Step> {
                 Ok(cadcraft_engine::Step::Continue)
             }
@@ -6987,8 +6988,8 @@ mod hatch_pick_tests {
 
         #[test]
         fn trim_none_oblique_auto_cuts_pointer_drawn_lines_and_circles_on_xy() {
-            use cadcraft_doc::EntityKind;
             use super::super::{screen_entity_point, store_cursor_resolution, submit_canvas_point};
+            use cadcraft_doc::EntityKind;
 
             for (circle, noise) in [(false, 0.0), (true, 0.0), (false, 1e-6), (true, 1e-6)] {
                 let mut app = app_on_plane(DrawingPlane::XY, 0.0);
@@ -7409,9 +7410,12 @@ mod hatch_pick_tests {
         let at = app.canvas.xf.unwrap().to_screen3(Vec3::new(-2.0, 0.0, 10.0));
         frame(&mut app, vec![egui::Event::PointerMoved(at)], 0.1);
         assert_eq!(app.session.cursor_entity_point.map(|(handle, _, _)| handle), Some(raised));
-        assert!(app.session.preview(app.session.cursor).iter().any(|entity| {
-            matches!(&entity.kind, cadcraft_doc::EntityKind::Line(line) if line.a.z == 10.0 && line.b.z == 10.0)
-        }));
+        assert!(
+            app.session
+                .preview(app.session.cursor)
+                .iter()
+                .any(|entity| { matches!(&entity.kind, cadcraft_doc::EntityKind::Line(line) if line.a.z == 10.0 && line.b.z == 10.0) })
+        );
         let button =
             |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
         frame(&mut app, vec![button(true), button(false)], 0.2);
@@ -7480,7 +7484,7 @@ mod hatch_pick_tests {
             .expect("surviving semicircle");
         assert_eq!((kept.center, kept.radius, kept.start, kept.end), (center, 5.0, removed.end, removed.start));
         let mesh = super::build_3d_mesh(&app.session, Vec3::ZERO, app.session.camera().view_dir(), false, None);
-        let vertices = mesh.lines.chunks_exact(crate::gpu::VERTEX3D_SIZE);
+        let (vertices, _) = mesh.lines.as_chunks::<{ crate::gpu::VERTEX3D_SIZE }>();
         let mut arc_vertices = 0;
         for vertex in vertices {
             let coord = |axis| f32::from_le_bytes(vertex[axis..axis + 4].try_into().unwrap());
@@ -7593,7 +7597,7 @@ mod hatch_pick_tests {
 
                 if *mode == "button" {
                     // Enable the command-local vertical mode through the real status-bar control.
-                    let zlock_btn_pos = egui::pos2(1062.0, 987.0);
+                    let zlock_btn_pos = app.canvas.zlock_btn_rect.map_or(egui::pos2(1028.0, 987.5), |r| r.center());
                     println!("Frame {}: Clicking V-LOCK button at {:?}", frame_id.get(), zlock_btn_pos);
                     frame(&mut app, vec![egui::Event::PointerMoved(zlock_btn_pos)]);
                     frame(&mut app, vec![button(zlock_btn_pos, true), button(zlock_btn_pos, false)]);
@@ -8554,11 +8558,16 @@ mod hatch_pick_tests {
 
         // 1. Define an inclined UCS:
         // Origin: (0, 0, 5), X axis: (10, 0, 5), Y point: (0, 10, 15)
-        app.session.execute("ucs.3point", &serde_json::json!({
-            "origin": [0.0, 0.0, 5.0],
-            "x_axis": [10.0, 0.0, 5.0],
-            "y_pt": [0.0, 10.0, 15.0],
-        })).unwrap();
+        app.session
+            .execute(
+                "ucs.3point",
+                &serde_json::json!({
+                    "origin": [0.0, 0.0, 5.0],
+                    "x_axis": [10.0, 0.0, 5.0],
+                    "y_pt": [0.0, 10.0, 15.0],
+                }),
+            )
+            .unwrap();
 
         let ucs = app.session.ucs();
         assert!(!ucs.is_world(), "UCS must be active and non-world");
@@ -8592,12 +8601,8 @@ mod hatch_pick_tests {
             out.textures_delta.clear();
         };
 
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        };
+        let button =
+            |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
 
         // Zoom extents so pt1 and pt2 are in view, then render initial frame
         app.session.zoom_extents().unwrap();
@@ -8692,32 +8697,20 @@ mod hatch_pick_tests {
             let b1 = bottom_ring[next];
             let t1 = top_ring[next];
             let t0 = top_ring[i];
-            faces.push(cadcraft_doc::Face3d {
-                corners: [b0, b1, t1, t0],
-                hidden_edges: 0,
-            });
+            faces.push(cadcraft_doc::Face3d { corners: [b0, b1, t1, t0], hidden_edges: 0 });
         }
         // Top and bottom cap faces (fan from center)
         let center_bottom = Vec3::new(0.0, 0.0, 0.0);
         let center_top = Vec3::new(0.0, 0.0, h);
         for i in 0..n {
             let next = (i + 1) % n;
-            faces.push(cadcraft_doc::Face3d {
-                corners: [center_bottom, bottom_ring[next], bottom_ring[i], bottom_ring[i]],
-                hidden_edges: 0,
-            });
-            faces.push(cadcraft_doc::Face3d {
-                corners: [center_top, top_ring[i], top_ring[next], top_ring[next]],
-                hidden_edges: 0,
-            });
+            faces.push(cadcraft_doc::Face3d { corners: [center_bottom, bottom_ring[next], bottom_ring[i], bottom_ring[i]], hidden_edges: 0 });
+            faces.push(cadcraft_doc::Face3d { corners: [center_top, top_ring[i], top_ring[next], top_ring[next]], hidden_edges: 0 });
         }
 
         // 1. Procedural solid with FeatureOp::Extrusion (faceted solid)
         let mut rec1 = cadcraft_doc::Recipe::new();
-        rec1.add_feature(1, cadcraft_doc::FeatureOp::Extrusion {
-            profile: bottom_ring.clone(),
-            direction: Vec3::new(0.0, 0.0, h),
-        });
+        rec1.add_feature(1, cadcraft_doc::FeatureOp::Extrusion { profile: bottom_ring.clone(), direction: Vec3::new(0.0, 0.0, h) });
         let mut faceted_solid = cadcraft_doc::Solid3d::new(rec1);
         faceted_solid.faces = faces.clone();
 
@@ -8729,33 +8722,26 @@ mod hatch_pick_tests {
         for i in 0..n {
             let b = bottom_ring[i];
             let t = top_ring[i];
-            let found = edges.iter().any(|(p1, p2)| {
-                (p1.near(b, 1e-4) && p2.near(t, 1e-4)) || (p1.near(t, 1e-4) && p2.near(b, 1e-4))
-            });
+            let found = edges.iter().any(|(p1, p2)| (p1.near(b, 1e-4) && p2.near(t, 1e-4)) || (p1.near(t, 1e-4) && p2.near(b, 1e-4)));
             assert!(found, "Lateral edge {} (dihedral 22.5 deg <= 30 deg) must be preserved for faceted solid", i);
         }
 
         // 2. Analytic smooth cylinder with the same mesh:
         let mut rec2 = cadcraft_doc::Recipe::new();
-        rec2.add_feature(1, cadcraft_doc::FeatureOp::Cylinder {
-            center: center_bottom,
-            radius: r,
-            height: h,
-            axis: Vec3::Z,
-        });
+        rec2.add_feature(1, cadcraft_doc::FeatureOp::Cylinder { center: center_bottom, radius: r, height: h, axis: Vec3::Z });
         let mut smooth_solid = cadcraft_doc::Solid3d::new(rec2);
         smooth_solid.faces = faces;
 
         let smooth_edges = super::classify_solid_edges(&smooth_solid, view_dir);
         // For smooth cylinder, interior lateral edges (not silhouette and dihedral 22.5 deg <= 30 deg)
         // are treated as discretization facets and omitted, while silhouettes and caps are preserved.
-        let lateral_edges_count = (0..n).filter(|&i| {
-            let b = bottom_ring[i];
-            let t = top_ring[i];
-            smooth_edges.iter().any(|(p1, p2)| {
-                (p1.near(b, 1e-4) && p2.near(t, 1e-4)) || (p1.near(t, 1e-4) && p2.near(b, 1e-4))
+        let lateral_edges_count = (0..n)
+            .filter(|&i| {
+                let b = bottom_ring[i];
+                let t = top_ring[i];
+                smooth_edges.iter().any(|(p1, p2)| (p1.near(b, 1e-4) && p2.near(t, 1e-4)) || (p1.near(t, 1e-4) && p2.near(b, 1e-4)))
             })
-        }).count();
+            .count();
         assert!(lateral_edges_count < n, "Smooth cylinder must not draw all discretization facet edges");
         assert!(lateral_edges_count >= 2, "Smooth cylinder must retain silhouette lateral edges");
     }
@@ -8773,11 +8759,7 @@ mod hatch_pick_tests {
         // 1. WGPU 3D mesh route (`build_3d_mesh`) must contain 4 closed 3D segments (8 vertices * 16 bytes) with true Z
         let mesh = super::build_3d_mesh(&app.session, origin, cam_swiso.view_dir(), false, None);
         assert_eq!(mesh.lines.len(), 8 * 16, "Closed 4-point 3D polyline must emit 4 line segments (8 vertices)");
-        let zs: Vec<f32> = mesh
-            .lines
-            .chunks_exact(16)
-            .map(|c| f32::from_le_bytes([c[8], c[9], c[10], c[11]]) + origin.z as f32)
-            .collect();
+        let zs: Vec<f32> = mesh.lines.as_chunks::<16>().0.iter().map(|c| f32::from_le_bytes([c[8], c[9], c[10], c[11]]) + origin.z as f32).collect();
         assert!(zs.iter().any(|&z| (z - 25.0).abs() < 1e-3), "Mesh vertices must preserve Z=25: {zs:?}");
         assert!(zs.iter().any(|&z| (z - 10.0).abs() < 1e-3), "Mesh vertices must preserve Z=10: {zs:?}");
 
@@ -8805,10 +8787,7 @@ mod hatch_pick_tests {
         // Vertex index 1 is (20, 0, 25); its screen position must differ from flattened (20, 0, 0)
         let projected_3d = screen_paths[0][1];
         let projected_ground = xf_swiso.to_screen3(Vec3::new(20.0, 0.0, 0.0));
-        assert!(
-            projected_3d.distance(projected_ground) > 5.0,
-            "Spatial vertex at Z=25 must not collapse onto Z=0 ground projection"
-        );
+        assert!(projected_3d.distance(projected_ground) > 5.0, "Spatial vertex at Z=25 must not collapse onto Z=0 ground projection");
 
         // Orbit to SEISO and confirm projection shifts cleanly
         app.session.execute("view.seiso", &serde_json::json!({})).unwrap();
@@ -8817,10 +8796,7 @@ mod hatch_pick_tests {
         let st2 = app.session.state().unwrap();
         let ent2 = st2.doc.model.iter().next().unwrap();
         let orbited_paths = super::screen_entity_polylines(&st2.doc, ent2, &xf_seiso);
-        assert!(
-            orbited_paths[0][1].distance(projected_3d) > 5.0,
-            "3D polyline projection must change when orbiting camera"
-        );
+        assert!(orbited_paths[0][1].distance(projected_3d) > 5.0, "3D polyline projection must change when orbiting camera");
     }
 
     #[test]
@@ -8895,7 +8871,9 @@ mod hatch_pick_tests {
             assert_eq!(mesh.lines.len(), 10 * 16, "{label}: expected 10 3D line vertices");
             let mesh_pts: Vec<Vec3> = mesh
                 .lines
-                .chunks_exact(16)
+                .as_chunks::<16>()
+                .0
+                .iter()
                 .map(|b| {
                     let x = f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 + origin.x;
                     let y = f32::from_le_bytes([b[4], b[5], b[6], b[7]]) as f64 + origin.y;
@@ -8925,10 +8903,7 @@ mod hatch_pick_tests {
             // Evaluate 2D CanvasCallback (`gpu_mesh_xform`) projection for the Z=0 point
             let mesh_origin = Vec2::new(20.0, 25.0);
             let (m, off) = super::gpu_mesh_xform(mesh_origin, xf.center, xf.camera.as_ref());
-            let rel = [
-                (p_shared.x - mesh_origin.x) as f32,
-                (p_shared.y - mesh_origin.y) as f32,
-            ];
+            let rel = [(p_shared.x - mesh_origin.x) as f32, (p_shared.y - mesh_origin.y) as f32];
             let qx = m[0] * rel[0] + m[2] * rel[1] + m[4] + off[0];
             let qy = m[1] * rel[0] + m[3] * rel[1] + m[5] + off[1];
             let gpu2d_point_shared = egui::pos2(c.x + qx * xf.scale as f32, c.y - qy * xf.scale as f32);

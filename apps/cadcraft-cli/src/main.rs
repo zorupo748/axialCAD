@@ -781,23 +781,15 @@ fn mcp(args: &[String]) -> Result<(), String> {
     };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    cadcraft_mcp::Server::new(backend)
-        .read_only(read_only)
-        .serve(stdin.lock(), stdout.lock())
-        .map_err(|e| e.to_string())
+    cadcraft_mcp::Server::new(backend).read_only(read_only).serve(stdin.lock(), stdout.lock()).map_err(|e| e.to_string())
 }
 
 fn mcp_gateway(args: &[String]) -> Result<(), String> {
     let mut port = None;
     let mut connect = None;
-    let raw_env_token = std::env::var("CADCRAFT_GATEWAY_TOKEN")
-        .or_else(|_| std::env::var("MCP_GATEWAY_TOKEN"))
-        .ok();
+    let raw_env_token = std::env::var("CADCRAFT_GATEWAY_TOKEN").or_else(|_| std::env::var("MCP_GATEWAY_TOKEN")).ok();
     let mut token = match raw_env_token {
-        Some(raw) => Some(
-            cadcraft_mcp::gateway::validate_token(&raw)
-                .map_err(|e| format!("invalid default token env var: {e}"))?,
-        ),
+        Some(raw) => Some(cadcraft_mcp::gateway::validate_token(&raw).map_err(|e| format!("invalid default token env var: {e}"))?),
         None => None,
     };
     let mut allowed_origins = Vec::new();
@@ -816,8 +808,7 @@ fn mcp_gateway(args: &[String]) -> Result<(), String> {
             "--token-env" => {
                 let var_name = it.next().ok_or("--token-env needs an environment variable name")?;
                 let val = std::env::var(var_name).map_err(|e| format!("cannot read token from env var `{var_name}`: {e}"))?;
-                let validated = cadcraft_mcp::gateway::validate_token(&val)
-                    .map_err(|e| format!("invalid token in env var `{var_name}`: {e}"))?;
+                let validated = cadcraft_mcp::gateway::validate_token(&val).map_err(|e| format!("invalid token in env var `{var_name}`: {e}"))?;
                 token = Some(validated);
             }
             "--token-file" => {
@@ -839,16 +830,11 @@ fn mcp_gateway(args: &[String]) -> Result<(), String> {
 
     let gateway_port = port.unwrap_or(0);
     let target_app_addr = connect.ok_or("mcp-gateway requires --connect HOST:PORT to connect to axialCAD")?;
-    let auth_token = token.ok_or("mcp-gateway requires authentication token: use `--token-env <VAR>`, `--token-file <PATH>`, or set CADCRAFT_GATEWAY_TOKEN")?;
+    let auth_token =
+        token.ok_or("mcp-gateway requires authentication token: use `--token-env <VAR>`, `--token-file <PATH>`, or set CADCRAFT_GATEWAY_TOKEN")?;
     let cli_binary_path = std::env::current_exe().map_err(|e| format!("cannot determine current exe path: {e}"))?;
 
-    let config = cadcraft_mcp::gateway::GatewayConfig {
-        gateway_port,
-        target_app_addr,
-        auth_token,
-        cli_binary_path,
-        allowed_origins,
-    };
+    let config = cadcraft_mcp::gateway::GatewayConfig { gateway_port, target_app_addr, auth_token, cli_binary_path, allowed_origins };
 
     let gateway = cadcraft_mcp::gateway::Gateway::start(config)?;
     let actual_port = gateway.port();
@@ -869,12 +855,12 @@ mod mcp_args_tests {
 
     #[test]
     fn mcp_without_connect_is_headless() {
-        assert_eq!(parse_mcp_args(&args(&[])), Ok(McpTarget::Headless));
+        assert_eq!(parse_mcp_args(&args(&[])), Ok((McpTarget::Headless, false)));
     }
 
     #[test]
     fn mcp_connect_with_address_selects_remote() {
-        let to = |addr: &str, lazy, launch| Ok(McpTarget::Connect { addr: addr.into(), lazy, launch });
+        let to = |addr: &str, lazy, launch| Ok((McpTarget::Connect { addr: addr.into(), lazy, launch }, false));
         assert_eq!(parse_mcp_args(&args(&["--connect", "127.0.0.1:7979"])), to("127.0.0.1:7979", false, false));
         assert_eq!(parse_mcp_args(&args(&["--connect", "localhost:7979"])), to("localhost:7979", false, false));
         assert_eq!(parse_mcp_args(&args(&["--lazy", "--connect", "localhost:7979"])), to("localhost:7979", true, false));
