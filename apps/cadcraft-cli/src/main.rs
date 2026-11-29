@@ -855,12 +855,12 @@ mod mcp_args_tests {
 
     #[test]
     fn mcp_without_connect_is_headless() {
-        assert_eq!(parse_mcp_args(&args(&[])), Ok(McpTarget::Headless));
+        assert_eq!(parse_mcp_args(&args(&[])), Ok((McpTarget::Headless, false)));
     }
 
     #[test]
     fn mcp_connect_with_address_selects_remote() {
-        let to = |addr: &str, lazy, launch| Ok(McpTarget::Connect { addr: addr.into(), lazy, launch });
+        let to = |addr: &str, lazy, launch| Ok((McpTarget::Connect { addr: addr.into(), lazy, launch }, false));
         assert_eq!(parse_mcp_args(&args(&["--connect", "127.0.0.1:7979"])), to("127.0.0.1:7979", false, false));
         assert_eq!(parse_mcp_args(&args(&["--connect", "localhost:7979"])), to("localhost:7979", false, false));
         assert_eq!(parse_mcp_args(&args(&["--lazy", "--connect", "localhost:7979"])), to("localhost:7979", true, false));
