@@ -1994,6 +1994,11 @@ impl Session {
         }
     }
 
+    /// True when an interactive command, script, or LISP routine is currently active.
+    pub fn is_command_active(&self) -> bool {
+        self.running.is_some() || self.is_script_running() || self.lisp_running()
+    }
+
     /// WCS cursor for a spatial preview, with a deterministic fallback for headless previews.
     pub(crate) fn preview_point3(&self, cursor: Vec2, base: Vec3) -> Vec3 {
         if self.cursor3_valid && self.cursor == cursor && self.cursor3_base == Some(base) {

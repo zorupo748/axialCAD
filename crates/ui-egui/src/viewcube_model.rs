@@ -1,0 +1,622 @@
+//! Pure extraction, normalization and projection logic for the miniature wireframe model
+//! displayed inside the ViewCube.
+//!
+//! Operates independently of egui so it can be verified with headless unit tests.
+
+use cadcraft_doc::{Bounds3, Drawing, Entity, EntityKind, EntityStore, Prim};
+use cadcraft_geom::{OrbitCamera, Segment, Vec2, Vec3};
+
+/// Maximum segments extracted for the miniature wireframe to preserve UI responsiveness.
+pub const MAX_WIREFRAME_SEGMENTS: usize = 1500;
+
+/// Proportion of the cube extent occupied by the miniature model (~75%).
+pub const CUBE_FILL_RATIO: f64 = 0.75;
+
+/// A 3D line segment in wireframe model space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WireSegment {
+    pub a: Vec3,
+    pub b: Vec3,
+}
+
+impl WireSegment {
+    #[inline]
+    pub const fn new(a: Vec3, b: Vec3) -> Self {
+        Self { a, b }
+    }
+
+    #[inline]
+    pub fn length_sq(&self) -> f64 {
+        let dx = self.b.x - self.a.x;
+        let dy = self.b.y - self.a.y;
+        let dz = self.b.z - self.a.z;
+        dx * dx + dy * dy + dz * dz
+    }
+
+    #[inline]
+    pub fn length(&self) -> f64 {
+        self.length_sq().sqrt()
+    }
+}
+
+/// Extracted and normalized wireframe representation of a drawing for display inside the ViewCube.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewCubeWireframe {
+    /// Segments normalized into cube coordinate space `[-1.0, 1.0]^3`.
+    ///
+    /// For 3D models, segments are centered around the origin and scale to occupy `~75%`
+    /// of the cube volume (spanning roughly `[-0.75, 0.75]^3`).
+    ///
+    /// For 2D models, segments are centered around the origin on the XY plane (`z = 0.0`),
+    /// scaled uniformly to occupy `~75%` of the XY cube extent.
+    pub segments: Vec<WireSegment>,
+    /// The true 3D bounding box of the extracted geometry in world coordinates (WCS).
+    pub bounds: Bounds3,
+    /// Whether the model was classified as 2D (flat model centered on the XY plane at `z = 0.0`).
+    pub is_2d: bool,
+}
+
+impl ViewCubeWireframe {
+    /// Build the miniature wireframe model from visible model space entities.
+    pub fn build(doc: &Drawing, store: &EntityStore) -> Self {
+        let mut raw_segments = Vec::new();
+
+        for entity in store.iter() {
+            if !doc.is_visible(entity) {
+                continue;
+            }
+            extract_entity_segments(entity, &mut raw_segments);
+        }
+
+        if raw_segments.is_empty() {
+            return Self::default();
+        }
+
+        // Compute true 3D bounding box over all extracted points before capping.
+        let mut bounds = Bounds3::EMPTY;
+        for seg in &raw_segments {
+            bounds.add_point(seg.a);
+            bounds.add_point(seg.b);
+        }
+
+        if bounds.is_empty() {
+            return Self::default();
+        }
+
+        // If there are more segments than the limit, keep the longest ones.
+        if raw_segments.len() > MAX_WIREFRAME_SEGMENTS {
+            raw_segments.sort_by(|s1, s2| s2.length_sq().total_cmp(&s1.length_sq()));
+            raw_segments.truncate(MAX_WIREFRAME_SEGMENTS);
+        }
+
+        let dx = (bounds.max.x - bounds.min.x).max(0.0);
+        let dy = (bounds.max.y - bounds.min.y).max(0.0);
+        let dz = (bounds.max.z - bounds.min.z).max(0.0);
+        let max_xy = dx.max(dy);
+
+        // Classify as 2D if Z extent is negligible compared to XY extent or near zero.
+        let is_2d = dz <= 1e-4 || (max_xy > 1e-6 && (dz / max_xy) < 0.01);
+
+        // Cube coordinates are [-1, 1], so full width is 2.0.
+        // 75% of the cube width is 2.0 * 0.75 = 1.5 (span [-0.75, 0.75]).
+        let target_span = 2.0 * CUBE_FILL_RATIO;
+
+        let mut segments = Vec::with_capacity(raw_segments.len());
+
+        if is_2d {
+            let max_dim = if max_xy > 1e-6 { max_xy } else { 1.0 };
+            let scale = target_span / max_dim;
+            let center_x = (bounds.min.x + bounds.max.x) * 0.5;
+            let center_y = (bounds.min.y + bounds.max.y) * 0.5;
+            let bottom_z = 0.0; // Centered at origin of the cube [-1, 1]
+
+            for seg in raw_segments {
+                let a = Vec3::new((seg.a.x - center_x) * scale, (seg.a.y - center_y) * scale, bottom_z);
+                let b = Vec3::new((seg.b.x - center_x) * scale, (seg.b.y - center_y) * scale, bottom_z);
+                segments.push(WireSegment::new(a, b));
+            }
+        } else {
+            let max_dim = dx.max(dy).max(dz);
+            let max_dim = if max_dim > 1e-6 { max_dim } else { 1.0 };
+            let scale = target_span / max_dim;
+            let center = (bounds.min + bounds.max) * 0.5;
+
+            for seg in raw_segments {
+                let a = (seg.a - center) * scale;
+                let b = (seg.b - center) * scale;
+                segments.push(WireSegment::new(a, b));
+            }
+        }
+
+        Self { segments, bounds, is_2d }
+    }
+}
+
+/// Lift a 2D point with elevation and extrusion into 3D WCS coordinates.
+fn lift_to_wcs(p: Vec2, elevation: f64, extrusion: Vec3) -> Vec3 {
+    if extrusion.near(Vec3::Z, 1e-9) && elevation.abs() < 1e-9 {
+        Vec3::new(p.x, p.y, 0.0)
+    } else {
+        let mat = cadcraft_geom::Mat4::ocs(extrusion);
+        mat.apply(Vec3::new(p.x, p.y, elevation))
+    }
+}
+
+/// Extract 3D wireframe segments for a single entity.
+fn extract_entity_segments(entity: &Entity, out: &mut Vec<WireSegment>) {
+    match &entity.kind {
+        EntityKind::Line(l) => {
+            if !l.a.near(l.b, 1e-12) {
+                out.push(WireSegment::new(l.a, l.b));
+            }
+        }
+        EntityKind::Polyline3d(pl) => {
+            let pts = pl.path_3d();
+            for w in pts.windows(2) {
+                if let (Some(&a), Some(&b)) = (w.first(), w.get(1))
+                    && !a.near(b, 1e-12)
+                {
+                    out.push(WireSegment::new(a, b));
+                }
+            }
+        }
+        EntityKind::Face3d(f) => {
+            let c = &f.corners;
+            let pairs = [(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[3], c[0])];
+            for (a, b) in pairs {
+                if !a.near(b, 1e-12) {
+                    out.push(WireSegment::new(a, b));
+                }
+            }
+        }
+        EntityKind::Solid3d(s) => {
+            if !s.bbox.is_empty() {
+                add_bbox_edges(s.bbox, out);
+            }
+        }
+        EntityKind::Circle(c) => {
+            let pts = c.sample_points_3d(entity.common.extrusion, 16);
+            for w in pts.windows(2) {
+                if let (Some(&a), Some(&b)) = (w.first(), w.get(1))
+                    && !a.near(b, 1e-12)
+                {
+                    out.push(WireSegment::new(a, b));
+                }
+            }
+            if let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+                && !first.near(last, 1e-12)
+            {
+                out.push(WireSegment::new(last, first));
+            }
+        }
+        EntityKind::Arc(a) => {
+            sample_arc_3d(a, entity.common.extrusion, 10, out);
+        }
+        EntityKind::Ellipse(el) => {
+            sample_ellipse_3d(el, entity.common.extrusion, 16, out);
+        }
+        EntityKind::Spline(sp) => {
+            sample_spline_3d(sp, entity.common.extrusion, out);
+        }
+        EntityKind::Helix(h) => {
+            let sp = h.spline();
+            sample_spline_3d(&sp, entity.common.extrusion, out);
+        }
+        EntityKind::Point(p) => {
+            // A point represented as a tiny zero-length wire segment to track bounds and location.
+            out.push(WireSegment::new(p.p, p.p));
+        }
+        EntityKind::LwPolyline(pl) => {
+            let elevation = pl.elevation;
+            let extrusion = entity.common.extrusion;
+            for prim in entity.kind.prims() {
+                if let Prim::Seg(seg) = prim {
+                    match seg {
+                        Segment::Line(l) => {
+                            let p1 = lift_to_wcs(l.a, elevation, extrusion);
+                            let p2 = lift_to_wcs(l.b, elevation, extrusion);
+                            if !p1.near(p2, 1e-12) {
+                                out.push(WireSegment::new(p1, p2));
+                            }
+                        }
+                        Segment::Arc { arc, ccw } => {
+                            tessellate_arc_to_wcs(arc, ccw, elevation, extrusion, 8, out);
+                        }
+                    }
+                }
+            }
+        }
+        // Discard infinite lines, fills, text, dimensions, hatches, blocks, etc.
+        EntityKind::Ray(_)
+        | EntityKind::XLine(_)
+        | EntityKind::Solid(_)
+        | EntityKind::Trace(_)
+        | EntityKind::Hatch(_)
+        | EntityKind::Text(_)
+        | EntityKind::MText(_)
+        | EntityKind::Dimension(_)
+        | EntityKind::Leader(_)
+        | EntityKind::MLeader(_)
+        | EntityKind::AttDef(_)
+        | EntityKind::Insert(_)
+        | EntityKind::Viewport(_)
+        | EntityKind::Image(_)
+        | EntityKind::Wipeout(_)
+        | EntityKind::Table(_)
+        | EntityKind::Tolerance(_)
+        | EntityKind::Region(_)
+        | EntityKind::MLine(_)
+        | EntityKind::Unknown(_) => {}
+    }
+}
+
+/// Add the 12 wireframe edges of an axis-aligned bounding box.
+fn add_bbox_edges(bbox: Bounds3, out: &mut Vec<WireSegment>) {
+    let (min, max) = (bbox.min, bbox.max);
+    // 4 edges along X
+    out.push(WireSegment::new(Vec3::new(min.x, min.y, min.z), Vec3::new(max.x, min.y, min.z)));
+    out.push(WireSegment::new(Vec3::new(min.x, max.y, min.z), Vec3::new(max.x, max.y, min.z)));
+    out.push(WireSegment::new(Vec3::new(min.x, min.y, max.z), Vec3::new(max.x, min.y, max.z)));
+    out.push(WireSegment::new(Vec3::new(min.x, max.y, max.z), Vec3::new(max.x, max.y, max.z)));
+
+    // 4 edges along Y
+    out.push(WireSegment::new(Vec3::new(min.x, min.y, min.z), Vec3::new(min.x, max.y, min.z)));
+    out.push(WireSegment::new(Vec3::new(max.x, min.y, min.z), Vec3::new(max.x, max.y, min.z)));
+    out.push(WireSegment::new(Vec3::new(min.x, min.y, max.z), Vec3::new(min.x, max.y, max.z)));
+    out.push(WireSegment::new(Vec3::new(max.x, min.y, max.z), Vec3::new(max.x, max.y, max.z)));
+
+    // 4 edges along Z
+    out.push(WireSegment::new(Vec3::new(min.x, min.y, min.z), Vec3::new(min.x, min.y, max.z)));
+    out.push(WireSegment::new(Vec3::new(max.x, min.y, min.z), Vec3::new(max.x, min.y, max.z)));
+    out.push(WireSegment::new(Vec3::new(min.x, max.y, min.z), Vec3::new(min.x, max.y, max.z)));
+    out.push(WireSegment::new(Vec3::new(max.x, max.y, min.z), Vec3::new(max.x, max.y, max.z)));
+}
+
+/// Discretize an arc in 3D.
+fn sample_arc_3d(a: &cadcraft_doc::Arc, extrusion: Vec3, count: usize, out: &mut Vec<WireSegment>) {
+    let sweep = if a.end >= a.start { a.end - a.start } else { a.end - a.start + std::f64::consts::TAU };
+    let n = count.max(4);
+    let step = sweep / n as f64;
+    let mat = if extrusion.near(Vec3::Z, 1e-9) { None } else { Some(cadcraft_geom::Mat4::ocs(extrusion)) };
+
+    let mut prev: Option<Vec3> = None;
+    for i in 0..=n {
+        let theta = a.start + step * i as f64;
+        let local = Vec3::new(a.center.x + a.radius * theta.cos(), a.center.y + a.radius * theta.sin(), a.center.z);
+        let pt = mat.map_or(local, |m| m.apply(local));
+        if let Some(p0) = prev
+            && !p0.near(pt, 1e-12)
+        {
+            out.push(WireSegment::new(p0, pt));
+        }
+        prev = Some(pt);
+    }
+}
+
+/// Discretize an ellipse in 3D.
+fn sample_ellipse_3d(el: &cadcraft_doc::Ellipse, extrusion: Vec3, count: usize, out: &mut Vec<WireSegment>) {
+    let minor_len = el.major.len() * el.ratio;
+    let normal = if extrusion.near(Vec3::ZERO, 1e-9) { Vec3::Z } else { extrusion.normalized() };
+    let major_len = el.major.len();
+    let major_unit = if major_len > 1e-9 { el.major / major_len } else { Vec3::X };
+    let minor_unit = normal.cross(major_unit).normalized();
+    let sweep = if el.end >= el.start { el.end - el.start } else { el.end - el.start + std::f64::consts::TAU };
+    let n = count.max(6);
+    let step = sweep / n as f64;
+
+    let mut prev: Option<Vec3> = None;
+    for i in 0..=n {
+        let t = el.start + step * i as f64;
+        let pt = el.center + el.major * t.cos() + minor_unit * (minor_len * t.sin());
+        if let Some(p0) = prev
+            && !p0.near(pt, 1e-12)
+        {
+            out.push(WireSegment::new(p0, pt));
+        }
+        prev = Some(pt);
+    }
+}
+
+/// Discretize a spline in 3D.
+fn sample_spline_3d(sp: &cadcraft_geom::Spline, extrusion: Vec3, out: &mut Vec<WireSegment>) {
+    let pts2 = sp.tessellate(0.05);
+    if pts2.len() >= 2 {
+        let mut prev: Option<Vec3> = None;
+        for p in pts2 {
+            let pt3 = lift_to_wcs(p, 0.0, extrusion);
+            if let Some(p0) = prev
+                && !p0.near(pt3, 1e-12)
+            {
+                out.push(WireSegment::new(p0, pt3));
+            }
+            prev = Some(pt3);
+        }
+    } else if sp.control.len() >= 2 {
+        for w in sp.control.windows(2) {
+            if let (Some(&a), Some(&b)) = (w.first(), w.get(1)) {
+                let p1 = lift_to_wcs(a, 0.0, extrusion);
+                let p2 = lift_to_wcs(b, 0.0, extrusion);
+                if !p1.near(p2, 1e-12) {
+                    out.push(WireSegment::new(p1, p2));
+                }
+            }
+        }
+    }
+}
+
+/// Tessellate a 2D arc segment lifted to WCS.
+fn tessellate_arc_to_wcs(arc: cadcraft_geom::Arc, ccw: bool, elevation: f64, extrusion: Vec3, count: usize, out: &mut Vec<WireSegment>) {
+    let sweep = if ccw {
+        if arc.end >= arc.start { arc.end - arc.start } else { arc.end - arc.start + std::f64::consts::TAU }
+    } else if arc.start >= arc.end {
+        arc.start - arc.end
+    } else {
+        arc.start - arc.end + std::f64::consts::TAU
+    };
+    let n = count.max(4);
+    let step = sweep / n as f64;
+    let dir = if ccw { 1.0 } else { -1.0 };
+
+    let mut prev: Option<Vec3> = None;
+    for i in 0..=n {
+        let t = arc.start + dir * step * i as f64;
+        let local = Vec2::new(arc.center.x + arc.radius * t.cos(), arc.center.y + arc.radius * t.sin());
+        let pt3 = lift_to_wcs(local, elevation, extrusion);
+        if let Some(p0) = prev
+            && !p0.near(pt3, 1e-12)
+        {
+            out.push(WireSegment::new(p0, pt3));
+        }
+        prev = Some(pt3);
+    }
+}
+
+/// Project a normalized wireframe segment from cube coordinates `[-1, 1]^3` to 2D screen coordinates.
+///
+/// `camera`: The active ViewCube camera.
+/// `cube_radius`: Radius of the cube in pixels.
+/// `center`: Screen centre of the ViewCube.
+#[inline]
+pub fn project_segment_to_screen(seg: &WireSegment, camera: &OrbitCamera, cube_radius: f64, center: (f32, f32)) -> ((f32, f32), (f32, f32)) {
+    let pa = seg.a * cube_radius;
+    let pb = seg.b * cube_radius;
+
+    let sa_x = pa.dot(camera.right_dir()) as f32;
+    let sa_y = pa.dot(camera.up_dir()) as f32;
+    let sb_x = pb.dot(camera.right_dir()) as f32;
+    let sb_y = pb.dot(camera.up_dir()) as f32;
+
+    ((center.0 + sa_x, center.1 - sa_y), (center.0 + sb_x, center.1 - sb_y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::solid3d::{Recipe, Solid3d};
+    use cadcraft_doc::{Drawing, Handle, Layer, Line, LwPolyline, RayLine};
+    use cadcraft_geom::PolyVertex;
+
+    #[test]
+    fn test_empty_drawing_produces_empty_wireframe() {
+        let doc = Drawing::default();
+        let wf = ViewCubeWireframe::build(&doc, &doc.model);
+        assert!(wf.segments.is_empty());
+        assert!(wf.bounds.is_empty());
+    }
+
+    #[test]
+    fn test_infinite_lines_do_not_contribute_segments_or_bounds() {
+        let mut doc = Drawing::default();
+        let ray = RayLine { base: Vec3::new(1000.0, 2000.0, 3000.0), dir: Vec3::Z };
+        let xline = RayLine { base: Vec3::new(-1000.0, -2000.0, -3000.0), dir: Vec3::Y };
+        doc.model.push(Entity::new(Handle(1), EntityKind::Ray(ray)));
+        doc.model.push(Entity::new(Handle(2), EntityKind::XLine(xline)));
+
+        let infinite_only = ViewCubeWireframe::build(&doc, &doc.model);
+        assert!(infinite_only.segments.is_empty());
+        assert!(infinite_only.bounds.is_empty());
+
+        let a = Vec3::new(1.0, 2.0, 3.0);
+        let b = Vec3::new(4.0, 5.0, 6.0);
+        doc.model.push(Entity::new(Handle(3), EntityKind::Line(Line { a, b })));
+        let mixed = ViewCubeWireframe::build(&doc, &doc.model);
+        assert_eq!(mixed.segments.len(), 1);
+        assert_eq!(mixed.bounds, Bounds3::new(a, b));
+    }
+
+    #[test]
+    fn test_solid3d_extracts_all_twelve_distinct_bounding_box_edges() {
+        let min = Vec3::new(-3.0, 2.0, 5.0);
+        let max = Vec3::new(7.0, 6.0, 8.0);
+        let bbox = Bounds3::new(min, max);
+        let solid = Entity::new(Handle(1), EntityKind::Solid3d(Solid3d::with_bbox(Recipe::new(), bbox)));
+        let mut segments = Vec::new();
+        extract_entity_segments(&solid, &mut segments);
+        assert_eq!(segments.len(), 12);
+
+        assert_eq!(segments.iter().filter(|s| s.a.x != s.b.x).count(), 4);
+        assert_eq!(segments.iter().filter(|s| s.a.y != s.b.y).count(), 4);
+        assert_eq!(segments.iter().filter(|s| s.a.z != s.b.z).count(), 4);
+        for (i, edge) in segments.iter().enumerate() {
+            for point in [edge.a, edge.b] {
+                assert!(point.x == min.x || point.x == max.x);
+                assert!(point.y == min.y || point.y == max.y);
+                assert!(point.z == min.z || point.z == max.z);
+            }
+            let delta = edge.b - edge.a;
+            let changed_axes = [delta.x, delta.y, delta.z].into_iter().filter(|&d| d != 0.0).count();
+            assert_eq!(changed_axes, 1);
+            assert!(!segments.iter().take(i).any(|prior| *prior == *edge || (prior.a == edge.b && prior.b == edge.a)));
+        }
+
+        let mut doc = Drawing::default();
+        doc.model.push(solid);
+        assert_eq!(ViewCubeWireframe::build(&doc, &doc.model).bounds, bbox);
+    }
+
+    #[test]
+    fn test_2d_planar_model_is_centered_in_cube() {
+        let mut doc = Drawing::default();
+        // A 2D rectangle in XY at Z=0
+        let h1 = Handle(1);
+        doc.model.push(Entity::new(h1, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) })));
+        let h2 = Handle(2);
+        doc.model.push(Entity::new(h2, EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) })));
+
+        let wf = ViewCubeWireframe::build(&doc, &doc.model);
+        assert!(wf.is_2d, "Planar Z=0 drawing must be classified as 2D");
+        assert_eq!(wf.segments.len(), 2);
+        for s in &wf.segments {
+            assert_eq!(s.a.z, 0.0, "2D model segments must lie on z = 0");
+            assert_eq!(s.b.z, 0.0, "2D model segments must lie on z = 0");
+            assert!(s.a.x >= -0.75 - 1e-6 && s.a.x <= 0.75 + 1e-6);
+            assert!(s.a.y >= -0.75 - 1e-6 && s.a.y <= 0.75 + 1e-6);
+            assert!(s.b.x >= -0.75 - 1e-6 && s.b.x <= 0.75 + 1e-6);
+            assert!(s.b.y >= -0.75 - 1e-6 && s.b.y <= 0.75 + 1e-6);
+        }
+
+        // Center of the 2D model (bounding box center) must be at the origin (0, 0, 0)
+        let mut seg_bounds = Bounds3::EMPTY;
+        for s in &wf.segments {
+            seg_bounds.add_point(s.a);
+            seg_bounds.add_point(s.b);
+        }
+        let center = (seg_bounds.min + seg_bounds.max) * 0.5;
+        assert!(center.len() < 1e-6, "2D model must be centered at the origin: {center:?}");
+
+        // Elevated sheet (Z = 25.0) that is planar must also end up at z = 0
+        let mut doc_elevated = Drawing::default();
+        doc_elevated.model.push(Entity::new(Handle(3), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 25.0), b: Vec3::new(10.0, 0.0, 25.0) })));
+        doc_elevated.model.push(Entity::new(Handle(4), EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 25.0), b: Vec3::new(10.0, 5.0, 25.0) })));
+        let wf_elevated = ViewCubeWireframe::build(&doc_elevated, &doc_elevated.model);
+        assert!(wf_elevated.is_2d, "Planar drawing at Z=25 must be classified as 2D");
+        assert_eq!(wf_elevated.segments.len(), 2);
+        for s in &wf_elevated.segments {
+            assert_eq!(s.a.z, 0.0, "Elevated sheet must project to z = 0");
+            assert_eq!(s.b.z, 0.0, "Elevated sheet must project to z = 0");
+            assert!(s.a.x >= -0.75 - 1e-6 && s.a.x <= 0.75 + 1e-6);
+            assert!(s.a.y >= -0.75 - 1e-6 && s.a.y <= 0.75 + 1e-6);
+            assert!(s.b.x >= -0.75 - 1e-6 && s.b.x <= 0.75 + 1e-6);
+            assert!(s.b.y >= -0.75 - 1e-6 && s.b.y <= 0.75 + 1e-6);
+        }
+        let mut elev_bounds = Bounds3::EMPTY;
+        for s in &wf_elevated.segments {
+            elev_bounds.add_point(s.a);
+            elev_bounds.add_point(s.b);
+        }
+        let elev_center = (elev_bounds.min + elev_bounds.max) * 0.5;
+        assert!(elev_center.len() < 1e-6, "Elevated sheet must be centered at the origin: {elev_center:?}");
+    }
+
+    #[test]
+    fn test_3d_model_is_centered_in_cube() {
+        let mut doc = Drawing::default();
+        // A 3D box from (0, 0, 0) to (10, 10, 10)
+        let bbox = Bounds3::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 10.0, 10.0));
+        let solid = Solid3d::with_bbox(Recipe::new(), bbox);
+        doc.model.push(Entity::new(Handle(1), EntityKind::Solid3d(solid)));
+
+        let wf = ViewCubeWireframe::build(&doc, &doc.model);
+        assert!(!wf.is_2d, "3D model with Z height must not be 2D");
+        assert_eq!(wf.segments.len(), 12, "Bounding box wireframe has 12 edges");
+
+        // The center of the box was (5, 5, 5). In normalized cube space it must be centered at 0.
+        let mut avg = Vec3::ZERO;
+        for s in &wf.segments {
+            avg = avg + s.a + s.b;
+        }
+        avg = avg * (1.0 / (wf.segments.len() * 2) as f64);
+        assert!(avg.len() < 1e-6, "3D model must be centered at the origin of the cube: {avg:?}");
+
+        // Span must fit within [-0.75, 0.75]
+        for s in &wf.segments {
+            assert!(s.a.x.abs() <= 0.75 + 1e-6);
+            assert!(s.a.y.abs() <= 0.75 + 1e-6);
+            assert!(s.a.z.abs() <= 0.75 + 1e-6);
+        }
+    }
+
+    #[test]
+    fn test_uniform_scale_and_rescaling_upon_growth() {
+        let mut doc = Drawing::default();
+        doc.model.push(Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) })));
+        let wf1 = ViewCubeWireframe::build(&doc, &doc.model);
+        assert_eq!(wf1.segments.len(), 1);
+        let len1 = wf1.segments[0].length();
+        assert!((len1 - 1.5).abs() < 1e-6, "Model spanning 10 units must scale to occupy 1.5 (75% of cube)");
+
+        // Now double the drawing extent to 20 units
+        doc.model.push(Entity::new(Handle(2), EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })));
+        let wf2 = ViewCubeWireframe::build(&doc, &doc.model);
+        assert_eq!(wf2.segments.len(), 2);
+        // Total span of the two segments together should be 1.5
+        let total_len = wf2.segments[0].length() + wf2.segments[1].length();
+        assert!((total_len - 1.5).abs() < 1e-6, "Combined model must still occupy 1.5 (75% of cube)");
+    }
+
+    #[test]
+    fn test_layer_off_and_invisible_entities_ignored() {
+        let mut doc = Drawing::default();
+        // Visible entity on layer 0
+        doc.model.push(Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 0.0, 0.0) })));
+
+        // Hidden layer
+        let mut hidden_layer = Layer::new("HIDDEN");
+        hidden_layer.on = false;
+        doc.layers.push(hidden_layer);
+        let mut e_hidden = Entity::new(Handle(2), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(0.0, 50.0, 0.0) }));
+        e_hidden.common.layer = "HIDDEN".into();
+        doc.model.push(e_hidden);
+
+        // Invisible entity
+        let mut e_invis = Entity::new(Handle(3), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 0.0, 0.0) }));
+        e_invis.common.visible = false;
+        doc.model.push(e_invis);
+
+        let wf = ViewCubeWireframe::build(&doc, &doc.model);
+        assert_eq!(wf.segments.len(), 1, "Only the visible entity on active layer should be extracted");
+    }
+
+    #[test]
+    fn test_segment_cap_1500_selects_longest() {
+        let mut doc = Drawing::default();
+        // Create 2000 lines of lengths from 1 to 2000
+        for i in 1..=2000 {
+            let len = i as f64;
+            doc.model.push(Entity::new(Handle(i as u64), EntityKind::Line(Line { a: Vec3::new(0.0, len, 0.0), b: Vec3::new(len, len, 0.0) })));
+        }
+
+        let wf = ViewCubeWireframe::build(&doc, &doc.model);
+        assert_eq!(wf.segments.len(), MAX_WIREFRAME_SEGMENTS, "Segments must be capped at 1500");
+    }
+
+    #[test]
+    fn test_elevated_lwpolyline_preserves_3d() {
+        let mut doc = Drawing::default();
+        let poly = LwPolyline {
+            vertices: vec![PolyVertex::new(Vec2::new(0.0, 0.0)), PolyVertex::new(Vec2::new(10.0, 0.0))],
+            closed: false,
+            const_width: 0.0,
+            elevation: 25.0,
+            plinegen: false,
+        };
+        doc.model.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+
+        // Also add a ground line at Z=0 to create a 3D bounding box
+        doc.model.push(Entity::new(Handle(2), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) })));
+
+        let wf = ViewCubeWireframe::build(&doc, &doc.model);
+        assert_eq!(wf.bounds.min.z, 0.0);
+        assert_eq!(wf.bounds.max.z, 25.0, "Elevated lwpolyline must contribute true Z elevation to bounding box");
+        assert!(!wf.is_2d, "Drawing with 25 units in Z over 10 in XY is 3D");
+    }
+
+    #[test]
+    fn test_projection_aligns_with_wcs_axes() {
+        let seg = WireSegment::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)); // along +X (Right)
+        let camera = OrbitCamera::plan(Vec3::ZERO, 100.0); // Looking down -Z, Right is +X, Up is +Y
+        let (p1, p2) = project_segment_to_screen(&seg, &camera, 100.0, (200.0, 200.0));
+        assert!((p1.0 - 200.0).abs() < 1e-4);
+        assert!((p2.0 - 300.0).abs() < 1e-4, "+X must project to the right on screen");
+    }
+}

@@ -4,12 +4,17 @@
 //! Overlay pointer regions are reserved from canvas picking so a ViewCube click never also picks
 //! or starts a selection window in the drawing. View changes go through commands.
 //!
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use cadcraft_doc::{Drawing, EntityStore, Handle};
 use cadcraft_geom::{OrbitCamera, Vec3};
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
 use crate::CadApp;
 use crate::theme::Tokens;
+use crate::viewcube_model::ViewCubeWireframe;
 
 /// The ViewCube's parts and controls positioned over the canvas.
 #[derive(Clone, Copy, Debug)]
@@ -286,6 +291,7 @@ struct ProjectedCorner {
 #[derive(Clone, Debug)]
 struct CubeGeometry {
     faces: Vec<ProjectedFace>,
+    back_faces: Vec<ProjectedFace>,
     edges: [ProjectedEdge; 12],
     corners: [ProjectedCorner; 8],
     center: Pos2,
@@ -307,12 +313,17 @@ impl CubeGeometry {
             .map(|face| ProjectedFace { face, points: face.vertex_signs().map(project) })
             .collect();
         faces.sort_by(|a, b| a.face.normal().dot(camera.view_dir()).total_cmp(&b.face.normal().dot(camera.view_dir())));
+        let back_faces: Vec<_> = CubeFace::ALL
+            .into_iter()
+            .filter(|face| face.normal().dot(camera.view_dir()) <= 1e-6)
+            .map(|face| ProjectedFace { face, points: face.vertex_signs().map(project) })
+            .collect();
         let edges = CubeEdge::ALL.map(|edge| {
             let [a, b] = edge.endpoints();
             ProjectedEdge { edge, points: [project(a), project(b)] }
         });
         let corners = CubeCorner::ALL.map(|corner| ProjectedCorner { corner, point: project(corner.signs()) });
-        Self { faces, edges, corners, center: layout.center, radius: layout.cube_radius, camera }
+        Self { faces, back_faces, edges, corners, center: layout.center, radius: layout.cube_radius, camera }
     }
 
     fn part_at(&self, point: Pos2) -> Option<Part> {
@@ -494,14 +505,34 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     p.text(c + vec2(ring + 1.0, 0.0), egui::Align2::CENTER_CENTER, label_e, f.clone(), if part == Some(Part::CompassE) { l_hot } else { lc });
     p.text(c + vec2(-ring - 1.0, 0.0), egui::Align2::CENTER_CENTER, label_w, f, if part == Some(Part::CompassW) { l_hot } else { lc });
 
+    // 1. Back faces of the cube (very faint)
+    let back_fill = Color32::from_rgba_unmultiplied(65, 72, 82, 25);
+    let back_stroke = Stroke::new(0.5, Color32::from_rgba_unmultiplied(85, 95, 110, 35));
+    for face in &geometry.back_faces {
+        p.add(egui::Shape::convex_polygon(face.points.to_vec(), back_fill, back_stroke));
+    }
+
+    // 2. Miniature wireframe model
+    if app.ui.show_viewcube_model {
+        paint_wireframe_model(app, ui, &p, l, camera);
+    }
+
+    // 3. Front faces with transparency (alpha 60..90)
     let highlight = Color32::from_rgba_unmultiplied(0x40, 0x90, 0xf0, 0x75);
     for face in &geometry.faces {
         let facing = face.face.normal().dot(camera.view_dir());
         let shade = if facing.is_finite() { (120.0 + facing.clamp(0.0, 1.0) * 56.0).round() as u8 } else { 120 };
-        let fill = if part == Some(Part::Face(face.face)) { highlight } else { Color32::from_rgb(shade, shade, shade) };
-        p.add(egui::Shape::convex_polygon(face.points.to_vec(), fill, Stroke::new(0.7, Color32::from_rgb(0x35, 0x3a, 0x42))));
+        let fill = if part == Some(Part::Face(face.face)) { highlight } else { Color32::from_rgba_unmultiplied(shade, shade, shade, 75) };
+        p.add(egui::Shape::convex_polygon(face.points.to_vec(), fill, Stroke::new(0.7, Color32::from_rgba_unmultiplied(0x35, 0x3a, 0x42, 160))));
         let center = face.points.iter().copied().fold(Pos2::ZERO, |sum, point| sum + point.to_vec2()) / 4.0;
-        p.text(center, egui::Align2::CENTER_CENTER, face.face.label(), egui::FontId::proportional(9.5), Color32::from_rgb(0x22, 0x27, 0x30));
+        // Dimmed face labels so they don't occlude the miniature model
+        p.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            face.face.label(),
+            egui::FontId::proportional(9.5),
+            Color32::from_rgba_unmultiplied(0x22, 0x27, 0x30, 150),
+        );
     }
     for edge in geometry.edges {
         let midpoint = edge.points[0].lerp(edge.points[1], 0.5);
@@ -589,6 +620,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
             action = Some(("ui.toggle.viewcube", json!({"on": false})));
             ui.close();
         }
+        let model_label = if app.ui.show_viewcube_model { "Hide Model" } else { "Show Model" };
+        if ui.button(crate::i18n::t(model_label)).clicked() {
+            action = Some(("ui.toggle.viewcube_model", json!({})));
+            ui.close();
+        }
     });
     if let Some((id, params)) = action {
         let _ = app.run(id, params);
@@ -597,6 +633,85 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     let pill = ui.interact(l.pill, ui.id().with("viewcube_wcs"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
     let pill = pill.on_hover_text("Coordinate system");
     ucs_menu(app, egui::Popup::menu(&pill));
+}
+
+const MODEL_DEBOUNCE_SECS: f64 = 0.35;
+
+#[derive(Clone, Debug, Default)]
+struct ModelCache {
+    store: Option<EntityStore>,
+    hidden_layers: Vec<String>,
+    hidden_objects: BTreeSet<Handle>,
+    wireframe: Option<Arc<ViewCubeWireframe>>,
+    rebuild_at: Option<f64>,
+}
+
+impl ModelCache {
+    /// Track the most recently observed input and return the delay until the next check.
+    fn update(&mut self, doc: &Drawing, store: &EntityStore, now: f64, is_active: bool) -> Option<f64> {
+        let hidden_layers = doc.layers.iter().filter(|layer| !layer.visible()).map(|layer| &layer.name);
+        if self.store.as_ref().is_none_or(|observed| !observed.same_as(store))
+            || !hidden_layers.eq(&self.hidden_layers)
+            || self.hidden_objects != doc.hidden_objects
+        {
+            self.store = Some(store.clone());
+            self.hidden_layers = doc.layers.iter().filter(|layer| !layer.visible()).map(|layer| layer.name.clone()).collect();
+            self.hidden_objects.clone_from(&doc.hidden_objects);
+            self.rebuild_at = Some(now + MODEL_DEBOUNCE_SECS);
+        }
+
+        let deadline = self.rebuild_at?;
+        if is_active {
+            return Some(MODEL_DEBOUNCE_SECS);
+        }
+        if self.wireframe.is_some() && now < deadline {
+            return Some(deadline - now);
+        }
+
+        self.wireframe = Some(Arc::new(ViewCubeWireframe::build(doc, store)));
+        self.rebuild_at = None;
+        None
+    }
+}
+
+fn paint_wireframe_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: &Layout, camera: OrbitCamera) {
+    let Ok(st) = app.session.state() else { return };
+    let Some(store) = st.doc.space(&cadcraft_doc::Space::Model) else { return };
+    let cache_id = ui.id().with("viewcube_model_cache");
+    let now = ui.input(|i| i.time);
+    let is_active = app.session.is_command_active();
+
+    let (wireframe, wait) = ui.ctx().data_mut(|data| {
+        let cache = data.get_temp_mut_or_default::<ModelCache>(cache_id);
+        let wait = cache.update(&st.doc, store, now, is_active);
+        (cache.wireframe.clone(), wait)
+    });
+    if let Some(wait) = wait {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+    }
+
+    let Some(wireframe) = wireframe else { return };
+    let wire_color = Color32::from_rgba_unmultiplied(0x38, 0x82, 0xd8, 220);
+    let stroke = Stroke::new(1.0, wire_color);
+    let radius = f64::from(l.cube_radius);
+    let right = camera.right_dir();
+    let up = camera.up_dir();
+    let center = l.center;
+
+    for seg in &wireframe.segments {
+        let pa = seg.a * radius;
+        let pb = seg.b * radius;
+
+        let sa_x = pa.dot(right) as f32;
+        let sa_y = pa.dot(up) as f32;
+        let sb_x = pb.dot(right) as f32;
+        let sb_y = pb.dot(up) as f32;
+
+        let screen_a = center + vec2(sa_x, -sa_y);
+        let screen_b = center + vec2(sb_x, -sb_y);
+
+        p.line_segment([screen_a, screen_b], stroke);
+    }
 }
 
 /// A small house, drawn in code.
@@ -1582,5 +1697,66 @@ mod tests {
             let center = projected_center(*f);
             assert_eq!(l.part_at(center, &geom_arb), Some(Part::Face(f.face)));
         }
+    }
+
+    #[test]
+    fn viewcube_model_cache_debounces_from_last_edit_and_reuses_wireframe() {
+        use cadcraft_doc::{Bounds3, Entity, EntityKind, Line};
+
+        let mut doc = Drawing::default();
+        let mut cache = ModelCache::default();
+        let add_line = |doc: &mut Drawing, x| {
+            let handle = doc.new_handle();
+            doc.model.push(Entity::new(handle, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::X * x })));
+            handle
+        };
+
+        add_line(&mut doc, 1.0);
+        assert_eq!(cache.update(&doc, &doc.model, 0.0, false), None);
+        let initial = cache.wireframe.clone().unwrap();
+        assert_eq!(initial.segments.len(), 1);
+        assert_eq!(cache.update(&doc, &doc.model, 0.5, false), None);
+        assert!(Arc::ptr_eq(cache.wireframe.as_ref().unwrap(), &initial));
+
+        add_line(&mut doc, 2.0);
+        assert!(cache.update(&doc, &doc.model, 1.0, false).is_some());
+        let third = add_line(&mut doc, 3.0);
+        assert!(cache.update(&doc, &doc.model, 1.25, false).is_some());
+        assert!(cache.update(&doc, &doc.model, 1.599, false).is_some());
+        assert!(Arc::ptr_eq(cache.wireframe.as_ref().unwrap(), &initial));
+        assert_eq!(cache.update(&doc, &doc.model, 1.6, false), None);
+        let updated = cache.wireframe.clone().unwrap();
+        assert_eq!(updated.segments.len(), 3);
+        assert_eq!(updated.bounds, Bounds3::new(Vec3::ZERO, Vec3::X * 3.0));
+
+        doc.hidden_objects.insert(third);
+        assert!(cache.update(&doc, &doc.model, 2.0, true).is_some());
+        assert!(cache.update(&doc, &doc.model, 2.5, true).is_some());
+        assert!(Arc::ptr_eq(cache.wireframe.as_ref().unwrap(), &updated));
+        assert_eq!(cache.update(&doc, &doc.model, 2.5, false), None);
+        assert_eq!(cache.wireframe.as_ref().unwrap().segments.len(), 2);
+    }
+
+    #[test]
+    fn test_viewcube_miniature_model_toggle_command() {
+        let (mut app, _) = app_and_ctx();
+        assert!(app.ui.show_viewcube_model, "ViewCube miniature model must be enabled by default");
+        let _ = app.run("ui.toggle.viewcube_model", json!({"on": false}));
+        assert!(!app.ui.show_viewcube_model, "Command must turn off ViewCube miniature model");
+        let _ = app.run("ui.toggle.viewcube_model", json!({"on": true}));
+        assert!(app.ui.show_viewcube_model, "Command must turn on ViewCube miniature model");
+        let _ = app.run("ui.toggle.viewcube_model", json!({}));
+        assert!(!app.ui.show_viewcube_model, "No param must toggle ViewCube miniature model");
+    }
+
+    #[test]
+    fn test_viewcube_back_faces_computed() {
+        let l = Layout::new(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let camera = OrbitCamera::plan(Vec3::ZERO, 100.0);
+        let geom = CubeGeometry::new(&l, camera);
+        // Top view: 1 front face (Top), 5 back faces
+        assert_eq!(geom.faces.len(), 1);
+        assert_eq!(geom.back_faces.len(), 5);
+        assert_eq!(geom.faces[0].face, CubeFace::ZPositive);
     }
 }
