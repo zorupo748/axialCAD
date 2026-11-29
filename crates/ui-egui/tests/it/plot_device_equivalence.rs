@@ -77,7 +77,7 @@ fn test_plot_dialog_shows_equivalence_notice_and_stb_warning() {
     let doc = app.session.doc().unwrap();
     let page = doc.layout("Formato A4 vertical").unwrap().page.clone();
     assert_eq!(page.device, "Trazador PDF.pc3");
-    assert_eq!(page.landscape, false);
+    assert!(!page.landscape);
     assert_eq!(page.margins_mm, [0.0, 0.0, 0.0, 0.0]);
     assert_eq!(page.width_mm, 210.0);
     assert_eq!(page.height_mm, 297.0);
@@ -184,7 +184,7 @@ fn test_defpoints_and_paper_scale_and_property_preservation() {
     let page = doc.layout("Formato A4 vertical").unwrap().page.clone();
     assert_eq!(page.device, "Trazador PDF.pc3");
     assert_eq!(page.plot_style_table, "custom_styles.stb");
-    assert_eq!(page.landscape, false);
+    assert!(!page.landscape);
     assert_eq!(page.margins_mm, [0.0, 0.0, 0.0, 0.0]);
     assert_eq!(page.scale, 1.0);
 }

@@ -93,7 +93,13 @@ fn test_zoom_3d_cursor_at_edges_and_inclined_ucs() {
     s.execute("view.swiso", &json!({})).unwrap();
 
     // Activar UCS inclinado
-    let ucs = UcsFrame::new(Vec3::new(10.0, 20.0, 5.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.7071, 0.7071), Vec3::new(0.0, -0.7071, 0.7071));
+    let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+    let ucs = UcsFrame::new(
+        Vec3::new(10.0, 20.0, 5.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, inv_sqrt2, inv_sqrt2),
+        Vec3::new(0.0, -inv_sqrt2, inv_sqrt2),
+    );
     s.set_ucs(ucs).unwrap();
 
     let rect_h = 800.0;

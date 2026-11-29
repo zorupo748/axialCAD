@@ -814,7 +814,7 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, secondary_cli
 fn ucs_menu(app: &mut CadApp, popup: egui::Popup<'_>) {
     let mut hide = false;
     let in_command = app.session.running.is_some();
-    let can_restore_prev = app.session.state().map_or(false, |st| !st.ucs_history.is_empty());
+    let can_restore_prev = app.session.state().is_ok_and(|st| !st.ucs_history.is_empty());
 
     popup.show(|ui| {
         if in_command {
@@ -1697,9 +1697,7 @@ mod tests {
         );
 
         // 3. Arbitrary orientation and orbit
-        let mut arb_cam = OrbitCamera::default();
-        arb_cam.azimuth = 30.0f64.to_radians();
-        arb_cam.elevation = 20.0f64.to_radians();
+        let arb_cam = OrbitCamera { azimuth: 30.0f64.to_radians(), elevation: 20.0f64.to_radians(), ..Default::default() };
         let geom_arb = CubeGeometry::new(&l, arb_cam);
         for f in &geom_arb.faces {
             assert!(f.face.normal().dot(arb_cam.view_dir()) > 0.0);

@@ -1065,27 +1065,27 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
         pass.set_bind_group(0, bg3d, &[]);
 
         // 1. Draw 3D filled faces with depth bias and depth write
-        if let Some(tri_pipe) = &shared.tri3d_pipeline {
-            if !shared.mesh3d_tris.is_empty() {
-                pass.set_pipeline(tri_pipe);
-                for b in &shared.mesh3d_tris {
-                    if b.count > 0 {
-                        pass.set_vertex_buffer(0, b.buffer.slice(..));
-                        pass.draw(0..b.count, 0..1);
-                    }
+        if let Some(tri_pipe) = &shared.tri3d_pipeline
+            && !shared.mesh3d_tris.is_empty()
+        {
+            pass.set_pipeline(tri_pipe);
+            for b in &shared.mesh3d_tris {
+                if b.count > 0 {
+                    pass.set_vertex_buffer(0, b.buffer.slice(..));
+                    pass.draw(0..b.count, 0..1);
                 }
             }
         }
 
         // 2. Draw 3D edges with depth write and test LessEqual
-        if let Some(line_pipe) = &shared.line3d_pipeline {
-            if !shared.mesh3d_lines.is_empty() {
-                pass.set_pipeline(line_pipe);
-                for b in &shared.mesh3d_lines {
-                    if b.count > 0 {
-                        pass.set_vertex_buffer(0, b.buffer.slice(..));
-                        pass.draw(0..b.count, 0..1);
-                    }
+        if let Some(line_pipe) = &shared.line3d_pipeline
+            && !shared.mesh3d_lines.is_empty()
+        {
+            pass.set_pipeline(line_pipe);
+            for b in &shared.mesh3d_lines {
+                if b.count > 0 {
+                    pass.set_vertex_buffer(0, b.buffer.slice(..));
+                    pass.draw(0..b.count, 0..1);
                 }
             }
         }

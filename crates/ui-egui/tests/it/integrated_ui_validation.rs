@@ -82,8 +82,7 @@ fn click_at(h: &mut Harness<'static, CadApp>, at: egui::Pos2) {
 fn test_selection_window_direction_uses_screen_x_for_all_views() {
     for view in ["top", "front", "swiso", "orbit"] {
         for (start_right, start_below) in [(false, false), (false, true), (true, false), (true, true)] {
-            let mut ui = UiState::default();
-            ui.show_palettes = false;
+            let mut ui = UiState { show_palettes: false, ..Default::default() };
             let _ = ui.docking.set_visible(Panel::Layers, false);
             let _ = ui.docking.set_visible(Panel::Properties, false);
             let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -161,8 +160,7 @@ fn test_selection_window_direction_uses_screen_x_for_all_views() {
 
 #[test]
 fn test_selection_window_escape_clears_the_first_corner() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = imperial_harness(Some(ui), 1280.0, 760.0);
@@ -198,8 +196,7 @@ fn test_selection_window_escape_clears_the_first_corner() {
 #[test]
 fn test_regression_a_and_d_oblique_free_diagonal_and_vertical_marker() {
     // Regression D: Vertical marker acquire, confirm, release
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -302,8 +299,7 @@ fn test_regression_a_and_d_oblique_free_diagonal_and_vertical_marker() {
 
 #[test]
 fn test_recovered_right_canvas_area_accepts_base_point_and_creates_final_line_entity() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -361,8 +357,7 @@ fn test_recovered_right_canvas_area_accepts_base_point_and_creates_final_line_en
 #[test]
 fn test_line_z0_option_uses_clicked_global_ground_point_once() {
     for (axistrack, other_oblique) in [(false, false), (true, false), (true, true)] {
-        let mut ui = UiState::default();
-        ui.show_palettes = false;
+        let mut ui = UiState { show_palettes: false, ..Default::default() };
         let _ = ui.docking.set_visible(Panel::Layers, false);
         let _ = ui.docking.set_visible(Panel::Properties, false);
         let mut h = imperial_harness(Some(ui), 1280.0, 760.0);
@@ -473,8 +468,7 @@ fn test_line_z0_option_uses_clicked_global_ground_point_once() {
 #[test]
 fn test_regression_g_and_a_ortho_v_and_free_diagonal() {
     for (axistrack, orthomode, zlock) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
-        let mut ui = UiState::default();
-        ui.show_palettes = false;
+        let mut ui = UiState { show_palettes: false, ..Default::default() };
         let _ = ui.docking.set_visible(Panel::Layers, false);
         let _ = ui.docking.set_visible(Panel::Properties, false);
         let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -539,8 +533,7 @@ fn test_regression_g_and_a_ortho_v_and_free_diagonal() {
 
 #[test]
 fn test_regression_c_and_k_endpoint_snap_and_parallel_view() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -619,8 +612,7 @@ fn test_regression_c_and_k_endpoint_snap_and_parallel_view() {
 
 #[test]
 fn test_preference_vertical_drop_helper_persistence_and_reset() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -639,8 +631,7 @@ fn test_preference_vertical_drop_helper_persistence_and_reset() {
 
 #[test]
 fn test_oblique_free_first_point_resolves_to_z_zero_independent_of_camera_target() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -663,8 +654,7 @@ fn test_oblique_free_first_point_resolves_to_z_zero_independent_of_camera_target
 
 #[test]
 fn test_vertical_drop_helper_disabled_with_and_without_axistrack() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -749,8 +739,7 @@ fn test_vertical_drop_helper_disabled_with_and_without_axistrack() {
 
 #[test]
 fn test_manual_drawing_plane_and_elevation_preserved() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -783,8 +772,7 @@ fn test_manual_drawing_plane_and_elevation_preserved() {
 
 #[test]
 fn test_principal_views_allow_vertical_drawing_without_v() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -805,8 +793,7 @@ fn test_principal_views_allow_vertical_drawing_without_v() {
 
 #[test]
 fn test_principal_front_view_auto_vs_explicit_z0() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -862,8 +849,7 @@ fn test_principal_front_view_auto_vs_explicit_z0() {
 
 #[test]
 fn test_coordinates_front_view_absolute_vs_relative() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -920,8 +906,7 @@ fn test_coordinates_front_view_absolute_vs_relative() {
 
 #[test]
 fn test_coordinates_xy_absolute_chain() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -957,8 +942,7 @@ fn test_coordinates_xy_absolute_chain() {
 
 #[test]
 fn test_coordinates_3d_explicit_and_relative_preserve_z() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -987,8 +971,7 @@ fn test_coordinates_3d_explicit_and_relative_preserve_z() {
 
 #[test]
 fn test_coordinates_prefixes_hash_and_star() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -1040,8 +1023,7 @@ fn test_coordinates_prefixes_hash_and_star() {
 
 #[test]
 fn test_line_z0_option_menu_click_activates_and_free_disables_through_ui_keys() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = harness(Some(ui), 1280.0, 760.0);
@@ -1079,8 +1061,7 @@ fn test_line_z0_option_menu_click_activates_and_free_disables_through_ui_keys() 
 
 #[test]
 fn test_line_z0_parallel_camera_rejects_stale_click_and_free_disables_mode() {
-    let mut ui = UiState::default();
-    ui.show_palettes = false;
+    let mut ui = UiState { show_palettes: false, ..Default::default() };
     let _ = ui.docking.set_visible(Panel::Layers, false);
     let _ = ui.docking.set_visible(Panel::Properties, false);
     let mut h = imperial_harness(Some(ui), 1280.0, 760.0);

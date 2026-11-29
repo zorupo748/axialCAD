@@ -142,8 +142,7 @@ fn test_trackpad_orbit_with_shift_momentary() {
     let base_az = base_cam.azimuth;
     let base_el = base_cam.elevation;
 
-    let mut shift_mods = Modifiers::default();
-    shift_mods.shift = true;
+    let shift_mods = Modifiers { shift: true, ..Default::default() };
 
     // Shift + Two-finger swipe: orbits in 3D
     run_frame(
@@ -227,8 +226,7 @@ fn test_trackpad_shift_press_and_release_no_jumps() {
     assert_eq!(cam1.elevation, cam0.elevation);
 
     // Frame 2: Mid-gesture, user presses Shift -> transitions cleanly to orbit
-    let mut shift_mods = Modifiers::default();
-    shift_mods.shift = true;
+    let shift_mods = Modifiers { shift: true, ..Default::default() };
     run_frame(
         &mut app,
         &ctx,
@@ -311,8 +309,7 @@ fn test_pinch_zoom_with_and_without_shift() {
     assert_eq!(app.session.camera().elevation, initial_cam.elevation);
 
     // 2. Pinch zoom with Shift held: MUST ONLY ZOOM, NEVER ORBIT
-    let mut shift_mods = Modifiers::default();
-    shift_mods.shift = true;
+    let shift_mods = Modifiers { shift: true, ..Default::default() };
     run_frame(
         &mut app,
         &ctx,
@@ -425,8 +422,7 @@ fn test_isolation_menus_and_active_commands() {
     assert_eq!(app.session.doc().expect("doc ok").entity_count(), entities_before, "Trackpad pan must not insert points into active command");
 
     // Shift + two-finger orbit while LINE command is running
-    let mut shift_mods = Modifiers::default();
-    shift_mods.shift = true;
+    let shift_mods = Modifiers { shift: true, ..Default::default() };
     run_frame(
         &mut app,
         &ctx,
@@ -450,8 +446,7 @@ fn test_regression_line_delta_under_auto_device() {
     // Before fix: filtered out by wheel_zoom_points AND rejected by scroll_pans -> did NOTHING.
     // After fix: recognized as Orbit request and orbits camera.
     let base_cam = app.session.camera();
-    let mut shift_mods = Modifiers::default();
-    shift_mods.shift = true;
+    let shift_mods = Modifiers { shift: true, ..Default::default() };
     run_frame(
         &mut app,
         &ctx,
@@ -547,8 +542,7 @@ fn test_mouse_and_ucs_regression() {
     assert_ne!(post_middle_cam.target, pre_middle_cam.target, "Middle drag must pan camera");
 
     // 3. Shift + Middle mouse button drag: ORBITS
-    let mut shift_mods = Modifiers::default();
-    shift_mods.shift = true;
+    let shift_mods = Modifiers { shift: true, ..Default::default() };
     let pre_shift_middle_cam = app.session.camera();
     run_frame(
         &mut app,
@@ -603,8 +597,7 @@ fn test_ctrl_trackpad_zoom_and_arbitration() {
     let initial_cam = app.session.camera();
     let initial_h = app.session.state().expect("state ok").view().height;
 
-    let mut ctrl_mods = Modifiers::default();
-    ctrl_mods.ctrl = true;
+    let ctrl_mods = Modifiers { ctrl: true, ..Default::default() };
 
     // 1. Synthetic Ctrl + scroll deltas exercise zoom direction and cursor anchoring.
     // This does not establish the sign produced by a physical trackpad gesture.
@@ -659,9 +652,7 @@ fn test_ctrl_trackpad_zoom_and_arbitration() {
     assert_eq!(cam_after_release.azimuth, cam_before_release.azimuth, "Releasing Ctrl must not orbit");
 
     // 3. Modifier arbitration: Shift takes precedence over Ctrl (Shift + Ctrl orbits in 3D)
-    let mut shift_ctrl_mods = Modifiers::default();
-    shift_ctrl_mods.shift = true;
-    shift_ctrl_mods.ctrl = true;
+    let shift_ctrl_mods = Modifiers { shift: true, ctrl: true, ..Default::default() };
     let cam_before_dual = app.session.camera();
     run_frame(
         &mut app,

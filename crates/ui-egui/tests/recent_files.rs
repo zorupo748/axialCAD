@@ -405,7 +405,7 @@ fn test_start_page_pinned_and_grid_view_preferences_persist() {
     let mut app2 = CadApp::new(Session::empty(), Services::default());
     app2.load_prefs(&prefs_str);
     assert!(app2.ui.pinned_files.contains(&path1));
-    assert_eq!(app2.ui.start_grid_view, false);
+    assert!(!app2.ui.start_grid_view);
 
     // Forget recent
     app2.forget_recent(&path1);

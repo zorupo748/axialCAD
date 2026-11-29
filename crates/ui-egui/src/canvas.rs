@@ -1435,9 +1435,8 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                             has_back = true;
                         }
 
-                        for j in (i + 1)..rec.normals.len() {
-                            let nj = rec.normals[j];
-                            if ni.dot(nj) < CREASE_ANGLE_DOT_HEURISTIC {
+                        for nj in rec.normals.iter().skip(i + 1) {
+                            if ni.dot(*nj) < CREASE_ANGLE_DOT_HEURISTIC {
                                 is_crease = true;
                                 break;
                             }
@@ -1447,13 +1446,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                         }
                     }
 
-                    if is_crease {
-                        true
-                    } else if view_dir.len() > 1e-6 && has_front && has_back {
-                        true
-                    } else {
-                        false
-                    }
+                    is_crease || (view_dir.len() > 1e-6 && has_front && has_back)
                 }
             }
         };
@@ -3582,7 +3575,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         let should_log = touch_started
             || touch_ended
             || app.canvas.last_diag_action != Some(chosen_action)
-            || app.canvas.last_diag_time.map_or(true, |t| now.duration_since(t).as_millis() >= 250);
+            || app.canvas.last_diag_time.is_none_or(|t| now.duration_since(t).as_millis() >= 250);
 
         if should_log {
             app.canvas.last_diag_time = Some(now);
@@ -7474,7 +7467,7 @@ mod hatch_pick_tests {
             .expect("surviving semicircle");
         assert_eq!((kept.center, kept.radius, kept.start, kept.end), (center, 5.0, removed.end, removed.start));
         let mesh = super::build_3d_mesh(&app.session, Vec3::ZERO, app.session.camera().view_dir(), false, None);
-        let vertices = mesh.lines.chunks_exact(crate::gpu::VERTEX3D_SIZE);
+        let (vertices, _) = mesh.lines.as_chunks::<{ crate::gpu::VERTEX3D_SIZE }>();
         let mut arc_vertices = 0;
         for vertex in vertices {
             let coord = |axis| f32::from_le_bytes(vertex[axis..axis + 4].try_into().unwrap());
@@ -8749,7 +8742,7 @@ mod hatch_pick_tests {
         // 1. WGPU 3D mesh route (`build_3d_mesh`) must contain 4 closed 3D segments (8 vertices * 16 bytes) with true Z
         let mesh = super::build_3d_mesh(&app.session, origin, cam_swiso.view_dir(), false, None);
         assert_eq!(mesh.lines.len(), 8 * 16, "Closed 4-point 3D polyline must emit 4 line segments (8 vertices)");
-        let zs: Vec<f32> = mesh.lines.chunks_exact(16).map(|c| f32::from_le_bytes([c[8], c[9], c[10], c[11]]) + origin.z as f32).collect();
+        let zs: Vec<f32> = mesh.lines.as_chunks::<16>().0.iter().map(|c| f32::from_le_bytes([c[8], c[9], c[10], c[11]]) + origin.z as f32).collect();
         assert!(zs.iter().any(|&z| (z - 25.0).abs() < 1e-3), "Mesh vertices must preserve Z=25: {zs:?}");
         assert!(zs.iter().any(|&z| (z - 10.0).abs() < 1e-3), "Mesh vertices must preserve Z=10: {zs:?}");
 
@@ -8861,7 +8854,9 @@ mod hatch_pick_tests {
             assert_eq!(mesh.lines.len(), 10 * 16, "{label}: expected 10 3D line vertices");
             let mesh_pts: Vec<Vec3> = mesh
                 .lines
-                .chunks_exact(16)
+                .as_chunks::<16>()
+                .0
+                .iter()
                 .map(|b| {
                     let x = f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 + origin.x;
                     let y = f32::from_le_bytes([b[4], b[5], b[6], b[7]]) as f64 + origin.y;

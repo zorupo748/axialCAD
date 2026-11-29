@@ -641,7 +641,7 @@ pub(crate) fn drawing_units_label(d: &cadcraft_engine::doc::Drawing) -> String {
 
 pub(crate) fn format_arrow_size(v: f64, lu: i64, lp: i64) -> String {
     let formatted = cadcraft_engine::units::format_distance(v, lu, lp);
-    if !matches!(lu, 3 | 4 | 5) && cadcraft_engine::units::parse_distance(&formatted).is_none_or(|p| (p - v).abs() > 1e-9) {
+    if !matches!(lu, 3..=5) && cadcraft_engine::units::parse_distance(&formatted).is_none_or(|p| (p - v).abs() > 1e-9) {
         let s = format!("{v:.10}");
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
         if trimmed.is_empty() || trimmed == "-" {
