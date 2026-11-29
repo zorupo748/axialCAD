@@ -4,13 +4,17 @@
 //! Overlay pointer regions are reserved from canvas picking so a ViewCube click never also picks
 //! or starts a selection window in the drawing. View changes go through commands.
 //!
-use cadcraft_doc::EntityStore;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use cadcraft_doc::{Drawing, EntityStore, Handle};
 use cadcraft_geom::{OrbitCamera, Vec3};
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
 use crate::CadApp;
 use crate::theme::Tokens;
+use crate::viewcube_model::ViewCubeWireframe;
 
 /// The ViewCube's parts and controls positioned over the canvas.
 #[derive(Clone, Copy, Debug)]
@@ -614,7 +618,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
             action = Some(("ui.toggle.viewcube", json!({"on": false})));
             ui.close();
         }
-        if ui.button(if app.ui.show_viewcube_model { "Hide Miniature Model" } else { "Show Miniature Model" }).clicked() {
+        let model_label = if app.ui.show_viewcube_model { "Hide Model" } else { "Show Model" };
+        if ui.button(crate::i18n::t(model_label)).clicked() {
             action = Some(("ui.toggle.viewcube_model", json!({})));
             ui.close();
         }
@@ -628,78 +633,70 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     ucs_menu(app, egui::Popup::menu(&pill));
 }
 
-#[derive(Clone, Debug)]
+const MODEL_DEBOUNCE_SECS: f64 = 0.35;
+
+#[derive(Clone, Debug, Default)]
 struct ModelCache {
-    store: EntityStore,
+    store: Option<EntityStore>,
     hidden_layers: Vec<String>,
-    wireframe: crate::viewcube_model::ViewCubeWireframe,
-    dirty_time: Option<f64>,
+    hidden_objects: BTreeSet<Handle>,
+    wireframe: Option<Arc<ViewCubeWireframe>>,
+    rebuild_at: Option<f64>,
+}
+
+impl ModelCache {
+    /// Track the most recently observed input and return the delay until the next check.
+    fn update(&mut self, doc: &Drawing, store: &EntityStore, now: f64, is_active: bool) -> Option<f64> {
+        let hidden_layers = doc.layers.iter().filter(|layer| !layer.visible()).map(|layer| &layer.name);
+        if self.store.as_ref().is_none_or(|observed| !observed.same_as(store))
+            || !hidden_layers.eq(&self.hidden_layers)
+            || self.hidden_objects != doc.hidden_objects
+        {
+            self.store = Some(store.clone());
+            self.hidden_layers = doc.layers.iter().filter(|layer| !layer.visible()).map(|layer| layer.name.clone()).collect();
+            self.hidden_objects.clone_from(&doc.hidden_objects);
+            self.rebuild_at = Some(now + MODEL_DEBOUNCE_SECS);
+        }
+
+        let deadline = self.rebuild_at?;
+        if is_active {
+            return Some(MODEL_DEBOUNCE_SECS);
+        }
+        if self.wireframe.is_some() && now < deadline {
+            return Some(deadline - now);
+        }
+
+        self.wireframe = Some(Arc::new(ViewCubeWireframe::build(doc, store)));
+        self.rebuild_at = None;
+        None
+    }
 }
 
 fn paint_wireframe_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: &Layout, camera: OrbitCamera) {
     let Ok(st) = app.session.state() else { return };
     let Some(store) = st.doc.space(&cadcraft_doc::Space::Model) else { return };
-    let current_hidden_layers: Vec<String> =
-        st.doc.layers.iter().filter(|layer| !layer.visible()).map(|layer| layer.name.clone()).collect();
-
     let cache_id = ui.id().with("viewcube_model_cache");
     let now = ui.input(|i| i.time);
     let is_active = app.session.is_command_active();
 
-    let mut cache = ui.ctx().data_mut(|d| d.get_temp::<ModelCache>(cache_id));
-
-    let is_stale = match &cache {
-        Some(c) => !c.store.same_as(store) || c.hidden_layers != current_hidden_layers,
-        None => true,
-    };
-
-    if is_stale {
-        let dirty_at = match &cache {
-            Some(c) => c.dirty_time.unwrap_or(now),
-            None => now,
-        };
-
-        let elapsed = now - dirty_at;
-        let should_rebuild = (cache.is_none() && !is_active) || (!is_active && elapsed >= 0.35);
-
-        if should_rebuild {
-            let wireframe = crate::viewcube_model::ViewCubeWireframe::build(&st.doc, store);
-            let new_cache = ModelCache {
-                store: store.clone(),
-                hidden_layers: current_hidden_layers,
-                wireframe,
-                dirty_time: None,
-            };
-            cache = Some(new_cache.clone());
-            ui.ctx().data_mut(|d| d.insert_temp(cache_id, new_cache));
-        } else {
-            if let Some(c) = &mut cache
-                && c.dirty_time.is_none()
-            {
-                c.dirty_time = Some(dirty_at);
-            }
-            let wait_secs = if is_active { 0.35 } else { (0.35 - elapsed).max(0.01) };
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait_secs));
-            if let Some(c) = &cache {
-                ui.ctx().data_mut(|d| d.insert_temp(cache_id, c.clone()));
-            }
-        }
+    let (wireframe, wait) = ui.ctx().data_mut(|data| {
+        let cache = data.get_temp_mut_or_default::<ModelCache>(cache_id);
+        let wait = cache.update(&st.doc, store, now, is_active);
+        (cache.wireframe.clone(), wait)
+    });
+    if let Some(wait) = wait {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
     }
 
-    let Some(cache) = cache else { return };
-    if cache.wireframe.segments.is_empty() {
-        return;
-    }
-
+    let Some(wireframe) = wireframe else { return };
     let wire_color = Color32::from_rgba_unmultiplied(0x38, 0x82, 0xd8, 220);
     let stroke = Stroke::new(1.0, wire_color);
-
     let radius = f64::from(l.cube_radius);
     let right = camera.right_dir();
     let up = camera.up_dir();
     let center = l.center;
 
-    for seg in &cache.wireframe.segments {
+    for seg in &wireframe.segments {
         let pa = seg.a * radius;
         let pb = seg.b * radius;
 
@@ -1698,6 +1695,44 @@ mod tests {
             let center = projected_center(*f);
             assert_eq!(l.part_at(center, &geom_arb), Some(Part::Face(f.face)));
         }
+    }
+
+    #[test]
+    fn viewcube_model_cache_debounces_from_last_edit_and_reuses_wireframe() {
+        use cadcraft_doc::{Bounds3, Entity, EntityKind, Line};
+
+        let mut doc = Drawing::default();
+        let mut cache = ModelCache::default();
+        let add_line = |doc: &mut Drawing, x| {
+            let handle = doc.new_handle();
+            doc.model.push(Entity::new(handle, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::X * x })));
+            handle
+        };
+
+        add_line(&mut doc, 1.0);
+        assert_eq!(cache.update(&doc, &doc.model, 0.0, false), None);
+        let initial = cache.wireframe.clone().unwrap();
+        assert_eq!(initial.segments.len(), 1);
+        assert_eq!(cache.update(&doc, &doc.model, 0.5, false), None);
+        assert!(Arc::ptr_eq(cache.wireframe.as_ref().unwrap(), &initial));
+
+        add_line(&mut doc, 2.0);
+        assert!(cache.update(&doc, &doc.model, 1.0, false).is_some());
+        let third = add_line(&mut doc, 3.0);
+        assert!(cache.update(&doc, &doc.model, 1.25, false).is_some());
+        assert!(cache.update(&doc, &doc.model, 1.599, false).is_some());
+        assert!(Arc::ptr_eq(cache.wireframe.as_ref().unwrap(), &initial));
+        assert_eq!(cache.update(&doc, &doc.model, 1.6, false), None);
+        let updated = cache.wireframe.clone().unwrap();
+        assert_eq!(updated.segments.len(), 3);
+        assert_eq!(updated.bounds, Bounds3::new(Vec3::ZERO, Vec3::X * 3.0));
+
+        doc.hidden_objects.insert(third);
+        assert!(cache.update(&doc, &doc.model, 2.0, true).is_some());
+        assert!(cache.update(&doc, &doc.model, 2.5, true).is_some());
+        assert!(Arc::ptr_eq(cache.wireframe.as_ref().unwrap(), &updated));
+        assert_eq!(cache.update(&doc, &doc.model, 2.5, false), None);
+        assert_eq!(cache.wireframe.as_ref().unwrap().segments.len(), 2);
     }
 
     #[test]

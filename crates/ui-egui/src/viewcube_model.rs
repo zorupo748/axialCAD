@@ -419,8 +419,8 @@ pub fn project_segment_to_screen(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadcraft_doc::{Drawing, Handle, Layer, Line, LwPolyline};
     use cadcraft_doc::solid3d::{Recipe, Solid3d};
+    use cadcraft_doc::{Drawing, Handle, Layer, Line, LwPolyline, RayLine};
     use cadcraft_geom::PolyVertex;
 
     #[test]
@@ -429,6 +429,56 @@ mod tests {
         let wf = ViewCubeWireframe::build(&doc, &doc.model);
         assert!(wf.segments.is_empty());
         assert!(wf.bounds.is_empty());
+    }
+
+    #[test]
+    fn test_infinite_lines_do_not_contribute_segments_or_bounds() {
+        let mut doc = Drawing::default();
+        let ray = RayLine { base: Vec3::new(1000.0, 2000.0, 3000.0), dir: Vec3::Z };
+        let xline = RayLine { base: Vec3::new(-1000.0, -2000.0, -3000.0), dir: Vec3::Y };
+        doc.model.push(Entity::new(Handle(1), EntityKind::Ray(ray)));
+        doc.model.push(Entity::new(Handle(2), EntityKind::XLine(xline)));
+
+        let infinite_only = ViewCubeWireframe::build(&doc, &doc.model);
+        assert!(infinite_only.segments.is_empty());
+        assert!(infinite_only.bounds.is_empty());
+
+        let a = Vec3::new(1.0, 2.0, 3.0);
+        let b = Vec3::new(4.0, 5.0, 6.0);
+        doc.model.push(Entity::new(Handle(3), EntityKind::Line(Line { a, b })));
+        let mixed = ViewCubeWireframe::build(&doc, &doc.model);
+        assert_eq!(mixed.segments.len(), 1);
+        assert_eq!(mixed.bounds, Bounds3::new(a, b));
+    }
+
+    #[test]
+    fn test_solid3d_extracts_all_twelve_distinct_bounding_box_edges() {
+        let min = Vec3::new(-3.0, 2.0, 5.0);
+        let max = Vec3::new(7.0, 6.0, 8.0);
+        let bbox = Bounds3::new(min, max);
+        let solid = Entity::new(Handle(1), EntityKind::Solid3d(Solid3d::with_bbox(Recipe::new(), bbox)));
+        let mut segments = Vec::new();
+        extract_entity_segments(&solid, &mut segments);
+        assert_eq!(segments.len(), 12);
+
+        assert_eq!(segments.iter().filter(|s| s.a.x != s.b.x).count(), 4);
+        assert_eq!(segments.iter().filter(|s| s.a.y != s.b.y).count(), 4);
+        assert_eq!(segments.iter().filter(|s| s.a.z != s.b.z).count(), 4);
+        for (i, edge) in segments.iter().enumerate() {
+            for point in [edge.a, edge.b] {
+                assert!(point.x == min.x || point.x == max.x);
+                assert!(point.y == min.y || point.y == max.y);
+                assert!(point.z == min.z || point.z == max.z);
+            }
+            let delta = edge.b - edge.a;
+            let changed_axes = [delta.x, delta.y, delta.z].into_iter().filter(|&d| d != 0.0).count();
+            assert_eq!(changed_axes, 1);
+            assert!(!segments.iter().take(i).any(|prior| *prior == *edge || (prior.a == edge.b && prior.b == edge.a)));
+        }
+
+        let mut doc = Drawing::default();
+        doc.model.push(solid);
+        assert_eq!(ViewCubeWireframe::build(&doc, &doc.model).bounds, bbox);
     }
 
     #[test]
