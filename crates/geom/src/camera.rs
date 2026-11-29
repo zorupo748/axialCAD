@@ -251,10 +251,12 @@ impl OrbitCamera {
     /// and $v$ is the view direction. If the ray is near-parallel to the plane ($|v \cdot n| \le 10^{-4}$) or if
     /// the intersection computation overflows/yields non-finite coordinates, a stable fallback projection onto the plane is used.
     pub fn unproject_to_drawing_plane_at(&self, q: Vec2, plane: DrawingPlane, offset: f64) -> Vec3 {
-        if let Some(p) = self.unproject_to_plane_with_offset(q, plane, offset) {
-            if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
-                return p;
-            }
+        if let Some(p) = self.unproject_to_plane_with_offset(q, plane, offset)
+            && p.x.is_finite()
+            && p.y.is_finite()
+            && p.z.is_finite()
+        {
+            return p;
         }
         let r = self.right_dir();
         let u = self.up_dir();
