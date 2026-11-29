@@ -2,12 +2,12 @@
 //! - Loading via `stylesmanager load`
 //! - Disappearance of missing plot style table warning once loaded
 //! - Verification of numerical lineweights and colors:
-//!     Normal          -> preserves object/layer color & lineweight (never forces hairline 0.0)
-//!     Pen_Thin        -> #000000 black, 0.20 mm (0.567 pt)
-//!     Pen_Medium      -> #000000 black, 0.40 mm (1.134 pt)
-//!     Pen_Thick       -> #000000 black, 0.80 mm (2.268 pt)
-//!     Pen_Medium_Dup  -> second style with identical properties (0.40 mm, black)
-//!     Pen_Custom_Red  -> #FF0000 red, 0.50 mm (1.417 pt)
+//!   Normal          -> preserves object/layer color & lineweight (never forces hairline 0.0)
+//!   Pen_Thin        -> #000000 black, 0.20 mm (0.567 pt)
+//!   Pen_Medium      -> #000000 black, 0.40 mm (1.134 pt)
+//!   Pen_Thick       -> #000000 black, 0.80 mm (2.268 pt)
+//!   Pen_Medium_Dup  -> second style with identical properties (0.40 mm, black)
+//!   Pen_Custom_Red  -> #FF0000 red, 0.50 mm (1.417 pt)
 //! - Precedence: entity direct override vs layer plot style
 //! - Persistence across DXF saveas / reopen
 //!

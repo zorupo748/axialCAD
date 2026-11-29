@@ -977,14 +977,14 @@ impl Session {
     }
     pub fn set_ucs(&mut self, ucs: cadcraft_geom::UcsFrame) -> Result<()> {
         self.invalidate_cursor3();
-        if let Ok(st) = self.state_mut() {
-            if st.ucs != ucs {
-                st.ucs_history.push(st.ucs);
-                if st.ucs_history.len() > 10 {
-                    st.ucs_history.remove(0);
-                }
-                st.ucs = ucs;
+        if let Ok(st) = self.state_mut()
+            && st.ucs != ucs
+        {
+            st.ucs_history.push(st.ucs);
+            if st.ucs_history.len() > 10 {
+                st.ucs_history.remove(0);
             }
+            st.ucs = ucs;
         }
         if let Ok(doc) = self.doc_mut() {
             doc.header.set("UCSORG", cadcraft_doc::HVal::Point(ucs.origin));
@@ -1244,10 +1244,10 @@ impl Session {
     /// If the layer already exists, checks that it is not locked, off, or frozen.
     pub fn check_annotation_layer(&self, layer_name: &str) -> Result<()> {
         let d = self.doc()?;
-        if let Some(layer) = d.layer(layer_name) {
-            if layer.locked || !layer.on || layer.frozen {
-                return Err(EngineError::Other(format!("layer '{layer_name}' is locked, off or frozen")));
-            }
+        if let Some(layer) = d.layer(layer_name)
+            && (layer.locked || !layer.on || layer.frozen)
+        {
+            return Err(EngineError::Other(format!("layer '{layer_name}' is locked, off or frozen")));
         }
         Ok(())
     }
@@ -2230,56 +2230,54 @@ impl Session {
             }
             // Direct distance entry along the rubber band.
             if let Some(dist) = units::parse_distance(tt).filter(|_| !prompt.accept.number) {
-                if line_prompt {
-                    if let Some(base3) = prompt.base3 {
-                        if self.settings.zlock {
-                            let sign = if self.cursor3_valid && self.cursor3_base == Some(base3) && self.cursor3.z < base3.z { -1.0 } else { 1.0 };
-                            let p3 = cadcraft_geom::Vec3::new(base3.x, base3.y, base3.z + sign * dist);
-                            return self.input(Input::Point3(p3));
-                        }
-                        if self.settings.orthomode && !self.camera().is_plan() {
-                            if self.cursor3_valid && self.cursor3_base == Some(base3) {
-                                let (pt, _) = self.camera().closest_axis_3d(self.camera().project_point(self.cursor3), base3);
-                                let diff = pt - base3;
-                                if diff.len() > 1e-6 {
-                                    let p3 = base3 + diff.normalized() * dist;
-                                    return self.input(Input::Point3(p3));
-                                }
-                            }
-                            self.echo("Valid direction required to enter distance.");
-                            return Ok(());
-                        }
+                if line_prompt && let Some(base3) = prompt.base3 {
+                    if self.settings.zlock {
+                        let sign = if self.cursor3_valid && self.cursor3_base == Some(base3) && self.cursor3.z < base3.z { -1.0 } else { 1.0 };
+                        let p3 = cadcraft_geom::Vec3::new(base3.x, base3.y, base3.z + sign * dist);
+                        return self.input(Input::Point3(p3));
+                    }
+                    if self.settings.orthomode && !self.camera().is_plan() {
                         if self.cursor3_valid && self.cursor3_base == Some(base3) {
-                            let diff = self.cursor3 - base3;
-                            if diff.len() > 1e-9 {
-                                let u = diff.normalized();
-                                let p3 = base3 + u * dist;
+                            let (pt, _) = self.camera().closest_axis_3d(self.camera().project_point(self.cursor3), base3);
+                            let diff = pt - base3;
+                            if diff.len() > 1e-6 {
+                                let p3 = base3 + diff.normalized() * dist;
                                 return self.input(Input::Point3(p3));
-                            }
-                        }
-                        // Non-interactive / headless fallback: strictly for headless non-UI, non-script tests
-                        // in 2D plan view on World UCS ground Z=0 where s.cursor was directly assigned without an egui canvas.
-                        if !self.is_interactive_ui
-                            && !self.in_script
-                            && self.camera().is_plan()
-                            && self.ucs().is_world()
-                            && base3.z.abs() < 1e-9
-                            && self.cursor.is_finite()
-                            && let Some(base2) = prompt.base
-                        {
-                            let mut c = self.cursor;
-                            if self.settings.orthomode && !prompt.corner {
-                                c = snap::iso::constrain(&self.drafting_settings(), base2, c);
-                            }
-                            let diff = c - base2;
-                            if diff.len() > 1e-9 {
-                                let dir = diff.normalized();
-                                return self.input(Input::Point(base2 + dir * dist));
                             }
                         }
                         self.echo("Valid direction required to enter distance.");
                         return Ok(());
                     }
+                    if self.cursor3_valid && self.cursor3_base == Some(base3) {
+                        let diff = self.cursor3 - base3;
+                        if diff.len() > 1e-9 {
+                            let u = diff.normalized();
+                            let p3 = base3 + u * dist;
+                            return self.input(Input::Point3(p3));
+                        }
+                    }
+                    // Non-interactive / headless fallback: strictly for headless non-UI, non-script tests
+                    // in 2D plan view on World UCS ground Z=0 where s.cursor was directly assigned without an egui canvas.
+                    if !self.is_interactive_ui
+                        && !self.in_script
+                        && self.camera().is_plan()
+                        && self.ucs().is_world()
+                        && base3.z.abs() < 1e-9
+                        && self.cursor.is_finite()
+                        && let Some(base2) = prompt.base
+                    {
+                        let mut c = self.cursor;
+                        if self.settings.orthomode && !prompt.corner {
+                            c = snap::iso::constrain(&self.drafting_settings(), base2, c);
+                        }
+                        let diff = c - base2;
+                        if diff.len() > 1e-9 {
+                            let dir = diff.normalized();
+                            return self.input(Input::Point(base2 + dir * dist));
+                        }
+                    }
+                    self.echo("Valid direction required to enter distance.");
+                    return Ok(());
                 }
                 if let Some(base) = prompt.base {
                     if self.settings.zlock {
@@ -2700,7 +2698,7 @@ impl Session {
     pub fn zoom_extents(&mut self) -> Result<()> {
         let space = self.space();
         let (w, h) = self.viewport_px;
-        let is_3d = self.state().map_or(false, |st| !st.camera.is_plan() && (!matches!(st.space, Space::Paper(_)) || st.mspace.is_some()));
+        let is_3d = self.state().is_ok_and(|st| !st.camera.is_plan() && (!matches!(st.space, Space::Paper(_)) || st.mspace.is_some()));
 
         if is_3d {
             let ext3 = self.doc()?.extents3(&space);

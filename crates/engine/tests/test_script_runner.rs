@@ -333,7 +333,7 @@ fn test_script_dynmode_consumes_value_and_proceeds() {
     s.settings.dynmode = true;
     let r = s.execute("script", &json!({ "path": path })).unwrap();
     assert_eq!(r["lines"], 6);
-    assert_eq!(s.settings.dynmode, false, "DYNMODE 0 must turn dynmode off");
+    assert!(!s.settings.dynmode, "DYNMODE 0 must turn dynmode off");
     assert_eq!(s.doc().unwrap().model.len(), 1, "Circle following DYNMODE must be executed");
     let _ = std::fs::remove_file(&path);
 }
@@ -345,16 +345,16 @@ fn test_script_dynmode_on_and_transparent_toggle() {
     let scr = b"; DYNMODE 3\n_DYNMODE\n3\n";
     let path = temp_script("dynmode_on.scr", scr);
     s.execute("script", &json!({ "path": path })).unwrap();
-    assert_eq!(s.settings.dynmode, true, "DYNMODE 3 must turn dynmode on");
+    assert!(s.settings.dynmode, "DYNMODE 3 must turn dynmode on");
     let _ = std::fs::remove_file(&path);
 
     // Verify F12 transparent toggle with empty params
     s.execute("dynmode", &json!({})).unwrap();
-    assert_eq!(s.settings.dynmode, false, "Empty params toggles dynmode");
+    assert!(!s.settings.dynmode, "Empty params toggles dynmode");
     s.execute("dynmode", &json!({})).unwrap();
-    assert_eq!(s.settings.dynmode, true, "Empty params toggles dynmode back");
+    assert!(s.settings.dynmode, "Empty params toggles dynmode back");
     s.execute("dynmode", &Value::Null).unwrap();
-    assert_eq!(s.settings.dynmode, false, "Null params toggles dynmode");
+    assert!(!s.settings.dynmode, "Null params toggles dynmode");
 }
 
 #[test]
@@ -364,39 +364,39 @@ fn test_dynmode_strict_validation_and_no_unwanted_state_change() {
 
     // Invalid parameters via programmatic execute: must return Err and NOT toggle state
     assert!(s.execute("dynmode", &json!({"bogus": "value"})).is_err());
-    assert_eq!(s.settings.dynmode, true, "State must remain true after bad object");
+    assert!(s.settings.dynmode, "State must remain true after bad object");
 
     assert!(s.execute("dynmode", &json!("invalid_string")).is_err());
-    assert_eq!(s.settings.dynmode, true, "State must remain true after bad string");
+    assert!(s.settings.dynmode, "State must remain true after bad string");
 
     // Out-of-range value (> 3 or < -3): must return Err and NOT change state
     assert!(s.execute("dynmode", &json!({"value": 4})).is_err());
-    assert_eq!(s.settings.dynmode, true, "State must remain true after out-of-range 4");
+    assert!(s.settings.dynmode, "State must remain true after out-of-range 4");
 
     assert!(s.execute("dynmode", &json!({"value": -4})).is_err());
-    assert_eq!(s.settings.dynmode, true, "State must remain true after out-of-range -4");
+    assert!(s.settings.dynmode, "State must remain true after out-of-range -4");
 
     assert!(s.execute("dynmode", &json!(4)).is_err());
-    assert_eq!(s.settings.dynmode, true);
+    assert!(s.settings.dynmode);
 
     // Interactive console: Enter accepts default without state change
     s.start("dynmode").unwrap();
     assert!(s.running.is_some());
     s.input(Input::Enter).unwrap();
     assert!(s.running.is_none());
-    assert_eq!(s.settings.dynmode, true, "Enter must preserve true");
+    assert!(s.settings.dynmode, "Enter must preserve true");
 
     // Interactive console: Cancel cancels without state change
     s.start("dynmode").unwrap();
     assert!(s.running.is_some());
     s.input(Input::Cancel).unwrap();
     assert!(s.running.is_none());
-    assert_eq!(s.settings.dynmode, true, "Cancel must preserve true");
+    assert!(s.settings.dynmode, "Cancel must preserve true");
 
     // Interactive console: Out-of-range interactive input reprompts with error message without state change
     s.start("dynmode").unwrap();
     s.input(Input::Text("5".into())).unwrap();
-    assert_eq!(s.settings.dynmode, true, "Out-of-range interactive text must not change state");
+    assert!(s.settings.dynmode, "Out-of-range interactive text must not change state");
     assert!(s.running.is_some(), "Interactive console stays active and reprompts on invalid input");
     assert!(s.log.last().is_some_and(|msg| msg.contains("between -3 and 3")));
     s.input(Input::Cancel).unwrap();
@@ -404,7 +404,7 @@ fn test_dynmode_strict_validation_and_no_unwanted_state_change() {
     // Interactive console: invalid string reprompts with error message without state change
     s.start("dynmode").unwrap();
     s.input(Input::Text("not_a_number".into())).unwrap();
-    assert_eq!(s.settings.dynmode, true, "Invalid text must not change state");
+    assert!(s.settings.dynmode, "Invalid text must not change state");
     assert!(s.running.is_some(), "Interactive console stays active and reprompts on invalid input");
     assert!(s.log.last().is_some_and(|msg| msg.contains("between -3 and 3")));
     s.input(Input::Cancel).unwrap();
@@ -412,29 +412,29 @@ fn test_dynmode_strict_validation_and_no_unwanted_state_change() {
     // Interactive console: valid ON/OFF
     s.start("dynmode").unwrap();
     s.input(Input::Keyword("OFF".into())).unwrap();
-    assert_eq!(s.settings.dynmode, false, "OFF must set false");
+    assert!(!s.settings.dynmode, "OFF must set false");
 
     s.start("dynmode").unwrap();
     s.input(Input::Keyword("ON".into())).unwrap();
-    assert_eq!(s.settings.dynmode, true, "ON must set true");
+    assert!(s.settings.dynmode, "ON must set true");
 
     // SETVAR / GETVAR coherence
     s.execute("setvar", &json!({"name": "DYNMODE", "value": 0})).unwrap();
-    assert_eq!(s.settings.dynmode, false);
+    assert!(!s.settings.dynmode);
     let r = s.execute("getvar", &json!({"name": "DYNMODE"})).unwrap();
     assert_eq!(r["value"], 0);
 
     s.execute("setvar", &json!({"name": "DYNMODE", "value": 3})).unwrap();
-    assert_eq!(s.settings.dynmode, true);
+    assert!(s.settings.dynmode);
     let r = s.execute("getvar", &json!({"name": "DYNMODE"})).unwrap();
     assert_eq!(r["value"], 1);
 
     // SETVAR out of range: must fail and leave dynmode true
     assert!(s.execute("setvar", &json!({"name": "DYNMODE", "value": 4})).is_err());
-    assert_eq!(s.settings.dynmode, true, "SETVAR with 4 must fail and keep dynmode true");
+    assert!(s.settings.dynmode, "SETVAR with 4 must fail and keep dynmode true");
 
     assert!(s.execute("setvar", &json!({"name": "DYNMODE", "value": -4})).is_err());
-    assert_eq!(s.settings.dynmode, true, "SETVAR with -4 must fail and keep dynmode true");
+    assert!(s.settings.dynmode, "SETVAR with -4 must fail and keep dynmode true");
 
     // Script execution with invalid DYNMODE halts on that line without executing following commands
     let scr = b"; Bad dynmode script\n_DYNMODE\n4\ncircle 0,0 5\n";

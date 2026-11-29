@@ -123,19 +123,19 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{name: string}")
             .noundo()
             .transparent()
-            .interactive(|_| Ok(Box::new(UcsSaveM::default()))),
+            .interactive(|_| Ok(Box::new(UcsSaveM))),
         CommandSpec::new("ucs.restore", "Restore Named UCS", run_ucs_restore)
             .alias(&["scp.restaurar"])
             .params("{name: string}")
             .noundo()
             .transparent()
-            .interactive(|_| Ok(Box::new(UcsRestoreM::default()))),
+            .interactive(|_| Ok(Box::new(UcsRestoreM))),
         CommandSpec::new("ucs.delete", "Delete Named UCS", run_ucs_delete)
             .alias(&["scp.eliminar"])
             .params("{name: string}")
             .noundo()
             .transparent()
-            .interactive(|_| Ok(Box::new(UcsDeleteM::default()))),
+            .interactive(|_| Ok(Box::new(UcsDeleteM))),
         CommandSpec::new("ucs.rename", "Rename Named UCS", run_ucs_rename)
             .alias(&["scp.renombrar"])
             .params("{old_name: string, new_name: string}")

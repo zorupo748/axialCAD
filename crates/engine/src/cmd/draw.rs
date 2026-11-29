@@ -1732,10 +1732,10 @@ impl Interactive for TextM {
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         let d = s.doc()?;
         let style = d.header.str("TEXTSTYLE", "Standard");
-        if let Some(st) = d.text_style(&style) {
-            if st.height > 0.0 {
-                self.height = Some(st.height);
-            }
+        if let Some(st) = d.text_style(&style)
+            && st.height > 0.0
+        {
+            self.height = Some(st.height);
         }
         let anno = if d.text_style(&style).is_some_and(|st| st.annotative) { "Yes" } else { "No" };
         let msg = format!(

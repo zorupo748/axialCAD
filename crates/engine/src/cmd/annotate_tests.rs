@@ -1004,8 +1004,8 @@ fn leader_default_arrowhead_sizes_follow_drawing_units_without_affecting_dimensi
         let list = cadcraft_render::build(doc, &Space::Model, &cadcraft_render::Options::default());
         let tris: Vec<Vec2> =
             list.prims.iter().filter(|p| p.handle == h && p.kind == cadcraft_render::Kind::Tris).flat_map(|p| list.points(p).to_vec()).collect();
-        assert!(!tris.is_empty() && tris.len() % 3 == 0, "expected arrowhead tris for {h:?}, got {} pts", tris.len());
-        tris.chunks_exact(3).map(|t| t[0].dist((t[1] + t[2]) * 0.5)).collect()
+        assert!(!tris.is_empty() && tris.len().is_multiple_of(3), "expected arrowhead tris for {h:?}, got {} pts", tris.len());
+        tris.as_chunks::<3>().0.iter().map(|t| t[0].dist((t[1] + t[2]) * 0.5)).collect()
     }
 
     fn preview_arrow_span(s: &Session, cursor: Vec2) -> (f64, f64) {
@@ -1275,7 +1275,7 @@ fn leader_properties_no_selection_and_selected_entity_with_undo_redo_and_validat
     let dim_tris: Vec<Vec2> =
         dim_list.prims.iter().filter(|p| p.kind == cadcraft_render::Kind::Tris).flat_map(|p| dim_list.points(p).to_vec()).collect();
     assert_eq!(dim_tris.len(), 6);
-    assert!(dim_tris.chunks_exact(3).all(|t| (t[0].dist((t[1] + t[2]) * 0.5) - 2.5).abs() < 1e-6));
+    assert!(dim_tris.as_chunks::<3>().0.iter().all(|t| (t[0].dist((t[1] + t[2]) * 0.5) - 2.5).abs() < 1e-6));
 
     // Undo / Redo on selected leader.
     s.undo().unwrap();

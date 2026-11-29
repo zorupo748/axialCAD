@@ -128,7 +128,7 @@ fn parse_and_validate_binary_stl(bytes: &[u8]) -> StlReport {
 }
 
 fn solid_handles(s: &Session) -> Vec<String> {
-    s.doc().unwrap().model.iter().filter_map(|e| matches!(e.kind, EntityKind::Solid3d(_)).then(|| e.handle.hex())).collect()
+    s.doc().unwrap().model.iter().filter(|&e| matches!(e.kind, EntityKind::Solid3d(_))).map(|e| e.handle.hex()).collect()
 }
 
 fn last_solid_handle(s: &Session) -> String {

@@ -1177,18 +1177,13 @@ fn run_intersect(s: &mut Session, p: &Value) -> Result<Value> {
     run_boolean_op(s, p, "solid.intersect", BooleanKind::Intersection)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum CylStage {
+    #[default]
     Center,
     Radius,
     HeightOrAxis,
     AxisEndpoint,
-}
-
-impl Default for CylStage {
-    fn default() -> Self {
-        CylStage::Center
-    }
 }
 
 #[derive(Default)]
@@ -1748,16 +1743,11 @@ impl Interactive for StlOutM {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SphStage {
+    #[default]
     Center,
     Radius,
-}
-
-impl Default for SphStage {
-    fn default() -> Self {
-        SphStage::Center
-    }
 }
 
 #[derive(Default)]

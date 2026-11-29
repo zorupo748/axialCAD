@@ -492,7 +492,7 @@ fn test_line_full_3d_depth_wcs_and_ucs() {
     s.cmdline("").unwrap();
 
     let doc = s.doc().unwrap();
-    let l1 = doc.model.iter().nth(0).unwrap();
+    let l1 = doc.model.iter().next().unwrap();
     let l2 = doc.model.iter().nth(1).unwrap();
     if let (cadcraft_doc::EntityKind::Line(a), cadcraft_doc::EntityKind::Line(b)) = (&l1.kind, &l2.kind) {
         assert!(a.a.near(Vec3::new(0.0, 0.0, 0.0), 1e-6));

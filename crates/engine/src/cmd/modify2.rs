@@ -2229,16 +2229,15 @@ impl Interactive for TextEditM {
         "TEXTEDIT"
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
-        if let Some(h) = s.selection().first().copied() {
-            if let Ok(ent) = curves::entity(s, h) {
-                if let Some(old) = text_of(&ent.kind) {
-                    self.mtext = match &ent.kind {
-                        EntityKind::MText(m) => Some(m.clone()),
-                        _ => None,
-                    };
-                    self.h = Some((h, old));
-                }
-            }
+        if let Some(h) = s.selection().first().copied()
+            && let Ok(ent) = curves::entity(s, h)
+            && let Some(old) = text_of(&ent.kind)
+        {
+            self.mtext = match &ent.kind {
+                EntityKind::MText(m) => Some(m.clone()),
+                _ => None,
+            };
+            self.h = Some((h, old));
         }
         Ok(Step::Continue)
     }

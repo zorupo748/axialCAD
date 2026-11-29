@@ -27,7 +27,7 @@ fn run_grid(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_dynmode(s: &mut Session, p: &Value) -> Result<Value> {
     // Explicit toggle with empty arguments, used by F12 shortcut and UI status-bar toggle:
-    if p.is_null() || (p.is_object() && p.as_object().map_or(false, |m| m.is_empty())) {
+    if p.is_null() || (p.is_object() && p.as_object().is_some_and(|m| m.is_empty())) {
         s.settings.dynmode = !s.settings.dynmode;
         s.touch();
         let on = s.settings.dynmode;

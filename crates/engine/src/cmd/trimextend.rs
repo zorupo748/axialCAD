@@ -349,11 +349,11 @@ impl TrimM {
         self.stage = Stage::Edges(Vec::new());
     }
     fn update_edge_handles(&mut self, old_h: Handle, new_hs: &[Handle]) {
-        if let Some(ref mut es) = self.edges {
-            if let Some(pos) = es.iter().position(|x| *x == old_h) {
-                es.remove(pos);
-                es.extend(new_hs.iter().copied());
-            }
+        if let Some(ref mut es) = self.edges
+            && let Some(pos) = es.iter().position(|x| *x == old_h)
+        {
+            es.remove(pos);
+            es.extend(new_hs.iter().copied());
         }
     }
     /// Run `f` as one undoable step of the command; a step that changed nothing records none.

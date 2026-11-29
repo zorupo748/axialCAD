@@ -146,10 +146,10 @@ impl PlotterStore {
     pub fn settings_folder() -> PlotterStore {
         fn dir() -> std::result::Result<std::path::PathBuf, String> {
             let var_fn = |k: &str| {
-                if let Ok(lock) = TEST_ENV_OVERRIDE.lock() {
-                    if let Some(map) = lock.as_ref() {
-                        return map.get(k).cloned();
-                    }
+                if let Ok(lock) = TEST_ENV_OVERRIDE.lock()
+                    && let Some(map) = lock.as_ref()
+                {
+                    return map.get(k).cloned();
                 }
                 std::env::var_os(k)
             };
@@ -323,7 +323,7 @@ fn make_equivalent_device(name: &str, layout: Option<&PageSetup>) -> PlotterConf
         description: format!("axialCAD PDF equivalent for `{name}`"),
         output: PlotOutput::Pdf,
         resolution: 300,
-        orientation: if layout.map_or(false, |l| l.landscape) { Orientation::Landscape } else { Orientation::Portrait },
+        orientation: if layout.is_some_and(|l| l.landscape) { Orientation::Landscape } else { Orientation::Portrait },
         default_paper: layout.map_or_else(String::new, |l| l.paper.clone()),
         papers: Vec::new(),
     }
@@ -365,13 +365,13 @@ pub fn page_device(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<bool> {
     }
     if let Some(name) = p.get("paper") {
         let name = name.as_str().ok_or_else(|| bad(cmd, "`paper` must be a paper name"))?;
-        if dev.papers.is_empty() {
-            if let Some(ps) = cadcraft_render::paper_size(name) {
-                page.paper = ps.name.into();
-                page.width_mm = ps.width_mm;
-                page.height_mm = ps.height_mm;
-                return Ok(true);
-            }
+        if dev.papers.is_empty()
+            && let Some(ps) = cadcraft_render::paper_size(name)
+        {
+            page.paper = ps.name.into();
+            page.width_mm = ps.width_mm;
+            page.height_mm = ps.height_mm;
+            return Ok(true);
         }
         return match device_paper(&dev, name) {
             Some(pp) => {

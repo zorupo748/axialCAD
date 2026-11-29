@@ -216,7 +216,7 @@ fn explicit_device_equivalence_and_property_preservation() {
 
     let page = s.doc().unwrap().layout("LayoutA4").unwrap().page.clone();
     assert_eq!(page.device, "Trazador PDF.pc3");
-    assert_eq!(page.landscape, false);
+    assert!(!page.landscape);
     assert_eq!(page.margins_mm, [0.0, 0.0, 0.0, 0.0]);
     assert_eq!(page.width_mm, 210.0);
     assert_eq!(page.height_mm, 297.0);
@@ -243,7 +243,7 @@ fn explicit_device_equivalence_and_property_preservation() {
     s.execute("pagesetup", &json!({"layout": "LayoutA4", "device": "CADCraft PDF"})).unwrap();
     let updated = s.doc().unwrap().layout("LayoutA4").unwrap().page.clone();
     assert_eq!(updated.device, "CADCraft PDF");
-    assert_eq!(updated.landscape, false, "portrait must not be flipped to landscape");
+    assert!(!updated.landscape, "portrait must not be flipped to landscape");
     assert_eq!(updated.margins_mm, [0.0, 0.0, 0.0, 0.0], "custom 0 margins must be preserved");
 }
 

@@ -810,33 +810,30 @@ impl Interactive for StyleM {
                 self.step = StyleStep::Height;
             }
             StyleStep::Height => {
-                if !text.is_empty() {
-                    if let Ok(h) = text.parse::<f64>()
-                        && h >= 0.0
-                    {
-                        self.height = h;
-                    }
+                if !text.is_empty()
+                    && let Ok(h) = text.parse::<f64>()
+                    && h >= 0.0
+                {
+                    self.height = h;
                 }
                 self.step = StyleStep::WidthFactor;
             }
             StyleStep::WidthFactor => {
-                if !text.is_empty() {
-                    if let Ok(w) = text.parse::<f64>()
-                        && w > 0.0
-                        && w <= 100.0
-                    {
-                        self.width_factor = w;
-                    }
+                if !text.is_empty()
+                    && let Ok(w) = text.parse::<f64>()
+                    && w > 0.0
+                    && w <= 100.0
+                {
+                    self.width_factor = w;
                 }
                 self.step = StyleStep::Oblique;
             }
             StyleStep::Oblique => {
-                if !text.is_empty() {
-                    if let Ok(o) = text.parse::<f64>()
-                        && o.abs() <= 85.0
-                    {
-                        self.oblique = o;
-                    }
+                if !text.is_empty()
+                    && let Ok(o) = text.parse::<f64>()
+                    && o.abs() <= 85.0
+                {
+                    self.oblique = o;
                 }
                 self.step = StyleStep::Backwards;
             }

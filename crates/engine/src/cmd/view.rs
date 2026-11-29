@@ -672,11 +672,13 @@ impl Session {
         let plane_origin = ucs.origin + ucs.z_axis * offset;
         let plane_frame = cadcraft_geom::UcsFrame::new(plane_origin, ucs.x_axis, ucs.y_axis, ucs.z_axis);
         let v = cam.view_dir();
-        if let Some(p) = plane_frame.unproject_ray(cam.target, v) {
-            if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
-                cam.target = p;
-                self.set_camera(cam);
-            }
+        if let Some(p) = plane_frame.unproject_ray(cam.target, v)
+            && p.x.is_finite()
+            && p.y.is_finite()
+            && p.z.is_finite()
+        {
+            cam.target = p;
+            self.set_camera(cam);
         }
     }
     /// One step of 3D orbit drag of (dx, dy) pixels.
