@@ -154,12 +154,12 @@ fn zooming_the_drawing_with_the_wheel_never_glides_with_animation_effects_off() 
     // ⌘/Ctrl+wheel (a touchpad pinch, on Windows) is egui's zoom gesture, which glides there…
     let whole = f64::from((o.scroll_zoom_speed * o.line_scroll_speed).exp());
     let mut a = app();
-    let glide = wheel_zoom(&mut a, egui::Modifiers::COMMAND);
+    let glide = wheel_zoom(&mut a, o.zoom_modifier);
     assert!(glide[0] > 1.0 && glide[0] < glide[1] && glide[1] < whole, "{glide:?}");
     assert!((glide[39] - whole).abs() < 1e-3, "{glide:?}");
     // …and with animation effects off gets to the same zoom at once.
     a.start("ui.animations.off");
-    let zoom = wheel_zoom(&mut a, egui::Modifiers::COMMAND);
+    let zoom = wheel_zoom(&mut a, o.zoom_modifier);
     assert!(zoom.iter().all(|z| (z - whole).abs() < 1e-5), "{zoom:?}");
 }
 

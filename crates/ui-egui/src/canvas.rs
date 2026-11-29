@@ -3558,6 +3558,22 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     }
 
+    let egui_zoom = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
+    if chosen_action == "none" && (egui_zoom - 1.0).abs() > 1e-4 {
+        if inside && !on_menu {
+            if let Some(hp) = hover_pos {
+                let c = rect.center();
+                let q = Vec2::new(f64::from(hp.x - c.x) / scale, -f64::from(hp.y - c.y) / scale);
+                let _ = app.session.zoom_about_camera(f64::from(egui_zoom), q);
+                chosen_action = "zoom";
+                action_reason = "egui_zoom_gesture";
+            }
+        } else {
+            chosen_action = "ignored";
+            action_reason = if !inside { "zoom_outside_canvas" } else { "zoom_blocked_on_menu" };
+        }
+    }
+
     // Concise per-gesture diagnostic logging (actionable, deduplicated, throttle-capped)
     if had_wheel || is_pinching {
         let backend = if uses_x11_backend() { "x11" } else { "wayland" };
