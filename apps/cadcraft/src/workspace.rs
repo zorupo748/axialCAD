@@ -1,5 +1,6 @@
 //! Native workspace preferences. Drawing data and transient dialogs never enter this file.
 
+#[cfg(test)]
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -19,6 +20,7 @@ pub struct Workspace {
     pending_write_error: Option<String>,
 }
 
+#[cfg(test)]
 fn config_dir_from(platform: &str, get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     crate::config_dir_from_env(platform, get)
 }

@@ -315,6 +315,7 @@ pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
     config_dir_from_env(std::env::consts::OS, |k| std::env::var_os(k))
 }
 
+#[cfg(test)]
 pub(crate) fn config_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
     config_dir_from_env(std::env::consts::OS, var)
 }
