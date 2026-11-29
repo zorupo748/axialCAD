@@ -44,8 +44,8 @@ mod tolerance;
 mod trimextend;
 mod txt2mtxt;
 pub use txt2mtxt::Txt2MtxtOptions;
-pub(crate) mod ucs;
 pub mod solids;
+pub(crate) mod ucs;
 mod utility;
 mod view;
 

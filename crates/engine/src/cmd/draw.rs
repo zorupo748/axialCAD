@@ -192,10 +192,7 @@ fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
     if !(r > 1e-12 && r.is_finite()) {
         return Err(bad("circle", "radius must be positive"));
     }
-    let hd = s.add_entity_with_extrusion(
-        cadcraft_doc::EntityKind::Circle(cadcraft_doc::Circle { center: center_wcs, radius: r }),
-        ucs.z_axis,
-    )?;
+    let hd = s.add_entity_with_extrusion(cadcraft_doc::EntityKind::Circle(cadcraft_doc::Circle { center: center_wcs, radius: r }), ucs.z_axis)?;
     s.doc_mut()?.header.set_f64("CIRCLERAD", r);
     added(hd)
 }
@@ -352,14 +349,7 @@ pub(crate) fn justify(j: &str) -> Option<(HAlign, VAlign)> {
     })
 }
 
-pub(crate) fn make_text_entity(
-    s: &Session,
-    at_wcs: Vec3,
-    value: &str,
-    height: f64,
-    rotation_ocs: f64,
-    j: (HAlign, VAlign),
-) -> EntityKind {
+pub(crate) fn make_text_entity(s: &Session, at_wcs: Vec3, value: &str, height: f64, rotation_ocs: f64, j: (HAlign, VAlign)) -> EntityKind {
     let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
     let (h, v) = j;
     let left = h == HAlign::Left && v == VAlign::Baseline;
@@ -441,10 +431,7 @@ fn run_3dface(s: &mut Session, p: &Value) -> Result<Value> {
     let p1 = pts.get(1).copied().unwrap_or(Vec3::ZERO);
     let p2 = pts.get(2).copied().unwrap_or(Vec3::ZERO);
     let p3 = pts.get(3).copied().unwrap_or(p2);
-    let h = s.add_entity(EntityKind::Face3d(cadcraft_doc::Face3d {
-        corners: [p0, p1, p2, p3],
-        hidden_edges: 0,
-    }))?;
+    let h = s.add_entity(EntityKind::Face3d(cadcraft_doc::Face3d { corners: [p0, p1, p2, p3], hidden_edges: 0 }))?;
     added(h)
 }
 
@@ -1016,7 +1003,10 @@ impl Interactive for CircleM {
             }
             (0, _) => {
                 let p = radius_prompt(
-                    Prompt::new("Specify radius of circle", Accept::POINT_OR_NUMBER).kw(&["Diameter"]).base3_opt(self.pts.first().copied()).distance(),
+                    Prompt::new("Specify radius of circle", Accept::POINT_OR_NUMBER)
+                        .kw(&["Diameter"])
+                        .base3_opt(self.pts.first().copied())
+                        .distance(),
                 );
                 if last_r > 0.0 { p.default(format!("{last_r:.4}")) } else { p }
             }
@@ -1121,13 +1111,7 @@ impl Interactive for CircleM {
 
 fn finish_circle(s: &mut Session, center_wcs: Vec3, radius: f64, plane: Option<cadcraft_geom::UcsFrame>) -> Result<()> {
     let ucs = plane.unwrap_or_else(|| s.ucs());
-    s.add_entity_with_extrusion(
-        cadcraft_doc::EntityKind::Circle(cadcraft_doc::Circle {
-            center: center_wcs,
-            radius,
-        }),
-        ucs.z_axis,
-    )?;
+    s.add_entity_with_extrusion(cadcraft_doc::EntityKind::Circle(cadcraft_doc::Circle { center: center_wcs, radius }), ucs.z_axis)?;
     s.doc_mut()?.header.set_f64("CIRCLERAD", radius);
     Ok(())
 }
@@ -1714,8 +1698,7 @@ struct TextM {
 
 impl TextM {
     fn new(s: &Session) -> Self {
-        let single_line = s.lisp_running()
-            || s.script_runner.as_ref().is_some_and(|r| r.check_eof_pending);
+        let single_line = s.lisp_running() || s.script_runner.as_ref().is_some_and(|r| r.check_eof_pending);
         TextM {
             at: None,
             at_z: 0.0,
@@ -1755,8 +1738,10 @@ impl Interactive for TextM {
             }
         }
         let anno = if d.text_style(&style).is_some_and(|st| st.annotative) { "Yes" } else { "No" };
-        let msg =
-            format!("Current text style:  \"{style}\"  Text height:  {:.4}  Annotative:  {anno}  Justify:  Left", self.height.unwrap_or_else(|| d.header.f64("TEXTSIZE", 0.2)));
+        let msg = format!(
+            "Current text style:  \"{style}\"  Text height:  {:.4}  Annotative:  {anno}  Justify:  Left",
+            self.height.unwrap_or_else(|| d.header.f64("TEXTSIZE", 0.2))
+        );
         s.echo(msg);
         Ok(Step::Continue)
     }
@@ -1976,10 +1961,7 @@ impl Interactive for Face3dM {
                     let p0 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
                     let p1 = self.pts.get(1).copied().unwrap_or(Vec3::ZERO);
                     let p2 = self.pts.get(2).copied().unwrap_or(Vec3::ZERO);
-                    s.add_entity(EntityKind::Face3d(cadcraft_doc::Face3d {
-                        corners: [p0, p1, p2, p2],
-                        hidden_edges: self.hidden_edges,
-                    }))?;
+                    s.add_entity(EntityKind::Face3d(cadcraft_doc::Face3d { corners: [p0, p1, p2, p2], hidden_edges: self.hidden_edges }))?;
                     self.prev_c = Some(p2);
                     self.prev_d = Some(p2);
                     self.pts.clear();
@@ -1993,10 +1975,7 @@ impl Interactive for Face3dM {
                     let p0 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
                     let p1 = self.pts.get(1).copied().unwrap_or(Vec3::ZERO);
                     let p2 = self.pts.get(2).copied().unwrap_or(Vec3::ZERO);
-                    s.add_entity(EntityKind::Face3d(cadcraft_doc::Face3d {
-                        corners: [p0, p1, p2, p2],
-                        hidden_edges: self.hidden_edges,
-                    }))?;
+                    s.add_entity(EntityKind::Face3d(cadcraft_doc::Face3d { corners: [p0, p1, p2, p2], hidden_edges: self.hidden_edges }))?;
                     self.prev_c = Some(p2);
                     self.prev_d = Some(p2);
                     self.pts.clear();
@@ -2016,10 +1995,7 @@ impl Interactive for Face3dM {
                 let p1 = self.pts.get(1).copied().unwrap_or(Vec3::ZERO);
                 let p2 = self.pts.get(2).copied().unwrap_or(Vec3::ZERO);
                 let p3 = self.pts.get(3).copied().unwrap_or(Vec3::ZERO);
-                s.add_entity(EntityKind::Face3d(cadcraft_doc::Face3d {
-                    corners: [p0, p1, p2, p3],
-                    hidden_edges: self.hidden_edges,
-                }))?;
+                s.add_entity(EntityKind::Face3d(cadcraft_doc::Face3d { corners: [p0, p1, p2, p3], hidden_edges: self.hidden_edges }))?;
                 self.prev_c = Some(p2);
                 self.prev_d = Some(p3);
                 self.pts.clear();

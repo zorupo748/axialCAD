@@ -143,9 +143,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             && let Ok(d) = app.session.doc()
         {
             let sel = app.session.selection();
-            if !sel.is_empty()
-                && !sel.iter().all(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, cadcraft_doc::EntityKind::MLeader(_))))
-            {
+            if !sel.is_empty() && !sel.iter().all(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, cadcraft_doc::EntityKind::MLeader(_)))) {
                 app.session.echo(crate::tl!("Leader Properties: clear selection to adjust new leaders, or select a leader to edit its arrow size."));
             }
         }

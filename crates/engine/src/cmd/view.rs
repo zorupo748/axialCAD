@@ -824,10 +824,8 @@ pub(crate) fn normalize_visual_style(style: &str) -> Option<(&'static str, bool)
     match s.as_str() {
         "2dwireframe" | "2d" | "2" | "wireframe" | "w" => Some(("2dWireframe", true)),
         "conceptual" | "c" => Some(("Conceptual", true)),
-        "realistic" | "r" | "hidden" | "h" | "shaded" | "s" | "shaded with edges" | "edges" | "e"
-        | "shades of gray" | "gray" | "g" | "sketchy" | "k" | "xray" | "x-ray" | "x" => {
-            Some(("", false))
-        }
+        "realistic" | "r" | "hidden" | "h" | "shaded" | "s" | "shaded with edges" | "edges" | "e" | "shades of gray" | "gray" | "g" | "sketchy"
+        | "k" | "xray" | "x-ray" | "x" => Some(("", false)),
         _ => None,
     }
 }
@@ -843,11 +841,19 @@ fn run_vscurrent(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some((_, false)) => {
             let name = raw.trim().trim_start_matches('_');
-            Err(bad("vscurrent", format!("Visual style '{name}' is not supported yet: axialCAD renderer currently supports 2dWireframe and Conceptual.")))
+            Err(bad(
+                "vscurrent",
+                format!("Visual style '{name}' is not supported yet: axialCAD renderer currently supports 2dWireframe and Conceptual."),
+            ))
         }
         None => {
             let name = raw.trim().trim_start_matches('_');
-            Err(bad("vscurrent", format!("Unknown visual style '{name}'. Enter an option [2dWireframe/Wireframe/Hidden/Realistic/Conceptual/Shaded/shaded with Edges/shades of Gray/Sketchy/X-ray].")))
+            Err(bad(
+                "vscurrent",
+                format!(
+                    "Unknown visual style '{name}'. Enter an option [2dWireframe/Wireframe/Hidden/Realistic/Conceptual/Shaded/shaded with Edges/shades of Gray/Sketchy/X-ray]."
+                ),
+            ))
         }
     }
 }
@@ -901,7 +907,9 @@ impl Interactive for VscurrentM {
                     }
                     Some((_, false)) => {
                         let name = trimmed.trim_start_matches('_');
-                        Err(EngineError::Other(format!("Visual style '{name}' is not supported yet: axialCAD renderer currently supports 2dWireframe and Conceptual.")))
+                        Err(EngineError::Other(format!(
+                            "Visual style '{name}' is not supported yet: axialCAD renderer currently supports 2dWireframe and Conceptual."
+                        )))
                     }
                     None => Err(EngineError::Other("Invalid option keyword.".into())),
                 }

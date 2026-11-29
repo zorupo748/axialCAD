@@ -295,10 +295,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 _ => return Err(bad()),
             };
             let d = s.doc_mut()?;
-            let l = d.layer_mut(&text).ok_or_else(|| EngineError::BadParams {
-                cmd: "setvar".into(),
-                msg: format!("cannot find layer `{text}`"),
-            })?;
+            let l = d.layer_mut(&text).ok_or_else(|| EngineError::BadParams { cmd: "setvar".into(), msg: format!("cannot find layer `{text}`") })?;
             l.frozen = false;
             let name = l.name.clone();
             crate::cmd::layer::prev_push(d);

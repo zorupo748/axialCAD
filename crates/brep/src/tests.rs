@@ -353,12 +353,7 @@ fn test_binary_stl_header_and_layout_invariants() {
     // Deterministic in-memory mesh fixture with fractional f64 values to check f32 conversion,
     // explicit normals, signed vertex positions, and 2-triangle serialization.
     let mesh = TriangleMesh {
-        positions: vec![
-            Vec3::new(-1.25, 2.5, 3.123456789),
-            Vec3::new(40.0, 0.0, -0.5),
-            Vec3::new(40.0, 30.0, 5.0),
-            Vec3::new(0.0, 30.0, 5.0),
-        ],
+        positions: vec![Vec3::new(-1.25, 2.5, 3.123456789), Vec3::new(40.0, 0.0, -0.5), Vec3::new(40.0, 30.0, 5.0), Vec3::new(0.0, 30.0, 5.0)],
         triangles: vec![[0, 1, 2], [0, 2, 3]],
         normals: vec![Vec3::new(0.0, -0.5, 0.8660254037844386), Vec3::new(0.125, 0.25, 0.96024)],
     };
@@ -427,12 +422,7 @@ fn test_validation_suite_cases_a_through_g() {
     assert!((rep_a.signed_volume - vol_a_expected).abs() < 2.0);
 
     // Case B: Solid extruded plate 40x30x5 at 0.05 mm
-    let rect_b = vec![
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(40.0, 0.0, 0.0),
-        Vec3::new(40.0, 30.0, 0.0),
-        Vec3::new(0.0, 30.0, 0.0),
-    ];
+    let rect_b = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 0.0, 0.0), Vec3::new(40.0, 30.0, 0.0), Vec3::new(0.0, 30.0, 0.0)];
     let plate_b = BrepSolid::extrude(&rect_b, Vec3::new(0.0, 0.0, 5.0)).expect("case B extrude");
     let mesh_b = plate_b.triangulate(0.05).expect("case B triangulate");
     let rep_b = mesh_b.validate_for_stl(1e-5).expect("case B STL valid");
@@ -502,12 +492,7 @@ fn test_validation_suite_cases_a_through_g() {
     assert!((rep_e.signed_volume - vol_e_expected).abs() < 10.0);
 
     // Case F: Square plate 50x50x10 with two through holes (R=4 at (15, 25), R=5 at (35, 25)) at tol=0.05 mm
-    let square_profile = vec![
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(50.0, 0.0, 0.0),
-        Vec3::new(50.0, 50.0, 0.0),
-        Vec3::new(0.0, 50.0, 0.0),
-    ];
+    let square_profile = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(50.0, 0.0, 0.0), Vec3::new(50.0, 50.0, 0.0), Vec3::new(0.0, 50.0, 0.0)];
     let plate_f_solid = BrepSolid::extrude(&square_profile, Vec3::new(0.0, 0.0, 10.0)).expect("case F extrude");
     let tool_f1 = BrepSolid::cylinder(Vec3::new(15.0, 25.0, -1.0), 4.0, 12.0, Vec3::Z).expect("tool F1");
     let tool_f2 = BrepSolid::cylinder(Vec3::new(35.0, 25.0, -1.0), 5.0, 12.0, Vec3::Z).expect("tool F2");
@@ -528,7 +513,8 @@ fn test_validation_suite_cases_a_through_g() {
     // Case G: Inclined prism and inclined through cylinder (non-canonical axis alignment)
     let angle = std::f64::consts::FRAC_PI_4; // 45 deg tilt
     let rot = |v: Vec3| Vec3::new(v.x, v.y * angle.cos() - v.z * angle.sin(), v.y * angle.sin() + v.z * angle.cos());
-    let inc_profile = vec![rot(Vec3::new(0.0, 0.0, 0.0)), rot(Vec3::new(40.0, 0.0, 0.0)), rot(Vec3::new(40.0, 30.0, 0.0)), rot(Vec3::new(0.0, 30.0, 0.0))];
+    let inc_profile =
+        vec![rot(Vec3::new(0.0, 0.0, 0.0)), rot(Vec3::new(40.0, 0.0, 0.0)), rot(Vec3::new(40.0, 30.0, 0.0)), rot(Vec3::new(0.0, 30.0, 0.0))];
     let inc_dir = rot(Vec3::new(0.0, 0.0, 5.0));
     let inc_solid = BrepSolid::extrude(&inc_profile, inc_dir).expect("inc extrude");
     let inc_cyl_origin = rot(Vec3::new(20.0, 15.0, -1.0));

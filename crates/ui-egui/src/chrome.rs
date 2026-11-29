@@ -832,11 +832,8 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         // Bounded scrollable strip for paper layout tabs.
         let strip_left = x;
         let avail = (coord_right - strip_left).max(0.0);
-        let readout_reserve = if avail >= 300.0 {
-            STATUS_READOUT_MIN
-        } else {
-            (avail - (total_layouts_w + 22.0).min(140.0)).clamp(0.0, STATUS_READOUT_MIN)
-        };
+        let readout_reserve =
+            if avail >= 300.0 { STATUS_READOUT_MIN } else { (avail - (total_layouts_w + 22.0).min(140.0)).clamp(0.0, STATUS_READOUT_MIN) };
         let max_tabs_w = (avail - readout_reserve).max(0.0);
         let hidden = total_layouts_w > max_tabs_w + 0.5;
         let chevron_w = if hidden && max_tabs_w >= 36.0 { 22.0 } else { 0.0 };
@@ -931,7 +928,8 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             let _ = app.run("layout.set", json!({ "name": n }));
             let new_active_tab = tabs.iter().position(|t_name| t_name == &n);
             let new_active_layout = new_active_tab.and_then(|a| a.checked_sub(1));
-            let (new_scroll, new_max) = clamp_and_reveal_tab_scroll(&tab_spans, total_layouts_w, strip_w, app.status_bar.tab_scroll, new_active_layout);
+            let (new_scroll, new_max) =
+                clamp_and_reveal_tab_scroll(&tab_spans, total_layouts_w, strip_w, app.status_bar.tab_scroll, new_active_layout);
             app.status_bar.tab_scroll = new_scroll;
             app.status_bar.max_tab_scroll = new_max;
             app.status_bar.last_revealed_active = Some((doc_uid, new_active_tab));
@@ -945,7 +943,13 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             let left = x + 8.0;
             let width = (coord_right - left).max(0.0);
             if width > 4.0 {
-                let color = if script_msg.is_some() { t.accent } else if message.is_some() { t.warn } else { t.text };
+                let color = if script_msg.is_some() {
+                    t.accent
+                } else if message.is_some() {
+                    t.warn
+                } else {
+                    t.text
+                };
                 let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), crate::theme::body(), color);
                 job.wrap.max_width = width;
                 job.wrap.max_rows = 1;

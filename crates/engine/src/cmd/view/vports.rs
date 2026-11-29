@@ -150,11 +150,7 @@ fn apply(s: &mut Session, mut tiles: Vec<VportTile>, current: usize) -> Result<(
         .copied()
         .enumerate()
         .map(|(i, r)| {
-            let rh = if i == st.tiles.active {
-                st.ref_height
-            } else {
-                st.tiles.ref_heights.get(i).copied().unwrap_or(st.ref_height)
-            };
+            let rh = if i == st.tiles.active { st.ref_height } else { st.tiles.ref_heights.get(i).copied().unwrap_or(st.ref_height) };
             (r, rh)
         })
         .collect();
@@ -437,21 +433,13 @@ impl Session {
             return Ok(());
         }
         let st = self.state_mut()?;
-        let mut ref_heights = if st.tiles.ref_heights.len() == tiles.len() {
-            st.tiles.ref_heights.clone()
-        } else {
-            tiles.iter().map(|t| t.height.max(1e-6)).collect()
-        };
+        let mut ref_heights =
+            if st.tiles.ref_heights.len() == tiles.len() { st.tiles.ref_heights.clone() } else { tiles.iter().map(|t| t.height.max(1e-6)).collect() };
         if active < ref_heights.len() {
             ref_heights[active] = st.ref_height;
         }
         let next_ref = ref_heights.get(index).copied().unwrap_or_else(|| tiles.get(index).map_or(st.ref_height, |t| t.height.max(1e-6)));
-        st.tiles = ModelTiles {
-            rects: tiles.iter().map(rect).collect(),
-            views: tiles.iter().map(view_of).collect(),
-            ref_heights,
-            active: index,
-        };
+        st.tiles = ModelTiles { rects: tiles.iter().map(rect).collect(), views: tiles.iter().map(view_of).collect(), ref_heights, active: index };
         st.ref_height = next_ref;
         if let Some(t) = tiles.get(index) {
             st.set_view_quiet(view_of(t));

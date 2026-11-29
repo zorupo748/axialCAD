@@ -35,11 +35,7 @@ const ATTRS_3D: [wgpu::VertexAttribute; 2] = [
 ];
 
 pub fn vertex3d_layout() -> wgpu::VertexBufferLayout<'static> {
-    wgpu::VertexBufferLayout {
-        array_stride: VERTEX3D_SIZE as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &ATTRS_3D,
-    }
+    wgpu::VertexBufferLayout { array_stride: VERTEX3D_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRS_3D }
 }
 
 pub fn push_vertex3d(out: &mut Vec<u8>, p: [f32; 3], c: [u8; 4]) {
@@ -712,14 +708,9 @@ impl Resources {
         };
         use wgpu::PrimitiveTopology::{LineList, TriangleList};
 
-        let module_3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cad_canvas_3d"),
-            source: wgpu::ShaderSource::Wgsl(SHADER_3D.into()),
-        });
-        let bgl_3d = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cad_canvas_3d"),
-            entries: &[entry(0)],
-        });
+        let module_3d = device
+            .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("cad_canvas_3d"), source: wgpu::ShaderSource::Wgsl(SHADER_3D.into()) });
+        let bgl_3d = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("cad_canvas_3d"), entries: &[entry(0)] });
         let layout_3d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cad_canvas_3d"),
             bind_group_layouts: &[Some(&bgl_3d)],
@@ -747,20 +738,13 @@ impl Resources {
                     buffers: &[Some(vertex3d_layout())],
                     compilation_options: Default::default(),
                 },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    ..Default::default()
-                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format,
                     depth_write_enabled: Some(true),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState {
-                        constant: 2,
-                        slope_scale: 1.5,
-                        clamp: 0.0,
-                    },
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 },
                 }),
                 multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
                 fragment: Some(wgpu::FragmentState {
@@ -788,10 +772,7 @@ impl Resources {
                     buffers: &[Some(vertex3d_layout())],
                     compilation_options: Default::default(),
                 },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::LineList,
-                    ..Default::default()
-                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format,
                     depth_write_enabled: Some(true),
@@ -1063,14 +1044,8 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
             let v_screen = [self.center[0] * ppp, self.center[1] * ppp, sw.max(1) as f32, sh.max(1) as f32];
             let v_origin = [self.origin[0], self.origin[1], self.origin[2], linear_out];
 
-            let bytes: Vec<u8> = v_target.iter()
-                .chain(&v_right)
-                .chain(&v_up)
-                .chain(&v_view)
-                .chain(&v_screen)
-                .chain(&v_origin)
-                .flat_map(|v| v.to_le_bytes())
-                .collect();
+            let bytes: Vec<u8> =
+                v_target.iter().chain(&v_right).chain(&v_up).chain(&v_view).chain(&v_screen).chain(&v_origin).flat_map(|v| v.to_le_bytes()).collect();
             queue.write_buffer(uniform, 0, &bytes);
         }
         Vec::new()

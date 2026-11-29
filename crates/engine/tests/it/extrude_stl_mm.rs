@@ -124,23 +124,11 @@ fn parse_and_validate_binary_stl(bytes: &[u8]) -> StlReport {
         }
     }
 
-    StlReport {
-        tri_count,
-        min,
-        max,
-        signed_volume: signed_vol6 / 6.0,
-        open_edges,
-        non_manifold_edges,
-    }
+    StlReport { tri_count, min, max, signed_volume: signed_vol6 / 6.0, open_edges, non_manifold_edges }
 }
 
 fn solid_handles(s: &Session) -> Vec<String> {
-    s.doc()
-        .unwrap()
-        .model
-        .iter()
-        .filter_map(|e| matches!(e.kind, EntityKind::Solid3d(_)).then(|| e.handle.hex()))
-        .collect()
+    s.doc().unwrap().model.iter().filter_map(|e| matches!(e.kind, EntityKind::Solid3d(_)).then(|| e.handle.hex())).collect()
 }
 
 fn last_solid_handle(s: &Session) -> String {
@@ -220,18 +208,10 @@ fn case_b_holed_plate_through_hole_boolean_and_stl_limitation() {
     let mut s = Session::new();
     s.cmdline("RECTANG 0,0 40,30").unwrap();
     let rect_h = doc_last_hex(&s);
-    let plate_h = s.execute("extrude", &json!({ "profile": rect_h, "height": 5 })).unwrap()["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let plate_h = s.execute("extrude", &json!({ "profile": rect_h, "height": 5 })).unwrap()["handle"].as_str().unwrap().to_string();
 
     // Create oversized through-hole cutter cylinder at plate center (20, 15).
-    let hole_h = s
-        .execute(
-            "cylinder",
-            &json!({ "center": [20.0, 15.0, -1.0], "radius": 4.0, "height": 7.0 }),
-        )
-        .unwrap()["handle"]
+    let hole_h = s.execute("cylinder", &json!({ "center": [20.0, 15.0, -1.0], "radius": 4.0, "height": 7.0 })).unwrap()["handle"]
         .as_str()
         .unwrap()
         .to_string();
@@ -245,11 +225,7 @@ fn case_b_holed_plate_through_hole_boolean_and_stl_limitation() {
 
     // At coarser tessellation (tolerance_mm = 0.25), truck produces a closed manifold STL.
     let valid_stl = temp_stl_path("case_b_valid_025");
-    s.execute(
-        "stlout",
-        &json!({ "handles": [res_h], "path": valid_stl.to_string_lossy(), "tolerance_mm": 0.25 }),
-    )
-    .unwrap();
+    s.execute("stlout", &json!({ "handles": [res_h], "path": valid_stl.to_string_lossy(), "tolerance_mm": 0.25 })).unwrap();
     let rep = parse_and_validate_binary_stl(&fs::read(&valid_stl).unwrap());
     assert_eq!((rep.open_edges, rep.non_manifold_edges), (0, 0));
     let sz = rep.size();
@@ -259,12 +235,7 @@ fn case_b_holed_plate_through_hole_boolean_and_stl_limitation() {
 
     // At fine boolean trim tolerance (0.05 mm), meshing now succeeds with zero defect boundaries:
     let fine_stl = temp_stl_path("case_b_fine_success");
-    let fine_res = s
-        .execute(
-            "stlout",
-            &json!({ "handles": [res_h], "path": fine_stl.to_string_lossy(), "tolerance_mm": 0.05 }),
-        )
-        .unwrap();
+    let fine_res = s.execute("stlout", &json!({ "handles": [res_h], "path": fine_stl.to_string_lossy(), "tolerance_mm": 0.05 })).unwrap();
     assert_eq!(fine_res["status"], "ok");
     assert_eq!(fine_res["topology"]["open_edges"], 0);
     assert_eq!(fine_res["topology"]["non_manifold_edges"], 0);
@@ -279,20 +250,14 @@ fn case_b_holed_plate_through_hole_boolean_and_stl_limitation() {
 fn case_c_mm_vs_cm_scale_and_unitless_rejection_and_prompt() {
     // 1) Compare 40x30x5 mm vs 4x3x0.5 cm -> identical physical mm dimensions in STL.
     let mut s_mm = Session::new();
-    let b_mm = s_mm.execute("solid.box", &json!({ "origin": [0, 0, 0], "size": [40, 30, 5] })).unwrap()["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let b_mm = s_mm.execute("solid.box", &json!({ "origin": [0, 0, 0], "size": [40, 30, 5] })).unwrap()["handle"].as_str().unwrap().to_string();
     let stl_mm = temp_stl_path("case_c_mm");
     s_mm.execute("stlout", &json!({ "handles": [b_mm], "path": stl_mm.to_string_lossy() })).unwrap();
     let rep_mm = parse_and_validate_binary_stl(&fs::read(&stl_mm).unwrap());
 
     let mut s_cm = Session::new();
     s_cm.execute("setvar", &json!({ "name": "INSUNITS", "value": 5 })).unwrap(); // Centimeters
-    let b_cm = s_cm.execute("solid.box", &json!({ "origin": [0, 0, 0], "size": [4, 3, 0.5] })).unwrap()["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let b_cm = s_cm.execute("solid.box", &json!({ "origin": [0, 0, 0], "size": [4, 3, 0.5] })).unwrap()["handle"].as_str().unwrap().to_string();
     let stl_cm = temp_stl_path("case_c_cm");
     s_cm.execute("stlout", &json!({ "handles": [b_cm], "path": stl_cm.to_string_lossy() })).unwrap();
     let rep_cm = parse_and_validate_binary_stl(&fs::read(&stl_cm).unwrap());
@@ -310,16 +275,10 @@ fn case_c_mm_vs_cm_scale_and_unitless_rejection_and_prompt() {
     // 2) Unitless drawing (INSUNITS=0): refuse guessing automatically, prompt unit interactively, optionally persist.
     let mut s_unitless = Session::new();
     s_unitless.execute("setvar", &json!({ "name": "INSUNITS", "value": 0 })).unwrap();
-    let b_u = s_unitless.execute("solid.box", &json!({ "origin": [0, 0, 0], "size": [4, 3, 0.5] })).unwrap()["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let b_u = s_unitless.execute("solid.box", &json!({ "origin": [0, 0, 0], "size": [4, 3, 0.5] })).unwrap()["handle"].as_str().unwrap().to_string();
 
     let blocked_stl = temp_stl_path("case_c_unitless_blocked");
-    let err = s_unitless
-        .execute("stlout", &json!({ "handles": [b_u], "path": blocked_stl.to_string_lossy() }))
-        .unwrap_err()
-        .to_string();
+    let err = s_unitless.execute("stlout", &json!({ "handles": [b_u], "path": blocked_stl.to_string_lossy() })).unwrap_err().to_string();
     assert!(err.contains("INSUNITS=0") || err.contains("no known physical units"), "err={err}");
     assert!(!blocked_stl.exists(), "unitless auto-export must not guess or write");
 
@@ -347,10 +306,7 @@ fn case_d_dxf_and_dwg_roundtrip_and_repeated_stl_idempotency() {
     let mut s = Session::new();
     s.cmdline("RECTANG 0,0 40,30").unwrap();
     let rect_h = doc_last_hex(&s);
-    let solid_h = s.execute("extrude", &json!({ "profile": rect_h, "height": 5 })).unwrap()["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let solid_h = s.execute("extrude", &json!({ "profile": rect_h, "height": 5 })).unwrap()["handle"].as_str().unwrap().to_string();
 
     // Repeated STL exports must not mutate drawing coordinates, INSUNITS, or subsequent exports.
     for round in 1..=3 {
@@ -477,43 +433,27 @@ fn case_f_rejections_and_atomicity() {
     assert!(solid_handles(&s).is_empty(), "failed atomic extrusion must leave 0 solids");
 
     // Hostile STL inputs & empty/non-solid selection leave zero files on disk
-    let line_h = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let line_h = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].as_str().unwrap().to_string();
     let no_solid_stl = temp_stl_path("case_f_no_solid");
     assert!(s.execute("stlout", &json!({ "handles": [line_h], "path": no_solid_stl.to_string_lossy() })).is_err());
     assert!(!no_solid_stl.exists());
 
     // Create 1 valid solid + verify non-solids are skipped if selection contains mixed entities,
     // and invalid unit/tolerance write nothing.
-    let valid_h = s.execute("extrude", &json!({ "profile": rect_h, "height": 5 })).unwrap()["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let valid_h = s.execute("extrude", &json!({ "profile": rect_h, "height": 5 })).unwrap()["handle"].as_str().unwrap().to_string();
 
     let bad_tol_stl = temp_stl_path("case_f_bad_tol");
-    assert!(
-        s.execute("stlout", &json!({ "handles": [valid_h], "path": bad_tol_stl.to_string_lossy(), "tolerance_mm": -1.0 }))
-            .is_err()
-    );
+    assert!(s.execute("stlout", &json!({ "handles": [valid_h], "path": bad_tol_stl.to_string_lossy(), "tolerance_mm": -1.0 })).is_err());
     assert!(!bad_tol_stl.exists());
 
     let bad_unit_stl = temp_stl_path("case_f_bad_unit");
-    assert!(
-        s.execute("stlout", &json!({ "handles": [valid_h], "path": bad_unit_stl.to_string_lossy(), "unit": "parsecs" }))
-            .is_err()
-    );
+    assert!(s.execute("stlout", &json!({ "handles": [valid_h], "path": bad_unit_stl.to_string_lossy(), "unit": "parsecs" })).is_err());
     assert!(!bad_unit_stl.exists());
 
     // Interactive STLOUT with mixed selection (Line + Solid3d) skips non-solid and exports the solid.
     let mixed_stl = temp_stl_path("case_f_mixed_sel");
     s.cmdline("STLOUT").unwrap();
-    s.input(Input::Pick(vec![
-        cadcraft_doc::Handle::parse_hex(&line_h).unwrap(),
-        cadcraft_doc::Handle::parse_hex(&valid_h).unwrap(),
-    ]))
-    .unwrap();
+    s.input(Input::Pick(vec![cadcraft_doc::Handle::parse_hex(&line_h).unwrap(), cadcraft_doc::Handle::parse_hex(&valid_h).unwrap()])).unwrap();
     s.cmdline("").unwrap();
     s.cmdline(&mixed_stl.to_string_lossy()).unwrap();
     let mixed_rep = parse_and_validate_binary_stl(&fs::read(&mixed_stl).unwrap());

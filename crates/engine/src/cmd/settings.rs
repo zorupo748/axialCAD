@@ -55,24 +55,15 @@ fn run_dynmode(s: &mut Session, p: &Value) -> Result<Value> {
         } else if let Ok(n) = s_trim.parse::<i64>() {
             Some(n)
         } else {
-            return Err(crate::EngineError::BadParams {
-                cmd: "dynmode".into(),
-                msg: "Requires an integer between -3 and 3, or ON/OFF.".into(),
-            });
+            return Err(crate::EngineError::BadParams { cmd: "dynmode".into(), msg: "Requires an integer between -3 and 3, or ON/OFF.".into() });
         }
     } else {
-        return Err(crate::EngineError::BadParams {
-            cmd: "dynmode".into(),
-            msg: "Requires an integer between -3 and 3, or ON/OFF.".into(),
-        });
+        return Err(crate::EngineError::BadParams { cmd: "dynmode".into(), msg: "Requires an integer between -3 and 3, or ON/OFF.".into() });
     };
 
     if let Some(n) = val {
         if !(-3..=3).contains(&n) {
-            return Err(crate::EngineError::BadParams {
-                cmd: "dynmode".into(),
-                msg: "Requires an integer between -3 and 3, or ON/OFF.".into(),
-            });
+            return Err(crate::EngineError::BadParams { cmd: "dynmode".into(), msg: "Requires an integer between -3 and 3, or ON/OFF.".into() });
         }
         s.settings.dynmode = n > 0;
         s.touch();
@@ -80,10 +71,7 @@ fn run_dynmode(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({ "on": on, "message": format!("<Dynamic Input {}>", if on { "on" } else { "off" }) }));
     }
 
-    Err(crate::EngineError::BadParams {
-        cmd: "dynmode".into(),
-        msg: "Requires an integer between -3 and 3, or ON/OFF.".into(),
-    })
+    Err(crate::EngineError::BadParams { cmd: "dynmode".into(), msg: "Requires an integer between -3 and 3, or ON/OFF.".into() })
 }
 
 #[derive(Default)]
@@ -97,9 +85,7 @@ impl Interactive for DynmodeM {
     fn prompt(&self, s: &Session) -> Prompt {
         let default_val = if s.settings.dynmode { "3" } else { "0" };
         let accept = Accept { number: true, ..Accept::TEXT };
-        Prompt::new("Enter new value for DYNMODE", accept)
-            .default(default_val)
-            .kw(&["ON", "OFF"])
+        Prompt::new("Enter new value for DYNMODE", accept).default(default_val).kw(&["ON", "OFF"])
     }
 
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -153,12 +139,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo()
             .transparent(),
-        CommandSpec::new("grid", "Grid Display", run_grid)
-            .key("F7")
-            .params("{on?: bool}")
-            .enabled(always)
-            .noundo()
-            .transparent(),
+        CommandSpec::new("grid", "Grid Display", run_grid).key("F7").params("{on?: bool}").enabled(always).noundo().transparent(),
         CommandSpec::new("snap", "Snap Mode", |s, p| toggle(s, p, |st| &mut st.snapmode, "Snap"))
             .key("F9")
             .params("{on?: bool}")

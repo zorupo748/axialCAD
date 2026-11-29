@@ -142,12 +142,7 @@ impl Mat4 {
         if n == Vec3::ZERO || (n.x.abs() < 1e-12 && n.y.abs() < 1e-12 && n.z > 0.0) {
             return (Vec3::X, Vec3::Y, Vec3::Z);
         }
-        let ax = if n.x.abs() < 1.0 / 64.0 && n.y.abs() < 1.0 / 64.0 {
-            Vec3::new(0.0, 1.0, 0.0).cross(n)
-        } else {
-            Vec3::Z.cross(n)
-        }
-        .normalized();
+        let ax = if n.x.abs() < 1.0 / 64.0 && n.y.abs() < 1.0 / 64.0 { Vec3::new(0.0, 1.0, 0.0).cross(n) } else { Vec3::Z.cross(n) }.normalized();
         let ay = n.cross(ax).normalized();
         (ax, ay, n)
     }
@@ -167,13 +162,6 @@ impl Mat4 {
     /// The "arbitrary axis algorithm" frame for an extrusion direction (DXF OCS → WCS).
     pub fn ocs(normal: Vec3) -> Mat4 {
         let (ax, ay, n) = Self::ocs_basis(normal);
-        Mat4 {
-            m: [
-                [ax.x, ay.x, n.x, 0.0],
-                [ax.y, ay.y, n.y, 0.0],
-                [ax.z, ay.z, n.z, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ],
-        }
+        Mat4 { m: [[ax.x, ay.x, n.x, 0.0], [ax.y, ay.y, n.y, 0.0], [ax.z, ay.z, n.z, 0.0], [0.0, 0.0, 0.0, 1.0]] }
     }
 }

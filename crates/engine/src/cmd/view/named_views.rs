@@ -92,9 +92,7 @@ fn run_view(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({ "layerSnapshot": s.settings.view_layer_snapshot }))
         }
         "orthographic" | "o" => Err(EngineError::Other("Orthographic views are not available yet: axialCAD views are 2D.".into())),
-        "swiso" | "seiso" | "neiso" | "nwiso" | "top" | "bottom" | "left" | "right" | "front" | "back" => {
-            super::run_view_preset(s, &option)
-        }
+        "swiso" | "seiso" | "neiso" | "nwiso" | "top" | "bottom" | "left" | "right" | "front" | "back" => super::run_view_preset(s, &option),
         _ => Err(bad("view", "option must be save, window, restore, delete, list, settings, or a view preset")),
     }
 }

@@ -491,9 +491,7 @@ fn run_paste(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_pasteblock(s: &mut Session, p: &Value) -> Result<Value> {
-    let at = point3_param(p, "at")
-        .or_else(|| point_param(p, "at").map(|p2| p2.to3(0.0)))
-        .unwrap_or(s.clipboard_base);
+    let at = point3_param(p, "at").or_else(|| point_param(p, "at").map(|p2| p2.to3(0.0))).unwrap_or(s.clipboard_base);
     let h = clipboard::paste_block(s, at.xy())?;
     let block = match s.doc()?.entity(h).map(|e| &e.kind) {
         Some(cadcraft_doc::EntityKind::Insert(i)) => i.block.clone(),

@@ -7,13 +7,13 @@
 //! This verifies axialCAD template loading, layout resolution, and PDF output without
 //! relying on external proprietary AutoCAD binary DWT files.
 
-use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use cadcraft_doc::{Drawing, Layout, PageSetup};
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use serde_json::json;
+use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn setup_io() {
     set_io(IoHooks {

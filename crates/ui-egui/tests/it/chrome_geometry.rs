@@ -70,12 +70,8 @@ fn template_harness(width: f32, height: f32) -> Harness<'static, CadApp> {
     let mut session = Session::empty();
     session.open_drawing(d, "Plantilla A4", None);
     session.execute("layout.set", &json!({ "name": "Formato A4 vertical" })).unwrap();
-    let vp_handle = session
-        .doc()
-        .unwrap()
-        .space(&Space::Paper("Formato A4 vertical".into()))
-        .and_then(|s| s.iter().next().map(|e| e.handle))
-        .unwrap();
+    let vp_handle =
+        session.doc().unwrap().space(&Space::Paper("Formato A4 vertical".into())).and_then(|s| s.iter().next().map(|e| e.handle)).unwrap();
     session.state_mut().unwrap().selection.push(vp_handle);
 
     let mut app = CadApp::new(session, Services::default());
@@ -270,28 +266,16 @@ fn layout_tabs_wheel_scrolls_horizontally_without_canvas_zoom_or_tab_activation(
 
     // The last tab ("Lista de piezas separada") is now visible inside the strip and clickable.
     let end_texts = status_bar_texts(&h, height);
-    let (_, last_rect) = end_texts
-        .iter()
-        .find(|(t, _)| t == "Lista de piezas separada")
-        .expect("last layout tab must be visible after scrolling to the right end");
+    let (_, last_rect) =
+        end_texts.iter().find(|(t, _)| t == "Lista de piezas separada").expect("last layout tab must be visible after scrolling to the right end");
     assert!(strip.contains(last_rect.center()));
 
     // Click the last tab at its visible center to activate it.
     let click_pt = pos2(last_rect.center().x, strip.center().y);
     h.input_mut().events.push(Event::PointerMoved(click_pt));
-    h.input_mut().events.push(Event::PointerButton {
-        pos: click_pt,
-        button: PointerButton::Primary,
-        pressed: true,
-        modifiers: Modifiers::NONE,
-    });
+    h.input_mut().events.push(Event::PointerButton { pos: click_pt, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.step();
-    h.input_mut().events.push(Event::PointerButton {
-        pos: click_pt,
-        button: PointerButton::Primary,
-        pressed: false,
-        modifiers: Modifiers::NONE,
-    });
+    h.input_mut().events.push(Event::PointerButton { pos: click_pt, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
     assert_eq!(h.state().session.layout_space(), Space::Paper("Lista de piezas separada".into()));
     let max_scroll_after_switch = h.state().status_bar.max_tab_scroll;
@@ -401,14 +385,8 @@ fn quick_access_toolbar_undo_redo_reachable() {
 fn locked_viewport_navigation_preserves_scale_framing_and_smooth_interaction() {
     let mut h = template_harness(1400.0, 800.0);
     // Find viewport in "Formato A4 vertical"
-    let vp_handle = h
-        .state()
-        .session
-        .doc()
-        .unwrap()
-        .space(&Space::Paper("Formato A4 vertical".into()))
-        .and_then(|s| s.iter().next().map(|e| e.handle))
-        .unwrap();
+    let vp_handle =
+        h.state().session.doc().unwrap().space(&Space::Paper("Formato A4 vertical".into())).and_then(|s| s.iter().next().map(|e| e.handle)).unwrap();
 
     // 1. Enter MSPACE
     h.state_mut().run("mspace", json!({ "handle": vp_handle.hex() })).unwrap();
@@ -435,21 +413,11 @@ fn locked_viewport_navigation_preserves_scale_framing_and_smooth_interaction() {
         let p_end = p_start + vec2(15.0, -10.0);
 
         h.input_mut().events.push(Event::PointerMoved(p_start));
-        h.input_mut().events.push(Event::PointerButton {
-            pos: p_start,
-            button: PointerButton::Middle,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        });
+        h.input_mut().events.push(Event::PointerButton { pos: p_start, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE });
         h.step();
         h.input_mut().events.push(Event::PointerMoved(p_end));
         h.step();
-        h.input_mut().events.push(Event::PointerButton {
-            pos: p_end,
-            button: PointerButton::Middle,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        });
+        h.input_mut().events.push(Event::PointerButton { pos: p_end, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE });
         h.step();
 
         let paper_now = h.state().session.state().unwrap().paper_view();

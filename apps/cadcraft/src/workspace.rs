@@ -211,15 +211,16 @@ mod tests {
             );
             // Both empty -> falls back to defaults or None if user profile is empty
             assert_eq!(
-                config_dir_from(platform, |key| if key == "AXIALCAD_CONFIG_DIR" || key == "CADCRAFT_CONFIG_DIR" { Some(OsString::new()) } else { None }),
+                config_dir_from(platform, |key| if key == "AXIALCAD_CONFIG_DIR" || key == "CADCRAFT_CONFIG_DIR" {
+                    Some(OsString::new())
+                } else {
+                    None
+                }),
                 None
             );
         }
         let clean_home = |key: &str| (key == "XDG_CONFIG_HOME").then(|| OsString::from("/tmp/nonexistent-x"));
-        assert_eq!(
-            config_dir_from("linux", clean_home),
-            Some(PathBuf::from("/tmp/nonexistent-x/axialcad"))
-        );
+        assert_eq!(config_dir_from("linux", clean_home), Some(PathBuf::from("/tmp/nonexistent-x/axialcad")));
         assert_eq!(config_dir_from("macos", |_| None), None);
     }
 
@@ -383,10 +384,7 @@ mod tests {
         assert!(save_result.is_err(), "save operation must fail when explicit path cannot be created");
 
         let err_msg = save_result.unwrap_err();
-        assert!(
-            err_msg.contains("config_dir"),
-            "error message must describe the failure: {err_msg}"
-        );
+        assert!(err_msg.contains("config_dir"), "error message must describe the failure: {err_msg}");
 
         // 4. Initial load with an already inaccessible path also reports error observably
         let (_, _, load_err) = Workspace::at(Some(config_root.join("sub").join("workspace.json")));

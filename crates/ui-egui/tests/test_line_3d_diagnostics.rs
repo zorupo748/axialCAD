@@ -89,7 +89,11 @@ fn test_01_and_02_positive_z_click_and_typed_distance_coherence() {
     let lines2 = get_lines(&h);
     assert_eq!(lines2.len(), 2, "Debe haberse creado la segunda línea por distancia");
     assert_eq!(lines2[1].a, Vec3::ZERO);
-    assert!(lines2[1].b.near(Vec3::new(0.0, 0.0, 10.0), 1e-4), "Línea por distancia debe terminar en Z=10 exactamente igual que el clic, obtuvo {:?}", lines2[1].b);
+    assert!(
+        lines2[1].b.near(Vec3::new(0.0, 0.0, 10.0), 1e-4),
+        "Línea por distancia debe terminar en Z=10 exactamente igual que el clic, obtuvo {:?}",
+        lines2[1].b
+    );
 }
 
 #[test]
@@ -112,10 +116,21 @@ fn test_06_ortho_3d_negative_direction_no_double_sign() {
     s.cmdline("").unwrap();
 
     let doc = s.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].a, Vec3::ZERO);
-    assert!(lines[0].b.near(Vec3::new(-10.0, 0.0, 0.0), 1e-4), "ORTHO 3D con cursor en -X debe resultar en (-10, 0, 0), no invertir a (+10, 0, 0). Obtuvo: {:?}", lines[0].b);
+    assert!(
+        lines[0].b.near(Vec3::new(-10.0, 0.0, 0.0), 1e-4),
+        "ORTHO 3D con cursor en -X debe resultar en (-10, 0, 0), no invertir a (+10, 0, 0). Obtuvo: {:?}",
+        lines[0].b
+    );
 }
 
 #[test]
@@ -133,7 +148,14 @@ fn test_03_and_05_oblique_and_negative_z_distance() {
     s.cmdline("").unwrap();
 
     let doc = s.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].a, Vec3::new(2.0, 3.0, 20.0));
     assert!(lines[0].b.near(Vec3::new(2.0, 3.0, 10.0), 1e-4), "Z negativa debe descender hacia (2,3,10), obtuvo {:?}", lines[0].b);
@@ -150,7 +172,14 @@ fn test_03_and_05_oblique_and_negative_z_distance() {
     s2.cmdline("").unwrap();
 
     let doc2 = s2.doc().unwrap();
-    let lines2: Vec<_> = doc2.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines2: Vec<_> = doc2
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines2.len(), 1);
     assert_eq!(lines2[0].a, Vec3::ZERO);
     assert!(lines2[0].b.near(Vec3::new(6.0, 8.0, 24.0), 1e-4), "Distancia oblicua 3D debe proyectar a (6,8,24), obtuvo {:?}", lines2[0].b);
@@ -256,12 +285,7 @@ fn test_tracking_path_preserves_acquired_origin_not_line_base() {
     s.cursor = cursor_point;
     s.tracking.last = Some(Track {
         point: cursor_point,
-        paths: vec![Path {
-            shape: PathShape::Ray { origin: from_point, dir: Vec2::X },
-            kind: PathKind::Polar,
-            from: from_point,
-            name: "Polar",
-        }],
+        paths: vec![Path { shape: PathShape::Ray { origin: from_point, dir: Vec2::X }, kind: PathKind::Polar, from: from_point, name: "Polar" }],
         object: None,
     });
 
@@ -270,7 +294,14 @@ fn test_tracking_path_preserves_acquired_origin_not_line_base() {
     s.cmdline("").unwrap();
 
     let doc = s.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1);
     // El punto final debe ser originado en el punto de tracking (50 + 10 = 60, 50, 0), NO en la base (0,0) + 10
     assert_eq!(lines[0].a, Vec3::ZERO);
@@ -281,12 +312,7 @@ fn test_tracking_path_preserves_acquired_origin_not_line_base() {
 fn test_10_vertical_zlock_preserves_snapped_xy() {
     let mut session = Session::empty();
     let mut d = Drawing::new_metric();
-    d.add(
-        &Space::Model,
-        Common::default(),
-        EntityKind::Line(Line { a: Vec3::new(15.0, 25.0, 40.0), b: Vec3::new(50.0, 50.0, 40.0) }),
-    )
-    .unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(15.0, 25.0, 40.0), b: Vec3::new(50.0, 50.0, 40.0) })).unwrap();
     session.open_drawing(d, "test10", None);
     session.execute("view.swiso", &json!({})).unwrap();
     session.settings.osmode = mode::END;
@@ -339,7 +365,14 @@ fn test_free_point_under_vertical_locks_xy_to_base() {
     s.cmdline("").unwrap();
 
     let doc = s.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].a, Vec3::new(10.0, 20.0, 0.0));
     // Punto libre bajo Vertical debe restringir X e Y a la base previa (10, 20) y tomar Z del cursor (45)
@@ -362,7 +395,14 @@ fn test_explicit_coordinates_work_without_valid_cursor_under_vertical() {
     s.cmdline("").unwrap();
 
     let doc = s.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].a, Vec3::ZERO);
     assert_eq!(lines[0].b, Vec3::new(15.0, 25.0, 40.0), "Coordenadas explícitas 3D bajo Vertical deben respetarse íntegramente");
@@ -404,7 +444,14 @@ fn test_elevated_base_and_inclined_ucs_distance() {
     s.cmdline("").unwrap();
 
     let doc = s.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].a, Vec3::new(0.0, 0.0, 10.0));
     assert_eq!(lines[0].b, Vec3::new(0.0, 0.0, 15.0), "La distancia debe aplicarse a lo largo del vector 3D en el SCP sin proyectar al XY universal");
@@ -476,9 +523,16 @@ fn test_ortho_3d_distance_rejects_stale_or_invalid_cursor_and_does_not_invent_pl
     s.cmdline("25").unwrap();
     s.cmdline("").unwrap();
 
-    let lines: Vec<_> = s.doc().unwrap().model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1);
     assert!((lines[0].b.x - 25.0).abs() < 1e-6 && lines[0].b.y.abs() < 1e-6 && lines[0].b.z.abs() < 1e-6);
 }
-
-

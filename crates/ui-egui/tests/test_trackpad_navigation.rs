@@ -34,25 +34,31 @@ fn canvas_center(app: &CadApp) -> egui::Pos2 {
 fn run_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>) {
     let screen_rect = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0));
     let mut viewports = egui::ViewportIdMap::default();
-    viewports.insert(
-        egui::ViewportId::ROOT,
-        egui::ViewportInfo {
-            focused: Some(true),
-            ..Default::default()
-        },
-    );
+    viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { focused: Some(true), ..Default::default() });
     let mut modifiers = Modifiers::default();
     for ev in &events {
         match ev {
             Event::MouseWheel { modifiers: m, .. } => {
-                if m.shift { modifiers.shift = true; }
-                if m.ctrl { modifiers.ctrl = true; }
-                if m.alt { modifiers.alt = true; }
+                if m.shift {
+                    modifiers.shift = true;
+                }
+                if m.ctrl {
+                    modifiers.ctrl = true;
+                }
+                if m.alt {
+                    modifiers.alt = true;
+                }
             }
             Event::PointerButton { modifiers: m, .. } => {
-                if m.shift { modifiers.shift = true; }
-                if m.ctrl { modifiers.ctrl = true; }
-                if m.alt { modifiers.alt = true; }
+                if m.shift {
+                    modifiers.shift = true;
+                }
+                if m.ctrl {
+                    modifiers.ctrl = true;
+                }
+                if m.alt {
+                    modifiers.alt = true;
+                }
             }
             _ => {}
         }
@@ -60,13 +66,7 @@ fn run_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>) {
     let mut all_events = Vec::new();
     all_events.push(Event::ModifiersChanged(modifiers));
     all_events.extend(events);
-    let raw = egui::RawInput {
-        screen_rect: Some(screen_rect),
-        focused: true,
-        viewports,
-        events: all_events,
-        ..Default::default()
-    };
+    let raw = egui::RawInput { screen_rect: Some(screen_rect), focused: true, viewports, events: all_events, ..Default::default() };
     let mut out = ctx.run_ui(raw, |ui| {
         app.logic(ui.ctx());
         app.ui(ui);
@@ -93,12 +93,7 @@ fn test_trackpad_pan_2d_and_3d() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(25.0, -15.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(25.0, -15.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
 
@@ -123,12 +118,7 @@ fn test_trackpad_pan_2d_and_3d() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(30.0, 20.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(30.0, 20.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
 
@@ -161,12 +151,7 @@ fn test_trackpad_orbit_with_shift_momentary() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(40.0, -25.0),
-                modifiers: shift_mods,
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(40.0, -25.0), modifiers: shift_mods, phase: TouchPhase::Move },
         ],
     );
 
@@ -182,12 +167,7 @@ fn test_trackpad_orbit_with_shift_momentary() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(0.0, 0.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::End,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, 0.0), modifiers: Modifiers::default(), phase: TouchPhase::End },
         ],
     );
 
@@ -198,12 +178,7 @@ fn test_trackpad_orbit_with_shift_momentary() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(20.0, 10.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(20.0, 10.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
     let post_sub_cam = app.session.camera();
@@ -222,12 +197,7 @@ fn test_trackpad_orbit_with_shift_momentary() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(30.0, -30.0),
-                modifiers: shift_mods,
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(30.0, -30.0), modifiers: shift_mods, phase: TouchPhase::Move },
         ],
     );
     let post_plan_cam = app.session.camera();
@@ -248,12 +218,7 @@ fn test_trackpad_shift_press_and_release_no_jumps() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(20.0, 0.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(20.0, 0.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
     let cam1 = app.session.camera();
@@ -269,12 +234,7 @@ fn test_trackpad_shift_press_and_release_no_jumps() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(25.0, -15.0),
-                modifiers: shift_mods,
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(25.0, -15.0), modifiers: shift_mods, phase: TouchPhase::Move },
         ],
     );
     let cam2 = app.session.camera();
@@ -287,12 +247,7 @@ fn test_trackpad_shift_press_and_release_no_jumps() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(15.0, 0.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(15.0, 0.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
     let cam3 = app.session.camera();
@@ -306,12 +261,7 @@ fn test_trackpad_shift_press_and_release_no_jumps() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(0.0, 0.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::End,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, 0.0), modifiers: Modifiers::default(), phase: TouchPhase::End },
         ],
     );
 
@@ -352,14 +302,7 @@ fn test_pinch_zoom_with_and_without_shift() {
     let initial_cam = app.session.camera();
 
     // 1. Pinch zoom in without Shift (factor = 1.25)
-    run_frame(
-        &mut app,
-        &ctx,
-        vec![
-            Event::PointerMoved(center),
-            Event::Zoom(1.25),
-        ],
-    );
+    run_frame(&mut app, &ctx, vec![Event::PointerMoved(center), Event::Zoom(1.25)]);
 
     let h1 = app.session.state().expect("state ok").view().height;
     assert!(h1 < initial_h, "Zooming in must decrease view height");
@@ -457,12 +400,7 @@ fn test_isolation_menus_and_active_commands() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(30.0, 30.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(30.0, 30.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
     let cam_after = app.session.camera();
@@ -480,20 +418,11 @@ fn test_isolation_menus_and_active_commands() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(20.0, -10.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(20.0, -10.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
     assert!(app.session.prompting(), "LINE command must still be prompting after trackpad pan");
-    assert_eq!(
-        app.session.doc().expect("doc ok").entity_count(),
-        entities_before,
-        "Trackpad pan must not insert points into active command"
-    );
+    assert_eq!(app.session.doc().expect("doc ok").entity_count(), entities_before, "Trackpad pan must not insert points into active command");
 
     // Shift + two-finger orbit while LINE command is running
     let mut shift_mods = Modifiers::default();
@@ -503,20 +432,11 @@ fn test_isolation_menus_and_active_commands() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(15.0, 20.0),
-                modifiers: shift_mods,
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(15.0, 20.0), modifiers: shift_mods, phase: TouchPhase::Move },
         ],
     );
     assert!(app.session.prompting(), "LINE command must still be prompting after trackpad orbit");
-    assert_eq!(
-        app.session.doc().expect("doc ok").entity_count(),
-        entities_before,
-        "Trackpad orbit must not insert points into active command"
-    );
+    assert_eq!(app.session.doc().expect("doc ok").entity_count(), entities_before, "Trackpad orbit must not insert points into active command");
 }
 
 #[test]
@@ -537,12 +457,7 @@ fn test_regression_line_delta_under_auto_device() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Line,
-                delta: vec2(2.0, 3.0),
-                modifiers: shift_mods,
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(2.0, 3.0), modifiers: shift_mods, phase: TouchPhase::Move },
         ],
     );
     let orbit_cam = app.session.camera();
@@ -559,12 +474,7 @@ fn test_regression_line_delta_under_auto_device() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Line,
-                delta: vec2(5.0, -8.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(5.0, -8.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
     let post_pan_cam = app.session.camera();
@@ -579,12 +489,7 @@ fn test_regression_line_delta_under_auto_device() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Line,
-                delta: vec2(0.0, 1.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, 1.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
     let post_zoom_cam = app.session.camera();
@@ -629,32 +534,14 @@ fn test_mouse_and_ucs_regression() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::PointerButton {
-                pos: center,
-                button: PointerButton::Middle,
-                pressed: true,
-                modifiers: Modifiers::default(),
-            },
+            Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::default() },
         ],
     );
+    run_frame(&mut app, &ctx, vec![Event::MouseMoved(vec2(25.0, -15.0))]);
     run_frame(
         &mut app,
         &ctx,
-        vec![
-            Event::MouseMoved(vec2(25.0, -15.0)),
-        ],
-    );
-    run_frame(
-        &mut app,
-        &ctx,
-        vec![
-            Event::PointerButton {
-                pos: center,
-                button: PointerButton::Middle,
-                pressed: false,
-                modifiers: Modifiers::default(),
-            },
-        ],
+        vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::default() }],
     );
     let post_middle_cam = app.session.camera();
     assert_ne!(post_middle_cam.target, pre_middle_cam.target, "Middle drag must pan camera");
@@ -666,35 +553,10 @@ fn test_mouse_and_ucs_regression() {
     run_frame(
         &mut app,
         &ctx,
-        vec![
-            Event::PointerMoved(center),
-            Event::PointerButton {
-                pos: center,
-                button: PointerButton::Middle,
-                pressed: true,
-                modifiers: shift_mods,
-            },
-        ],
+        vec![Event::PointerMoved(center), Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: true, modifiers: shift_mods }],
     );
-    run_frame(
-        &mut app,
-        &ctx,
-        vec![
-            Event::MouseMoved(vec2(30.0, -25.0)),
-        ],
-    );
-    run_frame(
-        &mut app,
-        &ctx,
-        vec![
-            Event::PointerButton {
-                pos: center,
-                button: PointerButton::Middle,
-                pressed: false,
-                modifiers: shift_mods,
-            },
-        ],
-    );
+    run_frame(&mut app, &ctx, vec![Event::MouseMoved(vec2(30.0, -25.0))]);
+    run_frame(&mut app, &ctx, vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: shift_mods }]);
     let post_shift_middle_cam = app.session.camera();
     assert_ne!(post_shift_middle_cam.azimuth, pre_shift_middle_cam.azimuth, "Shift + Middle drag must orbit azimuth");
     assert_ne!(post_shift_middle_cam.elevation, pre_shift_middle_cam.elevation, "Shift + Middle drag must orbit elevation");
@@ -708,12 +570,7 @@ fn test_mouse_and_ucs_regression() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(20.0, 20.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(20.0, 20.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
     assert_eq!(initial_ucs.origin, app.session.ucs().origin, "Trackpad pan must not alter UCS origin");
@@ -725,26 +582,14 @@ fn test_mouse_and_ucs_regression() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(30.0, -20.0),
-                modifiers: shift_mods,
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(30.0, -20.0), modifiers: shift_mods, phase: TouchPhase::Move },
         ],
     );
     assert_eq!(initial_ucs.origin, app.session.ucs().origin, "Trackpad orbit must not alter UCS origin");
     assert_eq!(initial_ucs.z_axis, app.session.ucs().z_axis, "Trackpad orbit must not alter UCS Z axis");
 
     // Pinch zoom
-    run_frame(
-        &mut app,
-        &ctx,
-        vec![
-            Event::PointerMoved(center),
-            Event::Zoom(1.15),
-        ],
-    );
+    run_frame(&mut app, &ctx, vec![Event::PointerMoved(center), Event::Zoom(1.15)]);
     assert_eq!(initial_ucs.origin, app.session.ucs().origin, "Pinch zoom must not alter UCS origin");
     assert_eq!(initial_ucs.y_axis, app.session.ucs().y_axis, "Pinch zoom must not alter UCS Y axis");
 }
@@ -769,12 +614,7 @@ fn test_ctrl_trackpad_zoom_and_arbitration() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(0.0, 50.0),
-                modifiers: ctrl_mods,
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, 50.0), modifiers: ctrl_mods, phase: TouchPhase::Move },
         ],
     );
     let cam1 = app.session.camera();
@@ -790,12 +630,7 @@ fn test_ctrl_trackpad_zoom_and_arbitration() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(0.0, -80.0),
-                modifiers: ctrl_mods,
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, -80.0), modifiers: ctrl_mods, phase: TouchPhase::Move },
         ],
     );
     let h2 = app.session.state().expect("state ok").view().height;
@@ -833,12 +668,7 @@ fn test_ctrl_trackpad_zoom_and_arbitration() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(35.0, -25.0),
-                modifiers: shift_ctrl_mods,
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(35.0, -25.0), modifiers: shift_ctrl_mods, phase: TouchPhase::Move },
         ],
     );
     let cam_after_dual = app.session.camera();

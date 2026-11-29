@@ -142,11 +142,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo()
             .transparent()
             .interactive(|_| Ok(Box::new(UcsRenameM::default()))),
-        CommandSpec::new("ucs.list", "List Named UCSs", run_ucs_list)
-            .alias(&["scp.listar"])
-            .params("{}")
-            .noundo()
-            .transparent(),
+        CommandSpec::new("ucs.list", "List Named UCSs", run_ucs_list).alias(&["scp.listar"]).params("{}").noundo().transparent(),
         CommandSpec::new("ucs.world", "UCS World", run_ucs_world)
             .alias(&["scp.universal", "scp.mundo"])
             .menu(&["Tools", "New UCS", "World"])
@@ -254,10 +250,7 @@ pub(crate) fn run_ucs_2point(s: &mut Session, p: &Value) -> Result<Value> {
     let o = point3_req("ucs.2point", p, "origin")?;
     let px = point3_opt(p, "x_axis")
         .or_else(|| point3_opt(p, "x_pt"))
-        .ok_or_else(|| EngineError::BadParams {
-            cmd: "ucs.2point".into(),
-            msg: "`x_axis` ([x, y, z]) is required".into(),
-        })?;
+        .ok_or_else(|| EngineError::BadParams { cmd: "ucs.2point".into(), msg: "`x_axis` ([x, y, z]) is required".into() })?;
     let cur = s.ucs();
     let initial_cam = s.camera();
     let ucs = UcsFrame::from_2_points(o, px, &cur).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -313,10 +306,7 @@ fn point3_opt(p: &Value, key: &str) -> Option<Vec3> {
 }
 
 fn str_req(cmd: &str, p: &Value, key: &str) -> Result<String> {
-    p.get(key)
-        .and_then(Value::as_str)
-        .map(|s| s.to_string())
-        .ok_or_else(|| EngineError::Other(format!("{cmd}: `{key}` es obligatorio.")))
+    p.get(key).and_then(Value::as_str).map(|s| s.to_string()).ok_or_else(|| EngineError::Other(format!("{cmd}: `{key}` es obligatorio.")))
 }
 
 fn run_ucs_axis(s: &mut Session, p: &Value, axis: Axis3D) -> Result<Value> {
@@ -324,10 +314,7 @@ fn run_ucs_axis(s: &mut Session, p: &Value, axis: Axis3D) -> Result<Value> {
     let o = point3_opt(p, "origin").unwrap_or(cur.origin);
     let dir = point3_opt(p, "direction")
         .or_else(|| point3_opt(p, "axis_pt").map(|pt| pt - o))
-        .ok_or_else(|| EngineError::BadParams {
-            cmd: "ucs.axis".into(),
-            msg: "`direction` ([x, y, z]) is required".into(),
-        })?;
+        .ok_or_else(|| EngineError::BadParams { cmd: "ucs.axis".into(), msg: "`direction` ([x, y, z]) is required".into() })?;
     let initial_cam = s.camera();
     let ucs = UcsFrame::from_axis_vector(o, dir, axis, &cur).map_err(|e| EngineError::Other(e.to_string()))?;
     s.set_ucs(ucs)?;
@@ -399,8 +386,7 @@ pub(crate) fn run_ucs_view(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 pub(crate) fn run_ucs_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_req("ucs.preset", p, "preset")
-        .or_else(|_| str_req("ucs.preset", p, "name"))?;
+    let name = str_req("ucs.preset", p, "preset").or_else(|_| str_req("ucs.preset", p, "name"))?;
     let preset = UcsFrame::preset(&name).ok_or_else(|| {
         EngineError::Other(format!(
             "Orientación predefinida desconocida `{name}`. Opciones respecto a WCS: superior, inferior, frontal, posterior, izquierda, derecha."
@@ -426,23 +412,17 @@ pub(crate) fn run_ucs_object(s: &mut Session, p: &Value) -> Result<Value> {
         let new_ucs = match &ent.kind {
             EntityKind::Line(l) => {
                 let dir = l.b - l.a;
-                UcsFrame::from_axis_vector(l.a, dir, Axis3D::X, &cur)
-                    .map_err(|e| EngineError::Other(e.to_string()))?
+                UcsFrame::from_axis_vector(l.a, dir, Axis3D::X, &cur).map_err(|e| EngineError::Other(e.to_string()))?
             }
             EntityKind::Circle(c) => {
                 let norm = ent.common.extrusion;
-                UcsFrame::from_axis_vector(c.center, norm, Axis3D::Z, &cur)
-                    .map_err(|e| EngineError::Other(e.to_string()))?
+                UcsFrame::from_axis_vector(c.center, norm, Axis3D::Z, &cur).map_err(|e| EngineError::Other(e.to_string()))?
             }
             EntityKind::Arc(a) => {
                 let norm = ent.common.extrusion;
-                UcsFrame::from_axis_vector(a.center, norm, Axis3D::Z, &cur)
-                    .map_err(|e| EngineError::Other(e.to_string()))?
+                UcsFrame::from_axis_vector(a.center, norm, Axis3D::Z, &cur).map_err(|e| EngineError::Other(e.to_string()))?
             }
-            EntityKind::Face3d(f) => {
-                UcsFrame::align_to_face(&f.corners, false, false)
-                    .map_err(|e| EngineError::Other(e.to_string()))?
-            }
+            EntityKind::Face3d(f) => UcsFrame::align_to_face(&f.corners, false, false).map_err(|e| EngineError::Other(e.to_string()))?,
             _ => return Err(EngineError::Other("Tipo de objeto no soportado para alinear SCP.".into())),
         };
         s.set_ucs(new_ucs)?;
@@ -465,8 +445,7 @@ pub(crate) fn run_ucs_face(s: &mut Session, p: &Value) -> Result<Value> {
         let flip_y = p.get("flip_y").and_then(Value::as_bool).unwrap_or(false);
         let cur = s.ucs();
         let initial_cam = s.camera();
-        let new_ucs = UcsFrame::align_to_face(&corners, flip_x, flip_y)
-            .map_err(|e| EngineError::Other(e.to_string()))?;
+        let new_ucs = UcsFrame::align_to_face(&corners, flip_x, flip_y).map_err(|e| EngineError::Other(e.to_string()))?;
         s.set_ucs(new_ucs)?;
         apply_confirmed_view(s, initial_cam, cur, new_ucs);
         s.echo("SCP alineado con la cara seleccionada.");
@@ -488,25 +467,21 @@ pub(crate) fn run_ucs_zobject(s: &mut Session, p: &Value) -> Result<Value> {
         let new_ucs = match &ent.kind {
             EntityKind::Line(l) => {
                 let dir = (l.b - l.a).normalized();
-                UcsFrame::from_axis_vector(cur.origin, dir, Axis3D::Z, &cur)
-                    .map_err(|e| EngineError::Other(e.to_string()))?
+                UcsFrame::from_axis_vector(cur.origin, dir, Axis3D::Z, &cur).map_err(|e| EngineError::Other(e.to_string()))?
             }
             EntityKind::Circle(_c) => {
                 let norm = ent.common.extrusion;
-                UcsFrame::from_axis_vector(cur.origin, norm, Axis3D::Z, &cur)
-                    .map_err(|e| EngineError::Other(e.to_string()))?
+                UcsFrame::from_axis_vector(cur.origin, norm, Axis3D::Z, &cur).map_err(|e| EngineError::Other(e.to_string()))?
             }
             EntityKind::Arc(_a) => {
                 let norm = ent.common.extrusion;
-                UcsFrame::from_axis_vector(cur.origin, norm, Axis3D::Z, &cur)
-                    .map_err(|e| EngineError::Other(e.to_string()))?
+                UcsFrame::from_axis_vector(cur.origin, norm, Axis3D::Z, &cur).map_err(|e| EngineError::Other(e.to_string()))?
             }
             EntityKind::Face3d(f) => {
                 let v1 = f.corners[1] - f.corners[0];
                 let v2 = f.corners[3] - f.corners[0];
                 let norm = v1.cross(v2).normalized();
-                UcsFrame::from_axis_vector(cur.origin, norm, Axis3D::Z, &cur)
-                    .map_err(|e| EngineError::Other(e.to_string()))?
+                UcsFrame::from_axis_vector(cur.origin, norm, Axis3D::Z, &cur).map_err(|e| EngineError::Other(e.to_string()))?
             }
             _ => return Err(EngineError::Other("Tipo de objeto no soportado para definir dirección Z.".into())),
         };
@@ -587,11 +562,7 @@ impl Interactive for UcsM {
     }
 
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
-        if let Some(sub) = &mut self.sub {
-            sub.begin(s)
-        } else {
-            Ok(Step::Continue)
-        }
+        if let Some(sub) = &mut self.sub { sub.begin(s) } else { Ok(Step::Continue) }
     }
 
     fn prompt(&self, s: &Session) -> Prompt {
@@ -603,9 +574,7 @@ impl Interactive for UcsM {
             format!("Specify origin of UCS or [Face/NAmed/OBject/Previous/View/World/X/Y/Z/ZAxis/2point/3point] <{cur}>:"),
             Accept { enter: true, point: true, text: true, ..Accept::default() },
         )
-        .kw(&[
-            "Face", "NAmed", "OBject", "Previous", "View", "World", "X", "Y", "Z", "ZAxis", "2point", "3point",
-        ])
+        .kw(&["Face", "NAmed", "OBject", "Previous", "View", "World", "X", "Y", "Z", "ZAxis", "2point", "3point"])
         .default(cur)
     }
 
@@ -723,11 +692,7 @@ impl Interactive for UcsM {
     }
 
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
-        if let Some(sub) = &self.sub {
-            sub.preview(s, c)
-        } else {
-            Vec::new()
-        }
+        if let Some(sub) = &self.sub { sub.preview(s, c) } else { Vec::new() }
     }
 
     fn preview_ucs(&self, s: &Session) -> Option<UcsFrame> {
@@ -762,11 +727,8 @@ impl Interactive for UcsOriginM {
 
     fn prompt(&self, s: &Session) -> Prompt {
         let o = s.ucs().origin;
-        Prompt::new(
-            format!("Specify new origin point <{:.4},{:.4},{:.4}>:", o.x, o.y, o.z),
-            Accept { enter: true, point: true, ..Accept::default() },
-        )
-        .base3_opt(Some(o))
+        Prompt::new(format!("Specify new origin point <{:.4},{:.4},{:.4}>:", o.x, o.y, o.z), Accept { enter: true, point: true, ..Accept::default() })
+            .base3_opt(Some(o))
     }
 
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -847,8 +809,7 @@ impl Interactive for Ucs2PointM {
             .base3_opt(Some(o))
         } else {
             let orig = self.origin.unwrap_or(Vec3::ZERO);
-            Prompt::new("Specify point on positive X-axis:", Accept { point: true, ..Accept::default() })
-                .base3(orig)
+            Prompt::new("Specify point on positive X-axis:", Accept { point: true, ..Accept::default() }).base3(orig)
         }
     }
 
@@ -966,12 +927,10 @@ impl Interactive for Ucs3PointM {
             .base3_opt(Some(o))
         } else if self.pt_x.is_none() {
             let orig = self.origin.unwrap_or(Vec3::ZERO);
-            Prompt::new("Specify point on X-axis:", Accept { point: true, ..Accept::default() })
-                .base3(orig)
+            Prompt::new("Specify point on X-axis:", Accept { point: true, ..Accept::default() }).base3(orig)
         } else {
             let orig = self.origin.unwrap_or(Vec3::ZERO);
-            Prompt::new("Specify point on the XY plane with positive Y value:", Accept { point: true, ..Accept::default() })
-                .base3(orig)
+            Prompt::new("Specify point on the XY plane with positive Y value:", Accept { point: true, ..Accept::default() }).base3(orig)
         }
     }
 
@@ -1122,11 +1081,7 @@ impl Interactive for UcsAxisM {
             .base3_opt(Some(o))
         } else {
             let orig = self.origin.unwrap_or(Vec3::ZERO);
-            Prompt::new(
-                format!("Specify point on positive {}-axis:", self.axis.name()),
-                Accept { point: true, ..Accept::default() },
-            )
-            .base3(orig)
+            Prompt::new(format!("Specify point on positive {}-axis:", self.axis.name()), Accept { point: true, ..Accept::default() }).base3(orig)
         }
     }
 
@@ -1171,11 +1126,7 @@ impl Interactive for UcsAxisM {
         let init = self.initial_ucs.unwrap_or_else(|| s.ucs());
         let orig = self.origin.unwrap_or(init.origin);
         let dir = s.cursor3 - orig;
-        if dir.len() > cadcraft_geom::EPS {
-            UcsFrame::from_axis_vector(orig, dir, self.axis, &init).ok()
-        } else {
-            Some(init.with_origin(orig))
-        }
+        if dir.len() > cadcraft_geom::EPS { UcsFrame::from_axis_vector(orig, dir, self.axis, &init).ok() } else { Some(init.with_origin(orig)) }
     }
 
     fn preview_camera(&self, s: &Session) -> Option<OrbitCamera> {
@@ -1313,11 +1264,7 @@ impl Interactive for UcsRotateM {
     }
 
     fn preview(&self, s: &Session, _c: Vec2) -> Vec<EntityKind> {
-        if let Some(cand) = self.preview_ucs(s) {
-            build_triad_preview(cand.origin, cand.x_axis, cand.y_axis, cand.z_axis, 3.0)
-        } else {
-            Vec::new()
-        }
+        if let Some(cand) = self.preview_ucs(s) { build_triad_preview(cand.origin, cand.x_axis, cand.y_axis, cand.z_axis, 3.0) } else { Vec::new() }
     }
 }
 

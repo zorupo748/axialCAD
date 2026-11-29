@@ -1977,11 +1977,7 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             if hi < sweep {
                 kept.push(ellipse_kind(&Ellipse { start: norm_angle(ge.start + hi), ..ge }));
             }
-            let removed = vec![ellipse_kind(&Ellipse {
-                start: norm_angle(ge.start + lo),
-                end: norm_angle(ge.start + hi),
-                ..ge
-            })];
+            let removed = vec![ellipse_kind(&Ellipse { start: norm_angle(ge.start + lo), end: norm_angle(ge.start + hi), ..ge })];
             Ok(super::modify::TrimPieces { kept, removed })
         }
         EntityKind::Spline(sp) => {

@@ -323,12 +323,7 @@ pub fn entity_bounds3(d: &Drawing, e: &Entity) -> crate::Bounds3 {
             let mut b = crate::Bounds3::EMPTY;
             let (ax, ay, _) = cadcraft_geom::Mat4::ocs_basis(e.common.extrusion);
             let w = t.height * 0.9 * t.width_factor.abs().max(0.01) * t.value.chars().count().max(1) as f64;
-            let corners = [
-                t.insert,
-                t.insert + ax * w,
-                t.insert + ax * w + ay * t.height,
-                t.insert + ay * t.height,
-            ];
+            let corners = [t.insert, t.insert + ax * w, t.insert + ax * w + ay * t.height, t.insert + ay * t.height];
             for c in corners {
                 b.add_point(c);
             }
@@ -339,10 +334,7 @@ pub fn entity_bounds3(d: &Drawing, e: &Entity) -> crate::Bounds3 {
             if b2.is_empty() {
                 crate::Bounds3::EMPTY
             } else {
-                crate::Bounds3::new(
-                    cadcraft_geom::Vec3::new(b2.min.x, b2.min.y, 0.0),
-                    cadcraft_geom::Vec3::new(b2.max.x, b2.max.y, 0.0),
-                )
+                crate::Bounds3::new(cadcraft_geom::Vec3::new(b2.min.x, b2.min.y, 0.0), cadcraft_geom::Vec3::new(b2.max.x, b2.max.y, 0.0))
             }
         }
     }

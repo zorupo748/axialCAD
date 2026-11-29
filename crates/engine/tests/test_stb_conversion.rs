@@ -13,13 +13,13 @@
 //!
 //! Note: Templates used here are ASCII DXF serialized with .dwt extension.
 
-use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use cadcraft_doc::PageSetup;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use serde_json::json;
+use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn setup_io() {
     set_io(IoHooks {
@@ -249,12 +249,16 @@ fn test_all_styles_and_precedence() {
     s.execute("plotstyle", &json!({ "handles": [h_override], "name": "Normal" })).unwrap();
 
     let path_pdf = test_dir.join("test_all_styles.pdf");
-    s.execute("plot", &json!({
-        "deviceEquivalent": "pdf",
-        "plotStyleTable": "test_named_styles.stb",
-        "compress": false,
-        "path": path_pdf.to_str().unwrap()
-    })).unwrap();
+    s.execute(
+        "plot",
+        &json!({
+            "deviceEquivalent": "pdf",
+            "plotStyleTable": "test_named_styles.stb",
+            "compress": false,
+            "path": path_pdf.to_str().unwrap()
+        }),
+    )
+    .unwrap();
 
     let bytes = fs::read(&path_pdf).unwrap();
     let text = String::from_utf8_lossy(&bytes);

@@ -114,13 +114,16 @@ impl PlotterStore {
                 get("HOME").map(|h| h.join("Library/Application Support/axialCAD")),
                 get("HOME").map(|h| h.join("Library/Application Support/CADCraft")),
             ),
-            "windows" => (
-                get("APPDATA").map(|r| r.join("axialCAD")),
-                get("APPDATA").map(|r| r.join("CADCraft")),
-            ),
+            "windows" => (get("APPDATA").map(|r| r.join("axialCAD")), get("APPDATA").map(|r| r.join("CADCraft"))),
             _ => (
-                get("XDG_CONFIG_HOME").filter(|p| p.is_absolute()).map(|r| r.join("axialcad")).or_else(|| get("HOME").map(|h| h.join(".config/axialcad"))),
-                get("XDG_CONFIG_HOME").filter(|p| p.is_absolute()).map(|r| r.join("cadcraft")).or_else(|| get("HOME").map(|h| h.join(".config/cadcraft"))),
+                get("XDG_CONFIG_HOME")
+                    .filter(|p| p.is_absolute())
+                    .map(|r| r.join("axialcad"))
+                    .or_else(|| get("HOME").map(|h| h.join(".config/axialcad"))),
+                get("XDG_CONFIG_HOME")
+                    .filter(|p| p.is_absolute())
+                    .map(|r| r.join("cadcraft"))
+                    .or_else(|| get("HOME").map(|h| h.join(".config/cadcraft"))),
             ),
         };
         match (primary, legacy) {
@@ -311,8 +314,7 @@ fn unknown_device(cmd: &str, name: &str) -> EngineError {
 pub fn is_explicit_pdf_equivalent(p: &Value, name: &str) -> bool {
     let equiv = p.get("deviceEquivalent").or_else(|| p.get("equivalent")).and_then(Value::as_str);
     equiv.is_some_and(|eq| eq.eq_ignore_ascii_case("pdf"))
-        || (p.get("useEquivalent").and_then(Value::as_bool) == Some(true)
-            && name.to_ascii_lowercase().contains("pdf"))
+        || (p.get("useEquivalent").and_then(Value::as_bool) == Some(true) && name.to_ascii_lowercase().contains("pdf"))
 }
 
 fn make_equivalent_device(name: &str, layout: Option<&PageSetup>) -> PlotterConfig {
@@ -338,10 +340,7 @@ pub fn page_device(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<bool> {
         Some(v) => Some(v.as_str().ok_or_else(|| bad(cmd, "`device` must be a plotter name"))?.trim()),
         None => None,
     };
-    let is_equiv = given.map_or_else(
-        || is_explicit_pdf_equivalent(p, &page.device),
-        |n| is_explicit_pdf_equivalent(p, n),
-    );
+    let is_equiv = given.map_or_else(|| is_explicit_pdf_equivalent(p, &page.device), |n| is_explicit_pdf_equivalent(p, n));
     let dev = match given {
         Some(n) if n.is_empty() || n.eq_ignore_ascii_case(NO_DEVICE) => {
             page.device = NO_DEVICE.into();
@@ -356,13 +355,7 @@ pub fn page_device(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<bool> {
                 return Err(unknown_device(cmd, n));
             }
         }
-        None => find_device(&page.device).or_else(|| {
-            if is_equiv {
-                Some(make_equivalent_device(&page.device, Some(page)))
-            } else {
-                None
-            }
-        }),
+        None => find_device(&page.device).or_else(|| if is_equiv { Some(make_equivalent_device(&page.device, Some(page))) } else { None }),
     };
     let Some(dev) = dev else { return Ok(false) };
     let switched = !page.device.eq_ignore_ascii_case(&dev.name);
@@ -441,7 +434,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         None => match layout.as_ref().and_then(|pg| find_device(&pg.device)) {
             Some(d) => Some(d),
             None => {
-                if let Some(pg) = &layout && is_explicit_pdf_equivalent(p, &pg.device) {
+                if let Some(pg) = &layout
+                    && is_explicit_pdf_equivalent(p, &pg.device)
+                {
                     Some(make_equivalent_device(&pg.device, Some(pg)))
                 } else {
                     None

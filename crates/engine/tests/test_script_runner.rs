@@ -1,5 +1,5 @@
 use cadcraft_engine::{Input, Session};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn temp_script(name: &str, content: &[u8]) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -477,13 +477,8 @@ _UCS
     let doc = s.doc().unwrap();
     assert_eq!(doc.model.len(), 4, "Must have created exactly 4 text entities");
 
-    let values: Vec<String> = doc.model.iter().filter_map(|e| {
-        if let cadcraft_doc::EntityKind::Text(t) = &e.kind {
-            Some(t.value.clone())
-        } else {
-            None
-        }
-    }).collect();
+    let values: Vec<String> =
+        doc.model.iter().filter_map(|e| if let cadcraft_doc::EntityKind::Text(t) = &e.kind { Some(t.value.clone()) } else { None }).collect();
 
     assert_eq!(values, vec!["CIRCLE", "LINE", "ERASE", "_UCS"]);
     let _ = std::fs::remove_file(&path);
@@ -656,29 +651,13 @@ _LINE
     let doc = s.doc().unwrap();
     assert_eq!(doc.model.len(), 2, "Expected 1 Polyline3d + 1 Line");
 
-    let poly_ent = doc
-        .model
-        .iter()
-        .find(|e| matches!(e.kind, EntityKind::Polyline3d(_)))
-        .expect("Polyline3d must exist");
+    let poly_ent = doc.model.iter().find(|e| matches!(e.kind, EntityKind::Polyline3d(_))).expect("Polyline3d must exist");
     assert_eq!(poly_ent.common.layer, "SYNTH_LAYER");
     let EntityKind::Polyline3d(pl) = &poly_ent.kind else { unreachable!() };
     assert!(pl.closed, "Polyline3d must be closed by _C");
-    assert_eq!(
-        pl.points,
-        vec![
-            Vec3::new(10.0, 20.0, 5.5),
-            Vec3::new(30.0, 20.0, 15.25),
-            Vec3::new(30.0, 40.0, 25.75),
-            Vec3::new(10.0, 40.0, 16.0),
-        ]
-    );
+    assert_eq!(pl.points, vec![Vec3::new(10.0, 20.0, 5.5), Vec3::new(30.0, 20.0, 15.25), Vec3::new(30.0, 40.0, 25.75), Vec3::new(10.0, 40.0, 16.0),]);
 
-    let line_ent = doc
-        .model
-        .iter()
-        .find(|e| matches!(e.kind, EntityKind::Line(_)))
-        .expect("Subsequent Line must exist");
+    let line_ent = doc.model.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).expect("Subsequent Line must exist");
     assert_eq!(line_ent.common.layer, "0", "_CLAYER 0 after _C must be consumed properly");
     let EntityKind::Line(ln) = &line_ent.kind else { unreachable!() };
     assert_eq!(ln.a, Vec3::new(0.0, 0.0, 0.0));
@@ -699,12 +678,5 @@ _LINE
         panic!("Expected Polyline3d");
     };
     assert!(pl2.closed);
-    assert_eq!(
-        pl2.points,
-        vec![
-            Vec3::new(1.0, 2.0, 3.0),
-            Vec3::new(4.0, 5.0, 9.0),
-            Vec3::new(7.0, 8.0, -4.5),
-        ]
-    );
+    assert_eq!(pl2.points, vec![Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 5.0, 9.0), Vec3::new(7.0, 8.0, -4.5),]);
 }

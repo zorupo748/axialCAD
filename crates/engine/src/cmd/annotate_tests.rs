@@ -853,10 +853,7 @@ fn directrizzr_creates_continuous_arrow_without_content_or_landing_and_supports_
     assert!(m_multi.block.is_none());
     assert_eq!(m_multi.dogleg, 0.0);
     assert!(!m_multi.spline);
-    assert_eq!(
-        m_multi.leaders,
-        vec![vec![Vec3::new(20.0, 0.0, 0.0), Vec3::new(30.0, 10.0, 0.0), Vec3::new(45.0, 10.0, 0.0)]]
-    );
+    assert_eq!(m_multi.leaders, vec![vec![Vec3::new(20.0, 0.0, 0.0), Vec3::new(30.0, 10.0, 0.0), Vec3::new(45.0, 10.0, 0.0)]]);
     assert_eq!(m_multi.landing, Vec3::new(55.0, 25.0, 0.0));
     assert_eq!(m_multi.leader_paths(), vec![pts.to_vec()]);
 
@@ -989,10 +986,7 @@ fn directrizzr_preserves_remembered_mleader_options() {
     assert!(m_dir.block.is_none());
     assert!(!m_dir.spline);
     assert_eq!(m_dir.dogleg, 0.0);
-    assert_eq!(
-        m_dir.leader_paths(),
-        vec![vec![Vec2::new(0.0, 0.0), Vec2::new(7.0, 2.0), Vec2::new(13.0, 9.0), Vec2::new(21.0, 4.0)]]
-    );
+    assert_eq!(m_dir.leader_paths(), vec![vec![Vec2::new(0.0, 0.0), Vec2::new(7.0, 2.0), Vec2::new(13.0, 9.0), Vec2::new(21.0, 4.0)]]);
 
     // Verify normal MLEADER's remembered options are completely untouched.
     assert_eq!(s.last_used.mleader, remembered_before);
@@ -1008,12 +1002,8 @@ fn directrizzr_preserves_remembered_mleader_options() {
 fn leader_default_arrowhead_sizes_follow_drawing_units_without_affecting_dimensions_or_custom_sizes() {
     fn rendered_arrow_lengths(doc: &cadcraft_doc::Drawing, h: Handle) -> Vec<f64> {
         let list = cadcraft_render::build(doc, &Space::Model, &cadcraft_render::Options::default());
-        let tris: Vec<Vec2> = list
-            .prims
-            .iter()
-            .filter(|p| p.handle == h && p.kind == cadcraft_render::Kind::Tris)
-            .flat_map(|p| list.points(p).to_vec())
-            .collect();
+        let tris: Vec<Vec2> =
+            list.prims.iter().filter(|p| p.handle == h && p.kind == cadcraft_render::Kind::Tris).flat_map(|p| list.points(p).to_vec()).collect();
         assert!(!tris.is_empty() && tris.len() % 3 == 0, "expected arrowhead tris for {h:?}, got {} pts", tris.len());
         tris.chunks_exact(3).map(|t| t[0].dist((t[1] + t[2]) * 0.5)).collect()
     }
@@ -1026,12 +1016,7 @@ fn leader_default_arrowhead_sizes_follow_drawing_units_without_affecting_dimensi
             other => panic!("expected MLeader preview, got {other:?}"),
         };
         let list = cadcraft_render::build_entities(s.doc().unwrap(), ents.iter(), &cadcraft_render::Options::default());
-        let tris: Vec<Vec2> = list
-            .prims
-            .iter()
-            .filter(|p| p.kind == cadcraft_render::Kind::Tris)
-            .flat_map(|p| list.points(p).to_vec())
-            .collect();
+        let tris: Vec<Vec2> = list.prims.iter().filter(|p| p.kind == cadcraft_render::Kind::Tris).flat_map(|p| list.points(p).to_vec()).collect();
         assert_eq!(tris.len(), 3, "expected single preview arrowhead triangle");
         (arrow_size, tris[0].dist((tris[1] + tris[2]) * 0.5))
     }
@@ -1201,12 +1186,7 @@ fn leader_properties_no_selection_and_selected_entity_with_undo_redo_and_validat
     fn arrow_span(d: &cadcraft_doc::Drawing, h: Handle) -> f64 {
         let e = d.entity(h).unwrap();
         let list = cadcraft_render::build_entities(d, std::iter::once(e.as_ref()), &cadcraft_render::Options::default());
-        let tris: Vec<Vec2> = list
-            .prims
-            .iter()
-            .filter(|p| p.kind == cadcraft_render::Kind::Tris)
-            .flat_map(|p| list.points(p).to_vec())
-            .collect();
+        let tris: Vec<Vec2> = list.prims.iter().filter(|p| p.kind == cadcraft_render::Kind::Tris).flat_map(|p| list.points(p).to_vec()).collect();
         assert_eq!(tris.len(), 3, "expected single arrowhead triangle");
         tris[0].dist((tris[1] + tris[2]) * 0.5)
     }
@@ -1219,12 +1199,7 @@ fn leader_properties_no_selection_and_selected_entity_with_undo_redo_and_validat
             other => panic!("expected MLeader preview, got {other:?}"),
         };
         let list = cadcraft_render::build_entities(s.doc().unwrap(), ents.iter(), &cadcraft_render::Options::default());
-        let tris: Vec<Vec2> = list
-            .prims
-            .iter()
-            .filter(|p| p.kind == cadcraft_render::Kind::Tris)
-            .flat_map(|p| list.points(p).to_vec())
-            .collect();
+        let tris: Vec<Vec2> = list.prims.iter().filter(|p| p.kind == cadcraft_render::Kind::Tris).flat_map(|p| list.points(p).to_vec()).collect();
         assert_eq!(tris.len(), 3);
         (arrow_size, tris[0].dist((tris[1] + tris[2]) * 0.5))
     }
@@ -1297,12 +1272,8 @@ fn leader_properties_no_selection_and_selected_entity_with_undo_redo_and_validat
     assert!((s.doc().unwrap().mleader_styles[0].arrow_size - 12.75).abs() < 1e-9);
     let dim_ent = s.doc().unwrap().entity(dim_h).unwrap();
     let dim_list = cadcraft_render::build_entities(s.doc().unwrap(), std::iter::once(dim_ent.as_ref()), &cadcraft_render::Options::default());
-    let dim_tris: Vec<Vec2> = dim_list
-        .prims
-        .iter()
-        .filter(|p| p.kind == cadcraft_render::Kind::Tris)
-        .flat_map(|p| dim_list.points(p).to_vec())
-        .collect();
+    let dim_tris: Vec<Vec2> =
+        dim_list.prims.iter().filter(|p| p.kind == cadcraft_render::Kind::Tris).flat_map(|p| dim_list.points(p).to_vec()).collect();
     assert_eq!(dim_tris.len(), 6);
     assert!(dim_tris.chunks_exact(3).all(|t| (t[0].dist((t[1] + t[2]) * 0.5) - 2.5).abs() < 1e-6));
 
@@ -1321,4 +1292,3 @@ fn leader_properties_no_selection_and_selected_entity_with_undo_redo_and_validat
     assert!((dir_redone.arrow_size - 42.5).abs() < 1e-9);
     assert!((arrow_span(s.doc().unwrap(), new_dir) - 42.5).abs() < 1e-6);
 }
-

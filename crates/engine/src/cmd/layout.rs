@@ -825,13 +825,10 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         None => space.tab_name().to_string(),
     };
     let pages = sheets.as_ref().map_or(1, Vec::len);
-    let table_name = opts
-        .get("plotStyleTable")
-        .and_then(Value::as_str)
-        .or_else(|| match &space {
-            Space::Paper(n) => s.doc().ok()?.layout(n).map(|l| l.page.plot_style_table.as_str()),
-            _ => None,
-        });
+    let table_name = opts.get("plotStyleTable").and_then(Value::as_str).or_else(|| match &space {
+        Space::Paper(n) => s.doc().ok()?.layout(n).map(|l| l.page.plot_style_table.as_str()),
+        _ => None,
+    });
     let table_warning = if let Some(tbl) = table_name {
         if !tbl.is_empty() && !cadcraft_doc::no_plot_style_table(tbl) && cadcraft_doc::plot_style_table(s.doc()?, tbl).is_none() {
             Some(format!(

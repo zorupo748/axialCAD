@@ -193,7 +193,9 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         let mut k = e.kind.clone();
         let mut changed = false;
         for (i, to) in mv {
-            if let EntityKind::Line(line) = &mut k && delta.z != 0.0 {
+            if let EntityKind::Line(line) = &mut k
+                && delta.z != 0.0
+            {
                 match i {
                     0 => line.a = to.to3(line.a.z + delta.z),
                     1 => {

@@ -542,36 +542,18 @@ impl OrbitCamera {
 
     /// Update camera view direction and target to follow a UCS transformation from `initial_ucs`
     /// to `cand_ucs`, preserving the relative view direction and pivoting stably around `pivot`.
-    pub fn apply_ucs_delta(
-        &mut self,
-        initial_cam: &OrbitCamera,
-        initial_ucs: &crate::UcsFrame,
-        cand_ucs: &crate::UcsFrame,
-        pivot: Vec3,
-    ) {
+    pub fn apply_ucs_delta(&mut self, initial_cam: &OrbitCamera, initial_ucs: &crate::UcsFrame, cand_ucs: &crate::UcsFrame, pivot: Vec3) {
         let v_init = initial_cam.view_dir();
         // Relative view direction in initial UCS local coordinates:
-        let v_local = Vec3::new(
-            v_init.dot(initial_ucs.x_axis),
-            v_init.dot(initial_ucs.y_axis),
-            v_init.dot(initial_ucs.z_axis),
-        );
+        let v_local = Vec3::new(v_init.dot(initial_ucs.x_axis), v_init.dot(initial_ucs.y_axis), v_init.dot(initial_ucs.z_axis));
         // Map local direction to candidate UCS world direction:
-        let v_cand = cand_ucs.x_axis * v_local.x
-            + cand_ucs.y_axis * v_local.y
-            + cand_ucs.z_axis * v_local.z;
+        let v_cand = cand_ucs.x_axis * v_local.x + cand_ucs.y_axis * v_local.y + cand_ucs.z_axis * v_local.z;
         self.set_view_dir(v_cand);
 
         // Relative offset of target from pivot in initial UCS local coordinates:
         let d_target = initial_cam.target - pivot;
-        let d_local = Vec3::new(
-            d_target.dot(initial_ucs.x_axis),
-            d_target.dot(initial_ucs.y_axis),
-            d_target.dot(initial_ucs.z_axis),
-        );
-        let d_cand = cand_ucs.x_axis * d_local.x
-            + cand_ucs.y_axis * d_local.y
-            + cand_ucs.z_axis * d_local.z;
+        let d_local = Vec3::new(d_target.dot(initial_ucs.x_axis), d_target.dot(initial_ucs.y_axis), d_target.dot(initial_ucs.z_axis));
+        let d_cand = cand_ucs.x_axis * d_local.x + cand_ucs.y_axis * d_local.y + cand_ucs.z_axis * d_local.z;
         self.target = cand_ucs.origin + d_cand;
         self.height = initial_cam.height;
     }

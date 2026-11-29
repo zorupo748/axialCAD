@@ -24,12 +24,7 @@ impl Default for UcsFrame {
 
 impl UcsFrame {
     /// World Coordinate System (WCS) identity frame.
-    pub const WORLD: Self = Self {
-        origin: Vec3::ZERO,
-        x_axis: Vec3::X,
-        y_axis: Vec3::Y,
-        z_axis: Vec3::Z,
-    };
+    pub const WORLD: Self = Self { origin: Vec3::ZERO, x_axis: Vec3::X, y_axis: Vec3::Y, z_axis: Vec3::Z };
 
     pub fn new(origin: Vec3, x_axis: Vec3, y_axis: Vec3, z_axis: Vec3) -> Self {
         Self { origin, x_axis, y_axis, z_axis }
@@ -41,10 +36,7 @@ impl UcsFrame {
 
     /// True when this frame coincides with the World Coordinate System within tolerance.
     pub fn is_world(&self) -> bool {
-        self.origin.near(Vec3::ZERO, EPS)
-            && self.x_axis.near(Vec3::X, EPS)
-            && self.y_axis.near(Vec3::Y, EPS)
-            && self.z_axis.near(Vec3::Z, EPS)
+        self.origin.near(Vec3::ZERO, EPS) && self.x_axis.near(Vec3::X, EPS) && self.y_axis.near(Vec3::Y, EPS) && self.z_axis.near(Vec3::Z, EPS)
     }
 
     /// Construct an orthonormal right-handed frame from an origin, a point on the positive X axis,
@@ -82,12 +74,7 @@ impl UcsFrame {
 
     /// Move origin to `new_origin` preserving axis orientation.
     pub fn with_origin(&self, new_origin: Vec3) -> Self {
-        Self {
-            origin: new_origin,
-            x_axis: self.x_axis,
-            y_axis: self.y_axis,
-            z_axis: self.z_axis,
-        }
+        Self { origin: new_origin, x_axis: self.x_axis, y_axis: self.y_axis, z_axis: self.z_axis }
     }
 
     /// Transform a local point `(x, y, z)` in this UCS to WCS.
@@ -122,11 +109,7 @@ impl UcsFrame {
         }
         let s = (self.origin - ray_origin).dot(self.z_axis) / denom;
         let p = ray_origin + ray_dir * s;
-        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
-            Some(p)
-        } else {
-            None
-        }
+        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() { Some(p) } else { None }
     }
 
     /// Construct an orthonormal right-handed frame from an origin and a point on the positive X axis.
@@ -144,24 +127,14 @@ impl UcsFrame {
         let z_axis = target_x.cross(y_axis).normalized();
         let y_axis = z_axis.cross(target_x).normalized();
 
-        Ok(Self {
-            origin,
-            x_axis: target_x,
-            y_axis,
-            z_axis,
-        })
+        Ok(Self { origin, x_axis: target_x, y_axis, z_axis })
     }
 
     /// Construct an orthonormal right-handed frame defining a single axis direction.
     ///
     /// Resolves the other two axes deterministically and right-handed using minimal rotation
     /// relative to `ref_frame`.
-    pub fn from_axis_vector(
-        origin: Vec3,
-        axis_vec: Vec3,
-        axis: crate::camera::Axis3D,
-        ref_frame: &UcsFrame,
-    ) -> Result<Self, &'static str> {
+    pub fn from_axis_vector(origin: Vec3, axis_vec: Vec3, axis: crate::camera::Axis3D, ref_frame: &UcsFrame) -> Result<Self, &'static str> {
         let l = axis_vec.len();
         if l < EPS {
             return Err("El vector de dirección no puede tener longitud cero.");
@@ -220,36 +193,11 @@ impl UcsFrame {
     pub fn preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "top" | "plan" | "superior" => Some(Self::WORLD),
-            "bottom" | "inferior" => Some(Self {
-                origin: Vec3::ZERO,
-                x_axis: Vec3::X,
-                y_axis: -Vec3::Y,
-                z_axis: -Vec3::Z,
-            }),
-            "front" | "frontal" => Some(Self {
-                origin: Vec3::ZERO,
-                x_axis: Vec3::X,
-                y_axis: Vec3::Z,
-                z_axis: -Vec3::Y,
-            }),
-            "back" | "posterior" => Some(Self {
-                origin: Vec3::ZERO,
-                x_axis: -Vec3::X,
-                y_axis: Vec3::Z,
-                z_axis: Vec3::Y,
-            }),
-            "left" | "izquierda" => Some(Self {
-                origin: Vec3::ZERO,
-                x_axis: -Vec3::Y,
-                y_axis: Vec3::Z,
-                z_axis: -Vec3::X,
-            }),
-            "right" | "derecha" => Some(Self {
-                origin: Vec3::ZERO,
-                x_axis: Vec3::Y,
-                y_axis: Vec3::Z,
-                z_axis: Vec3::X,
-            }),
+            "bottom" | "inferior" => Some(Self { origin: Vec3::ZERO, x_axis: Vec3::X, y_axis: -Vec3::Y, z_axis: -Vec3::Z }),
+            "front" | "frontal" => Some(Self { origin: Vec3::ZERO, x_axis: Vec3::X, y_axis: Vec3::Z, z_axis: -Vec3::Y }),
+            "back" | "posterior" => Some(Self { origin: Vec3::ZERO, x_axis: -Vec3::X, y_axis: Vec3::Z, z_axis: Vec3::Y }),
+            "left" | "izquierda" => Some(Self { origin: Vec3::ZERO, x_axis: -Vec3::Y, y_axis: Vec3::Z, z_axis: -Vec3::X }),
+            "right" | "derecha" => Some(Self { origin: Vec3::ZERO, x_axis: Vec3::Y, y_axis: Vec3::Z, z_axis: Vec3::X }),
             _ => None,
         }
     }
@@ -302,12 +250,7 @@ pub fn rotate_minimal(v: Vec3, from: Vec3, to: Vec3) -> Vec3 {
     }
     if dot < -1.0 + 1e-12 {
         // 180 degrees: find an arbitrary orthogonal axis to `from`
-        let perp = if from.x.abs() < 0.9 {
-            Vec3::new(0.0, -from.z, from.y)
-        } else {
-            Vec3::new(-from.y, from.x, 0.0)
-        }
-        .normalized();
+        let perp = if from.x.abs() < 0.9 { Vec3::new(0.0, -from.z, from.y) } else { Vec3::new(-from.y, from.x, 0.0) }.normalized();
         return perp * (2.0 * perp.dot(v)) - v;
     }
     let axis = from.cross(to).normalized();
@@ -439,8 +382,7 @@ mod tests {
     fn test_ucs_from_axis_vector() {
         let origin = Vec3::new(0.0, 0.0, 0.0);
         let z_dir = Vec3::new(0.0, 1.0, 1.0);
-        let ucs = UcsFrame::from_axis_vector(origin, z_dir, crate::camera::Axis3D::Z, &UcsFrame::WORLD)
-            .expect("Z axis succeeds");
+        let ucs = UcsFrame::from_axis_vector(origin, z_dir, crate::camera::Axis3D::Z, &UcsFrame::WORLD).expect("Z axis succeeds");
         assert!(ucs.z_axis.near(z_dir.normalized(), 1e-9));
         assert!(ucs.x_axis.dot(ucs.y_axis).abs() < 1e-12);
         assert!(ucs.x_axis.dot(ucs.z_axis).abs() < 1e-12);
@@ -476,12 +418,7 @@ mod tests {
 
     #[test]
     fn test_ucs_align_to_face() {
-        let corners = [
-            Vec3::new(0.0, 0.0, 10.0),
-            Vec3::new(5.0, 0.0, 10.0),
-            Vec3::new(5.0, 5.0, 10.0),
-            Vec3::new(0.0, 5.0, 10.0),
-        ];
+        let corners = [Vec3::new(0.0, 0.0, 10.0), Vec3::new(5.0, 0.0, 10.0), Vec3::new(5.0, 5.0, 10.0), Vec3::new(0.0, 5.0, 10.0)];
         let ucs = UcsFrame::align_to_face(&corners, false, false).expect("face align");
         assert_eq!(ucs.origin, corners[0]);
         assert!(ucs.x_axis.near(Vec3::X, 1e-9));

@@ -5,11 +5,11 @@
 //! - Cancellation with Escape.
 //! - Blocking manual canvas inputs while active.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Key, Modifiers, RawInput};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 fn temp_script(name: &str, content: &[u8]) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -90,10 +90,7 @@ fn test_incremental_execution_across_frames_and_status() {
     let path = temp_script("incremental.scr", scr.as_bytes());
 
     let path_clone = path.clone();
-    let services = Services {
-        pick_script: Some(Box::new(move |_| Some(path_clone.clone()))),
-        ..Services::default()
-    };
+    let services = Services { pick_script: Some(Box::new(move |_| Some(path_clone.clone()))), ..Services::default() };
     let mut app = CadApp::new(Session::new(), services);
     let ctx = egui::Context::default();
 
@@ -129,10 +126,7 @@ fn test_escape_cancels_active_script() {
     let path = temp_script("escape.scr", scr.as_bytes());
 
     let path_clone = path.clone();
-    let services = Services {
-        pick_script: Some(Box::new(move |_| Some(path_clone.clone()))),
-        ..Services::default()
-    };
+    let services = Services { pick_script: Some(Box::new(move |_| Some(path_clone.clone()))), ..Services::default() };
     let mut app = CadApp::new(Session::new(), services);
     let ctx = egui::Context::default();
 
@@ -149,13 +143,7 @@ fn test_escape_cancels_active_script() {
 
     // Frame with Escape key event
     let raw_escape = RawInput {
-        events: vec![Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        }],
+        events: vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
         ..Default::default()
     };
     let mut out2 = ctx.run_ui(raw_escape, |ui| app.logic(ui.ctx()));
@@ -227,10 +215,7 @@ TEXTO
 ";
     let path = temp_script("layer_seq.scr", script_content.as_bytes());
     let path_clone = path.clone();
-    let services = Services {
-        pick_script: Some(Box::new(move |_| Some(path_clone.clone()))),
-        ..Services::default()
-    };
+    let services = Services { pick_script: Some(Box::new(move |_| Some(path_clone.clone()))), ..Services::default() };
     let mut app = CadApp::new(Session::new(), services);
     let ctx = egui::Context::default();
 
@@ -240,13 +225,7 @@ TEXTO
     // Frame 1: executes lines 1..25, ending at line 25 (_M).
     // An Enter key event from dialog confirmation enters the event stream:
     let raw_enter = RawInput {
-        events: vec![Event::Key {
-            key: Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        }],
+        events: vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
         ..Default::default()
     };
     let mut out1 = ctx.run_ui(raw_enter, |ui| {
@@ -580,10 +559,7 @@ AC = CB = 3.448 m
     assert_eq!(line_ent.b, cadcraft_geom::Vec3::new(1.0, 0.0, 1.0));
 
     // Verify MTexts
-    let texts: Vec<(&str, &str, f64, cadcraft_geom::Vec3)> = mtexts
-        .iter()
-        .map(|(ly, m)| (*ly, m.contents.as_str(), m.height, m.insert))
-        .collect();
+    let texts: Vec<(&str, &str, f64, cadcraft_geom::Vec3)> = mtexts.iter().map(|(ly, m)| (*ly, m.contents.as_str(), m.height, m.insert)).collect();
 
     assert_eq!(texts[0].0, "PILAR");
     assert_eq!(texts[0].1, "Pilar H=3");
@@ -706,10 +682,7 @@ fn test_invalid_option_keyword_halts_script_with_diagnosis() {
     let scr = "_-LAYER\n_INVALIDOPTION\nSUELO\n";
     let path = temp_script("invalid_opt.scr", scr.as_bytes());
     let path_clone = path.clone();
-    let services = Services {
-        pick_script: Some(Box::new(move |_| Some(path_clone.clone()))),
-        ..Services::default()
-    };
+    let services = Services { pick_script: Some(Box::new(move |_| Some(path_clone.clone()))), ..Services::default() };
     let mut app = CadApp::new(Session::new(), services);
     let ctx = egui::Context::default();
 
@@ -722,11 +695,7 @@ fn test_invalid_option_keyword_halts_script_with_diagnosis() {
     out.textures_delta.clear();
 
     assert!(!app.is_running_script(), "Script must halt after invalid option");
-    assert!(
-        app.status.as_ref().is_some_and(|(s, _)| s.contains("line 2") && s.contains("Invalid option keyword")),
-        "Status: {:?}",
-        app.status
-    );
+    assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("line 2") && s.contains("Invalid option keyword")), "Status: {:?}", app.status);
     assert!(app.session.running.is_none(), "Running command state must be cleaned up");
 
     let _ = std::fs::remove_file(path);
@@ -883,10 +852,7 @@ fn test_view_preset_swiso_interactive_and_programmatic() {
 #[test]
 fn test_epaint_tessellate_polygon_behavior() {
     use egui::epaint::{Mesh, TessellationOptions, Tessellator};
-    let options_aa = TessellationOptions {
-        feathering: true,
-        ..Default::default()
-    };
+    let options_aa = TessellationOptions { feathering: true, ..Default::default() };
     let mut tess_aa = Tessellator::new(1.0, options_aa, [1, 1], Default::default());
 
     // Test 1: Clockwise vs CCW quad

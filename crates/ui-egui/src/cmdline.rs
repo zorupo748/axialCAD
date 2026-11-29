@@ -278,8 +278,7 @@ pub struct KeyPress {
 
 /// Whether a `Paste` event belongs to the command line rather than the drawing clipboard.
 pub fn wants_text_paste(app: &CadApp) -> bool {
-    !app.cmd.buffer.is_empty()
-        || app.session.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number)
+    !app.cmd.buffer.is_empty() || app.session.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number)
 }
 
 /// Handle keyboard input destined for the command line (when no text field has focus).

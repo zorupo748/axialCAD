@@ -218,9 +218,7 @@ impl GripEdit {
         };
         let changed = match (self.mode, m) {
             (GripMode::Stretch, _) => !stretch_grips(s, &self.hot, &self.targets, delta, self.copy)?.is_empty(),
-            (GripMode::Move, _) if s.input_is_spatial_end_override => {
-                !translate_entities_3d(s, &self.targets, to - self.base, self.copy)?.is_empty()
-            }
+            (GripMode::Move, _) if s.input_is_spatial_end_override => !translate_entities_3d(s, &self.targets, to - self.base, self.copy)?.is_empty(),
             (_, Some(m)) => !transform_entities(s, &self.targets, &m, self.copy)?.is_empty(),
             (_, None) => return Err(other("Invalid point.")),
         };
@@ -366,7 +364,9 @@ impl Interactive for GripEdit {
         let base = self.base;
         match self.ask {
             Ask::Base => Prompt::new("Specify base point", Accept::POINT).base3(base).spatial_point(),
-            Ask::RefFirst if self.mode == GripMode::Rotate => Prompt::new("Specify reference angle", Accept::POINT_OR_NUMBER).default("0").spatial_point(),
+            Ask::RefFirst if self.mode == GripMode::Rotate => {
+                Prompt::new("Specify reference angle", Accept::POINT_OR_NUMBER).default("0").spatial_point()
+            }
             Ask::RefFirst => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).default("1").spatial_point(),
             Ask::RefSecond(a) => Prompt::new("Specify second point", Accept::POINT).base3(a).spatial_point(),
             Ask::RefNew(_) if self.mode == GripMode::Rotate => Prompt::new("Specify new angle", Accept::POINT_OR_NUMBER).base3(base).spatial_point(),
@@ -466,18 +466,10 @@ impl Interactive for GripEdit {
         let Ok(d) = s.doc() else { return Vec::new() };
         let to = s.preview_point3(c, base);
         let mut out: Vec<EntityKind> = if self.mode == GripMode::Stretch {
-            let delta = if s.drawing_plane_offset_is_manual() && !s.cursor3_snapped {
-                (to.xy() - base.xy()).to3(0.0)
-            } else {
-                to - base
-            };
+            let delta = if s.drawing_plane_offset_is_manual() && !s.cursor3_snapped { (to.xy() - base.xy()).to3(0.0) } else { to - base };
             super::gripcmds::stretched(s, &self.hot, &self.targets, delta).into_iter().take(500).map(|(_, k)| k).collect()
         } else {
-            let spatial_move = if self.mode == GripMode::Move {
-                s.preview_spatial_end_override(c, base).map(|p| p - base)
-            } else {
-                None
-            };
+            let spatial_move = if self.mode == GripMode::Move { s.preview_spatial_end_override(c, base).map(|p| p - base) } else { None };
             match self.matrix(to).or_else(|| spatial_move.map(|_| Mat3::IDENTITY)) {
                 Some(m) => self
                     .targets

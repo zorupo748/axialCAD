@@ -630,11 +630,7 @@ pub(crate) fn drawing_units_short(d: &cadcraft_engine::doc::Drawing) -> &'static
 
 pub(crate) fn drawing_units_badge(d: &cadcraft_engine::doc::Drawing) -> String {
     let short = drawing_units_short(d);
-    if short.is_empty() {
-        crate::tl!("units").to_string()
-    } else {
-        format!("{} ({short})", crate::tl!("u"))
-    }
+    if short.is_empty() { crate::tl!("units").to_string() } else { format!("{} ({short})", crate::tl!("u")) }
 }
 
 pub(crate) fn drawing_units_label(d: &cadcraft_engine::doc::Drawing) -> String {
@@ -645,9 +641,7 @@ pub(crate) fn drawing_units_label(d: &cadcraft_engine::doc::Drawing) -> String {
 
 pub(crate) fn format_arrow_size(v: f64, lu: i64, lp: i64) -> String {
     let formatted = cadcraft_engine::units::format_distance(v, lu, lp);
-    if !matches!(lu, 3 | 4 | 5)
-        && cadcraft_engine::units::parse_distance(&formatted).is_none_or(|p| (p - v).abs() > 1e-9)
-    {
+    if !matches!(lu, 3 | 4 | 5) && cadcraft_engine::units::parse_distance(&formatted).is_none_or(|p| (p - v).abs() > 1e-9) {
         let s = format!("{v:.10}");
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
         if trimmed.is_empty() || trimmed == "-" {
@@ -879,33 +873,24 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         let (cur_ml_name, cur_ml_style) = effective_mleader_style(d);
         let units_badge = drawing_units_badge(d);
         let units_label = drawing_units_label(d);
-        let ml_tip = crate::tf!(
-            "Arrow size for new leaders (DIRECTRIZZR / MLEADER) in {units}. Existing drawn leaders are not changed.",
-            units = units_label
-        );
+        let ml_tip =
+            crate::tf!("Arrow size for new leaders (DIRECTRIZZR / MLEADER) in {units}. Existing drawn leaders are not changed.", units = units_label);
         prop_row(ui, "Arrow size", |ui| {
             ui.horizontal(|ui| {
                 let badge_w = 48.0;
                 let w = (ui.available_width() - badge_w - 10.0).max(52.0);
-                let typed = edit_field_width(
-                    ui,
-                    ui.id().with(("cur_ml_arrow_size", &cur_ml_name)),
-                    format_arrow_size(cur_ml_style.arrow_size, lu, lp),
-                    w,
-                );
+                let typed =
+                    edit_field_width(ui, ui.id().with(("cur_ml_arrow_size", &cur_ml_name)), format_arrow_size(cur_ml_style.arrow_size, lu, lp), w);
                 if let Some(f) = positive_number(typed, &mut bad, &mut non_pos_arrow) {
                     act("mleaderstyle", json!({ "name": cur_ml_name, "arrowSize": f, "current": true }));
                 }
-                ui.label(egui::RichText::new(&units_badge).font(crate::theme::small()).color(t.text_dim))
-                    .on_hover_text(ml_tip.clone());
+                ui.label(egui::RichText::new(&units_badge).font(crate::theme::small()).color(t.text_dim)).on_hover_text(ml_tip.clone());
             });
         });
         ui.horizontal(|ui| {
             ui.add_space(120.0);
             ui.label(
-                egui::RichText::new(format!("{} · {units_label}", crate::tl!("New leaders only")))
-                    .font(crate::theme::small())
-                    .color(t.text_dim),
+                egui::RichText::new(format!("{} · {units_label}", crate::tl!("New leaders only"))).font(crate::theme::small()).color(t.text_dim),
             )
             .on_hover_text(ml_tip);
         });
@@ -1103,17 +1088,13 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             _ => crate::tl!("*VARIES*").to_string(),
         };
         let arrow_shown = match mleaders.first() {
-            Some(m0) if mleaders.iter().all(|m| (m.arrow_size - m0.arrow_size).abs() <= 1e-12) => {
-                format_arrow_size(m0.arrow_size, lu, lp)
-            }
+            Some(m0) if mleaders.iter().all(|m| (m.arrow_size - m0.arrow_size).abs() <= 1e-12) => format_arrow_size(m0.arrow_size, lu, lp),
             _ => crate::tl!("*VARIES*").to_string(),
         };
         let units_badge = drawing_units_badge(d);
         let units_label = drawing_units_label(d);
-        let ml_tip = crate::tf!(
-            "Arrow size for the selected leader(s) only, in {units}. Does not affect other leaders or the style.",
-            units = units_label
-        );
+        let ml_tip =
+            crate::tf!("Arrow size for the selected leader(s) only, in {units}. Does not affect other leaders or the style.", units = units_label);
         prop_row(ui, "Multileader style", |ui| read_only(ui, &style_shown));
         prop_row(ui, "Arrow size", |ui| {
             ui.horizontal(|ui| {
@@ -1123,19 +1104,13 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 if let Some(f) = positive_number(typed, &mut bad, &mut non_pos_arrow) {
                     set = Some(json!({ "handles": ids, "arrowSize": f }));
                 }
-                ui.label(egui::RichText::new(&units_badge).font(crate::theme::small()).color(t.text_dim))
-                    .on_hover_text(ml_tip.clone());
+                ui.label(egui::RichText::new(&units_badge).font(crate::theme::small()).color(t.text_dim)).on_hover_text(ml_tip.clone());
             });
         });
-        let scope = if mleaders.len() == 1 {
-            crate::tl!("Selected leader only")
-        } else {
-            crate::tl!("Selected leaders only")
-        };
+        let scope = if mleaders.len() == 1 { crate::tl!("Selected leader only") } else { crate::tl!("Selected leaders only") };
         ui.horizontal(|ui| {
             ui.add_space(120.0);
-            ui.label(egui::RichText::new(format!("{scope} · {units_label}")).font(crate::theme::small()).color(t.text_dim))
-                .on_hover_text(ml_tip);
+            ui.label(egui::RichText::new(format!("{scope} · {units_label}")).font(crate::theme::small()).color(t.text_dim)).on_hover_text(ml_tip);
         });
     } else if sel.len() == 1 {
         group(ui, "Geometry");

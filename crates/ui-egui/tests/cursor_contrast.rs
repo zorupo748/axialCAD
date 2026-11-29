@@ -257,10 +257,7 @@ fn trim_hover_paints_dashed_mask_and_suppresses_whole_entity_hover() {
     c.app.session.cmdline("LINE 40,100 160,100").unwrap();
     c.app.session.cmdline("").unwrap();
     // Ensure DASHED linetype is present in the drawing to verify preview tessellation stays unbroken before screen-space dashing.
-    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes()
-        .into_iter()
-        .find(|l| l.name == "DASHED")
-        .unwrap();
+    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes().into_iter().find(|l| l.name == "DASHED").unwrap();
     c.app.session.doc_mut().unwrap().linetypes.push(dashed_lt);
 
     c.app.cmdline("TRIM");
@@ -288,10 +285,7 @@ fn trim_hover_paints_dashed_mask_and_suppresses_whole_entity_hover() {
 
     fn inspect(shape: &Shape, bg_col: Color32, center_y: f32, mask_strokes: &mut usize, top: &mut usize, bot: &mut usize) {
         match shape {
-            Shape::Path(p)
-                if (p.stroke.width - 4.5).abs() < 0.01
-                    && p.stroke.color == egui::epaint::ColorMode::Solid(bg_col) =>
-            {
+            Shape::Path(p) if (p.stroke.width - 4.5).abs() < 0.01 && p.stroke.color == egui::epaint::ColorMode::Solid(bg_col) => {
                 *mask_strokes += 1;
             }
             Shape::LineSegment { points: [a, b], stroke } if (stroke.width - 2.0).abs() < 0.01 && stroke.color == LIGHT_INK => {
@@ -303,9 +297,7 @@ fn trim_hover_paints_dashed_mask_and_suppresses_whole_entity_hover() {
                 }
             }
             Shape::Path(p)
-                if (p.stroke.width - 2.0).abs() < 0.01
-                    && p.stroke.color == egui::epaint::ColorMode::Solid(LIGHT_INK)
-                    && !p.points.is_empty() =>
+                if (p.stroke.width - 2.0).abs() < 0.01 && p.stroke.color == egui::epaint::ColorMode::Solid(LIGHT_INK) && !p.points.is_empty() =>
             {
                 let mid_y = p.points.iter().map(|pt| pt.y).sum::<f32>() / p.points.len() as f32;
                 if mid_y <= center_y + 1.0 {
@@ -356,10 +348,7 @@ fn trim_hover_line_between_two_limits_restores_and_confirms() {
         let mut outside_dashes = 0usize;
         fn walk(s: &Shape, bg_col: Color32, lx: f32, rx: f32, masks: &mut usize, ins: &mut usize, outs: &mut usize) {
             match s {
-                Shape::Path(p)
-                    if (p.stroke.width - 4.5).abs() < 0.01
-                        && p.stroke.color == egui::epaint::ColorMode::Solid(bg_col) =>
-                {
+                Shape::Path(p) if (p.stroke.width - 4.5).abs() < 0.01 && p.stroke.color == egui::epaint::ColorMode::Solid(bg_col) => {
                     *masks += 1;
                 }
                 Shape::LineSegment { points: [a, b], stroke } if (stroke.width - 2.0).abs() < 0.01 && stroke.color == LIGHT_INK => {
@@ -412,10 +401,7 @@ fn trim_successive_cuts_on_same_object_ui() {
     c.app.session.cmdline("LINE 100,40 100,160").unwrap();
     c.app.session.cmdline("").unwrap();
 
-    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes()
-        .into_iter()
-        .find(|l| l.name == "DASHED")
-        .unwrap();
+    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes().into_iter().find(|l| l.name == "DASHED").unwrap();
     c.app.session.doc_mut().unwrap().linetypes.push(dashed_lt);
 
     c.app.cmdline("TRIM");
@@ -507,10 +493,7 @@ fn trim_successive_cuts_on_line_ui() {
     c.app.session.cmdline("LINE 150,50 150,150").unwrap();
     c.app.session.cmdline("").unwrap();
 
-    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes()
-        .into_iter()
-        .find(|l| l.name == "DASHED")
-        .unwrap();
+    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes().into_iter().find(|l| l.name == "DASHED").unwrap();
     c.app.session.doc_mut().unwrap().linetypes.push(dashed_lt);
 
     c.app.cmdline("TRIM");
@@ -565,7 +548,6 @@ fn trim_successive_cuts_on_line_ui() {
     assert!(d2 >= 2);
 }
 
-
 #[test]
 fn trim_quick_hover_shows_full_erase_preview_when_no_interior_cuts() {
     let mut c = Canvas::new(false);
@@ -573,14 +555,11 @@ fn trim_quick_hover_shows_full_erase_preview_when_no_interior_cuts() {
     c.app.session.cmdline("CIRCLE 0,0 10").unwrap();
     c.app.session.cmdline("LINE -10,0 10,0").unwrap();
     c.app.session.cmdline("").unwrap();
-    
+
     // Ensure Quick mode (default)
     assert!(c.app.session.doc().unwrap().header.i64("TRIMEXTENDMODE", 1) != 0);
-    
-    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes()
-        .into_iter()
-        .find(|l| l.name == "DASHED")
-        .unwrap();
+
+    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes().into_iter().find(|l| l.name == "DASHED").unwrap();
     c.app.session.doc_mut().unwrap().linetypes.push(dashed_lt);
 
     c.app.cmdline("TRIM");
@@ -592,7 +571,9 @@ fn trim_quick_hover_shows_full_erase_preview_when_no_interior_cuts() {
                 egui::epaint::Shape::LineSegment { stroke, .. } if (stroke.width - 2.0).abs() < 0.01 && stroke.color == LIGHT_INK => {
                     *count += 1;
                 }
-                egui::epaint::Shape::Path(p) if (p.stroke.width - 2.0).abs() < 0.01 && p.stroke.color == egui::epaint::ColorMode::Solid(LIGHT_INK) => {
+                egui::epaint::Shape::Path(p)
+                    if (p.stroke.width - 2.0).abs() < 0.01 && p.stroke.color == egui::epaint::ColorMode::Solid(LIGHT_INK) =>
+                {
                     *count += 1;
                 }
                 egui::epaint::Shape::Vec(vs) => vs.iter().for_each(|x| walk(x, count)),
@@ -629,7 +610,7 @@ fn trim_quick_hover_shows_full_erase_preview_when_no_interior_cuts() {
     // 2. Verify upper semicircle removed, lower arc remains + cutting line
     let ents_after_first = c.app.session.doc().unwrap().model.iter().collect::<Vec<_>>();
     assert_eq!(ents_after_first.len(), 2, "should have cutting line + lower arc");
-    
+
     // 3. Hover over lower semicircle (pick at (0, -10) - south pole)
     // This arc has NO interior cuts (cutting line at endpoints only)
     // In Quick mode, hover should preview FULL ERASE of this arc
@@ -661,7 +642,7 @@ fn trim_quick_hover_shows_full_erase_preview_when_no_interior_cuts() {
     let ents_final = c.app.session.doc().unwrap().model.iter().collect::<Vec<_>>();
     assert_eq!(ents_final.len(), 1, "only cutting line should remain");
     match &ents_final[0].kind {
-        cadcraft_doc::EntityKind::Line(_) => {},
+        cadcraft_doc::EntityKind::Line(_) => {}
         k => panic!("expected Line, got {:?}", k),
     }
 }
@@ -673,14 +654,11 @@ fn trim_quick_internal_undo_restores_arc_and_preview() {
     c.app.session.cmdline("CIRCLE 0,0 10").unwrap();
     c.app.session.cmdline("LINE -10,0 10,0").unwrap();
     c.app.session.cmdline("").unwrap();
-    
+
     // Ensure Quick mode (default)
     assert!(c.app.session.doc().unwrap().header.i64("TRIMEXTENDMODE", 1) != 0);
-    
-    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes()
-        .into_iter()
-        .find(|l| l.name == "DASHED")
-        .unwrap();
+
+    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes().into_iter().find(|l| l.name == "DASHED").unwrap();
     c.app.session.doc_mut().unwrap().linetypes.push(dashed_lt);
 
     c.app.cmdline("TRIM");
@@ -692,7 +670,9 @@ fn trim_quick_internal_undo_restores_arc_and_preview() {
                 egui::epaint::Shape::LineSegment { stroke, .. } if (stroke.width - 2.0).abs() < 0.01 && stroke.color == LIGHT_INK => {
                     *count += 1;
                 }
-                egui::epaint::Shape::Path(p) if (p.stroke.width - 2.0).abs() < 0.01 && p.stroke.color == egui::epaint::ColorMode::Solid(LIGHT_INK) => {
+                egui::epaint::Shape::Path(p)
+                    if (p.stroke.width - 2.0).abs() < 0.01 && p.stroke.color == egui::epaint::ColorMode::Solid(LIGHT_INK) =>
+                {
                     *count += 1;
                 }
                 egui::epaint::Shape::Vec(vs) => vs.iter().for_each(|x| walk(x, count)),
@@ -755,7 +735,7 @@ fn trim_quick_internal_undo_restores_arc_and_preview() {
     let ents_after_second = c.app.session.doc().unwrap().model.iter().collect::<Vec<_>>();
     assert_eq!(ents_after_second.len(), 1, "only cutting line should remain after second trim");
     match &ents_after_second[0].kind {
-        cadcraft_doc::EntityKind::Line(_) => {},
+        cadcraft_doc::EntityKind::Line(_) => {}
         k => panic!("expected Line, got {:?}", k),
     }
 
@@ -766,7 +746,7 @@ fn trim_quick_internal_undo_restores_arc_and_preview() {
     // 6. Verify internal UNDO restored the lower arc (TRIM still active)
     let ents_after_internal_undo = c.app.session.doc().unwrap().model.iter().collect::<Vec<_>>();
     assert_eq!(ents_after_internal_undo.len(), 2, "internal UNDO should restore lower arc + cutting line");
-    
+
     let mut has_line = false;
     let mut has_arc = false;
     for e in &ents_after_internal_undo {
@@ -797,14 +777,11 @@ fn trim_quick_global_undo_redo_after_finish() {
     c.app.session.cmdline("CIRCLE 0,0 10").unwrap();
     c.app.session.cmdline("LINE -10,0 10,0").unwrap();
     c.app.session.cmdline("").unwrap();
-    
+
     // Ensure Quick mode (default)
     assert!(c.app.session.doc().unwrap().header.i64("TRIMEXTENDMODE", 1) != 0);
-    
-    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes()
-        .into_iter()
-        .find(|l| l.name == "DASHED")
-        .unwrap();
+
+    let dashed_lt = cadcraft_engine::doc::library::standard_linetypes().into_iter().find(|l| l.name == "DASHED").unwrap();
     c.app.session.doc_mut().unwrap().linetypes.push(dashed_lt);
 
     c.app.cmdline("TRIM");
@@ -851,7 +828,7 @@ fn trim_quick_global_undo_redo_after_finish() {
     let ents_after_finish = c.app.session.doc().unwrap().model.iter().collect::<Vec<_>>();
     assert_eq!(ents_after_finish.len(), 1, "after TRIM finish, only cutting line should remain");
     match &ents_after_finish[0].kind {
-        cadcraft_doc::EntityKind::Line(_) => {},
+        cadcraft_doc::EntityKind::Line(_) => {}
         k => panic!("expected Line, got {:?}", k),
     }
 
@@ -865,7 +842,7 @@ fn trim_quick_global_undo_redo_after_finish() {
     // Global UNDO of TRIM block should restore state BEFORE the entire TRIM command
     // That means: full circle + cutting line = 2 entities
     assert_eq!(ents_after_global_undo.len(), 2, "global UNDO should restore full circle + cutting line");
-    
+
     let mut has_circle = false;
     let mut has_line = false;
     for e in &ents_after_global_undo {
@@ -879,11 +856,11 @@ fn trim_quick_global_undo_redo_after_finish() {
 
     // 7. GLOBAL REDO: execute("redo") - should re-apply entire TRIM block
     c.app.session.execute("redo", &serde_json::json!({ "count": 1 })).unwrap();
-    
+
     let ents_after_global_redo = c.app.session.doc().unwrap().model.iter().collect::<Vec<_>>();
     assert_eq!(ents_after_global_redo.len(), 1, "global REDO should re-apply TRIM block, only cutting line remains");
     match &ents_after_global_redo[0].kind {
-        cadcraft_doc::EntityKind::Line(_) => {},
+        cadcraft_doc::EntityKind::Line(_) => {}
         k => panic!("expected Line after global REDO, got {:?}", k),
     }
 
@@ -891,7 +868,7 @@ fn trim_quick_global_undo_redo_after_finish() {
     match &ents_after_global_redo[0].kind {
         cadcraft_doc::EntityKind::Line(l) => {
             assert!((l.a.x - (-10.0)).abs() < 1e-4 && (l.b.x - 10.0).abs() < 1e-4, "cutting line geometry conserved");
-        },
+        }
         _ => panic!("expected cutting line"),
     }
 }
@@ -1134,12 +1111,20 @@ fn trim_explicit_crossing_keyword_forces_green_overlay_dragging_right() {
     fn check_strokes(s: &egui::Shape, tokens: &theme::Tokens, has_cross: &mut bool, has_win: &mut bool) {
         match s {
             egui::Shape::Rect(r) => {
-                if r.stroke.color == tokens.crossing_stroke { *has_cross = true; }
-                if r.stroke.color == tokens.window_stroke { *has_win = true; }
+                if r.stroke.color == tokens.crossing_stroke {
+                    *has_cross = true;
+                }
+                if r.stroke.color == tokens.window_stroke {
+                    *has_win = true;
+                }
             }
             egui::Shape::LineSegment { stroke, .. } => {
-                if stroke.color == tokens.crossing_stroke { *has_cross = true; }
-                if stroke.color == tokens.window_stroke { *has_win = true; }
+                if stroke.color == tokens.crossing_stroke {
+                    *has_cross = true;
+                }
+                if stroke.color == tokens.window_stroke {
+                    *has_win = true;
+                }
             }
             egui::Shape::Vec(v) => {
                 for inner in v {
@@ -1166,6 +1151,3 @@ fn trim_explicit_crossing_keyword_forces_green_overlay_dragging_right() {
     }
     assert!(!cross_found && !win_found, "overlay must be completely cleaned up after cancel");
 }
-
-
-

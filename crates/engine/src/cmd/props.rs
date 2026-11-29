@@ -744,17 +744,7 @@ impl StyleM {
             .and_then(|d| d.text_style(&cur))
             .map(|st| (st.font.clone(), st.height, st.width_factor, st.oblique.to_degrees(), st.backwards, st.upside_down, st.vertical))
             .unwrap_or(("txt.shx".into(), 0.0, 1.0, 0.0, false, false, false));
-        StyleM {
-            step: StyleStep::Name,
-            name: cur,
-            font,
-            height,
-            width_factor,
-            oblique,
-            backwards,
-            upside_down,
-            vertical,
-        }
+        StyleM { step: StyleStep::Name, name: cur, font, height, width_factor, oblique, backwards, upside_down, vertical }
     }
 }
 
@@ -770,8 +760,12 @@ impl Interactive for StyleM {
             StyleStep::Height => Prompt::new("Specify text height", Accept::NUMBER).default(format!("{:.4}", self.height)),
             StyleStep::WidthFactor => Prompt::new("Specify width factor", Accept::NUMBER).default(format!("{:.4}", self.width_factor)),
             StyleStep::Oblique => Prompt::new("Specify obliquing angle", Accept::NUMBER).default(format!("{:.0}", self.oblique)),
-            StyleStep::Backwards => Prompt::new("Display text backwards? [Yes/No]", Accept::TEXT).kw(&["Yes", "No"]).default(if self.backwards { "Y" } else { "N" }),
-            StyleStep::UpsideDown => Prompt::new("Display text upside-down? [Yes/No]", Accept::TEXT).kw(&["Yes", "No"]).default(if self.upside_down { "Y" } else { "N" }),
+            StyleStep::Backwards => {
+                Prompt::new("Display text backwards? [Yes/No]", Accept::TEXT).kw(&["Yes", "No"]).default(if self.backwards { "Y" } else { "N" })
+            }
+            StyleStep::UpsideDown => {
+                Prompt::new("Display text upside-down? [Yes/No]", Accept::TEXT).kw(&["Yes", "No"]).default(if self.upside_down { "Y" } else { "N" })
+            }
             StyleStep::Vertical => Prompt::new("Vertical? [Yes/No]", Accept::TEXT).kw(&["Yes", "No"]).default(if self.vertical { "Y" } else { "N" }),
         }
     }
@@ -796,7 +790,9 @@ impl Interactive for StyleM {
                     return Ok(Step::Continue);
                 }
                 self.name = name.clone();
-                if let Ok(d) = s.doc() && let Some(st) = d.text_style(&name) {
+                if let Ok(d) = s.doc()
+                    && let Some(st) = d.text_style(&name)
+                {
                     self.font = st.font.clone();
                     self.height = st.height;
                     self.width_factor = st.width_factor;
@@ -815,7 +811,9 @@ impl Interactive for StyleM {
             }
             StyleStep::Height => {
                 if !text.is_empty() {
-                    if let Ok(h) = text.parse::<f64>() && h >= 0.0 {
+                    if let Ok(h) = text.parse::<f64>()
+                        && h >= 0.0
+                    {
                         self.height = h;
                     }
                 }
@@ -823,7 +821,10 @@ impl Interactive for StyleM {
             }
             StyleStep::WidthFactor => {
                 if !text.is_empty() {
-                    if let Ok(w) = text.parse::<f64>() && w > 0.0 && w <= 100.0 {
+                    if let Ok(w) = text.parse::<f64>()
+                        && w > 0.0
+                        && w <= 100.0
+                    {
                         self.width_factor = w;
                     }
                 }
@@ -831,7 +832,9 @@ impl Interactive for StyleM {
             }
             StyleStep::Oblique => {
                 if !text.is_empty() {
-                    if let Ok(o) = text.parse::<f64>() && o.abs() <= 85.0 {
+                    if let Ok(o) = text.parse::<f64>()
+                        && o.abs() <= 85.0
+                    {
                         self.oblique = o;
                     }
                 }
@@ -1275,9 +1278,7 @@ fn run_mleaderstyle(s: &mut Session, p: &Value) -> Result<Value> {
     let arrow_size = match p.get("arrowSize") {
         None | Some(Value::Null) => None,
         Some(v) => Some(
-            v.as_f64()
-                .filter(|h| h.is_finite() && *h > 0.0)
-                .ok_or_else(|| bad("mleaderstyle", "`arrowSize` must be a positive finite number"))?,
+            v.as_f64().filter(|h| h.is_finite() && *h > 0.0).ok_or_else(|| bad("mleaderstyle", "`arrowSize` must be a positive finite number"))?,
         ),
     };
     let d = s.doc_mut()?;

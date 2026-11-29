@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cadcraft_mcp::gateway::{read_token_file, validate_token, Gateway, GatewayConfig};
+use cadcraft_mcp::gateway::{Gateway, GatewayConfig, read_token_file, validate_token};
 use serde_json::json;
 
 fn cli_path() -> PathBuf {
@@ -17,13 +17,7 @@ fn cli_path() -> PathBuf {
     p
 }
 
-fn http_exchange(
-    port: u16,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> (u16, Vec<(String, String)>, Vec<u8>) {
+fn http_exchange(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, Vec<(String, String)>, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
@@ -95,13 +89,7 @@ fn gateway_unauthorized_requests_rejected_with_401() {
     assert!(String::from_utf8_lossy(&body).contains("unauthorized"));
 
     // 2. Wrong token -> 401
-    let (status2, _, body2) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer wrong-token")],
-        b"{}",
-    );
+    let (status2, _, body2) = http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer wrong-token")], b"{}");
     assert_eq!(status2, 401);
     assert!(String::from_utf8_lossy(&body2).contains("unauthorized"));
 
@@ -131,16 +119,8 @@ fn gateway_unauthorized_host_and_origin_rejected_with_403() {
     assert!(line.contains("403 Forbidden"), "{line}");
 
     // 2. Evil Origin -> 403
-    let (status, _, body) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[
-            ("Authorization", "Bearer secret-token-12345"),
-            ("Origin", "http://evil.attacker.com"),
-        ],
-        b"{}",
-    );
+    let (status, _, body) =
+        http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345"), ("Origin", "http://evil.attacker.com")], b"{}");
     assert_eq!(status, 403);
     assert!(String::from_utf8_lossy(&body).contains("unauthorized origin"));
 
@@ -159,13 +139,7 @@ fn gateway_get_returns_405_method_not_allowed() {
     let mut gateway = Gateway::start(config).unwrap();
     let port = gateway.port();
 
-    let (status, headers, body) = http_exchange(
-        port,
-        "GET",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        b"",
-    );
+    let (status, headers, body) = http_exchange(port, "GET", "/mcp", &[("Authorization", "Bearer secret-token-12345")], b"");
     assert_eq!(status, 405);
     assert_eq!(header_val(&headers, "allow"), Some("POST, DELETE"));
     assert!(String::from_utf8_lossy(&body).contains("method not allowed"));
@@ -212,13 +186,7 @@ fn gateway_unknown_and_missing_session_rejected() {
 
     // 1. Request without Mcp-Session-Id after initialize -> 400
     let call_json = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).to_string();
-    let (status, _, body) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        call_json.as_bytes(),
-    );
+    let (status, _, body) = http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], call_json.as_bytes());
     assert_eq!(status, 400);
     assert!(String::from_utf8_lossy(&body).contains("Mcp-Session-Id"));
 
@@ -227,10 +195,7 @@ fn gateway_unknown_and_missing_session_rejected() {
         port,
         "POST",
         "/mcp",
-        &[
-            ("Authorization", "Bearer secret-token-12345"),
-            ("Mcp-Session-Id", "unknown-session-123"),
-        ],
+        &[("Authorization", "Bearer secret-token-12345"), ("Mcp-Session-Id", "unknown-session-123")],
         call_json.as_bytes(),
     );
     assert_eq!(status2, 404);
@@ -256,16 +221,9 @@ fn gateway_unsupported_methods_return_405() {
     for method in ["PUT", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT"] {
         let (status, headers, body) = http_exchange(port, method, "/mcp", auth, b"{}");
         assert_eq!(status, 405, "method {method} should return 405");
-        assert_eq!(
-            header_val(&headers, "allow"),
-            Some("POST, DELETE"),
-            "method {method} should have Allow header"
-        );
+        assert_eq!(header_val(&headers, "allow"), Some("POST, DELETE"), "method {method} should have Allow header");
         let body_str = String::from_utf8_lossy(&body);
-        assert!(
-            body_str.contains("unsupported HTTP method"),
-            "method {method} should contain error message: {body_str}"
-        );
+        assert!(body_str.contains("unsupported HTTP method"), "method {method} should contain error message: {body_str}");
     }
 
     gateway.stop();
@@ -288,26 +246,17 @@ fn gateway_malformed_json_and_empty_body_return_400() {
     let (status1, _, body1) = http_exchange(port, "POST", "/mcp", auth, b"");
     assert_eq!(status1, 400);
     let body1_str = String::from_utf8_lossy(&body1);
-    assert!(
-        body1_str.contains("invalid") || body1_str.contains("error"),
-        "empty body: {body1_str}"
-    );
+    assert!(body1_str.contains("invalid") || body1_str.contains("error"), "empty body: {body1_str}");
 
     let (status2, _, body2) = http_exchange(port, "POST", "/mcp", auth, b"not-a-json");
     assert_eq!(status2, 400);
     let body2_str = String::from_utf8_lossy(&body2);
-    assert!(
-        body2_str.contains("invalid") || body2_str.contains("error"),
-        "malformed json: {body2_str}"
-    );
+    assert!(body2_str.contains("invalid") || body2_str.contains("error"), "malformed json: {body2_str}");
 
     let (status3, _, body3) = http_exchange(port, "POST", "/mcp", auth, b"{invalid}");
     assert_eq!(status3, 400);
     let body3_str = String::from_utf8_lossy(&body3);
-    assert!(
-        body3_str.contains("invalid") || body3_str.contains("error"),
-        "invalid json: {body3_str}"
-    );
+    assert!(body3_str.contains("invalid") || body3_str.contains("error"), "invalid json: {body3_str}");
 
     gateway.stop();
 }
@@ -327,9 +276,8 @@ fn gateway_invalid_content_length_returns_400() {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
-    let req = format!(
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer secret-token-12345\r\nContent-Length: not-a-number\r\n\r\n"
-    );
+    let req =
+        format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer secret-token-12345\r\nContent-Length: not-a-number\r\n\r\n");
     stream.write_all(req.as_bytes()).unwrap();
     stream.flush().unwrap();
 
@@ -337,10 +285,7 @@ fn gateway_invalid_content_length_returns_400() {
     let mut status_line = String::new();
     reader.read_line(&mut status_line).unwrap();
 
-    assert!(
-        status_line.contains("400 Bad Request"),
-        "expected 400, got: {status_line}"
-    );
+    assert!(status_line.contains("400 Bad Request"), "expected 400, got: {status_line}");
 
     gateway.stop();
 }
@@ -348,15 +293,9 @@ fn gateway_invalid_content_length_returns_400() {
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_token_path(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "cadcraft-mcp-gw-{name}-{}-{nanos}-{seq}",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("cadcraft-mcp-gw-{name}-{}-{nanos}-{seq}", std::process::id()))
 }
 
 #[test]
@@ -364,10 +303,7 @@ fn validate_token_rejects_empty_or_whitespace_only() {
     assert!(validate_token("").is_err());
     assert!(validate_token("   ").is_err());
     assert!(validate_token("\n\t  ").is_err());
-    assert_eq!(
-        validate_token("").err().as_deref(),
-        Some("authentication token cannot be empty or whitespace only")
-    );
+    assert_eq!(validate_token("").err().as_deref(), Some("authentication token cannot be empty or whitespace only"));
 }
 
 #[test]
@@ -403,8 +339,7 @@ fn read_token_file_rejects_empty_or_whitespace_content() {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .expect("set permissions");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("set permissions");
         }
         let err = read_token_file(&path).expect_err("expected empty/whitespace rejection");
         assert_eq!(err, "authentication token cannot be empty or whitespace only");
@@ -419,12 +354,11 @@ fn read_token_file_rejects_empty_or_whitespace_content() {
 #[test]
 #[cfg(unix)]
 fn read_token_file_rejects_symlink() {
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     let target = temp_token_path("symlink-target");
     std::fs::write(&target, "secret-symlink-token").expect("write target token file");
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
-        .expect("set target permissions");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("set target permissions");
     let link = temp_token_path("symlink-link");
     symlink(&target, &link).expect("create symlink");
 
@@ -445,17 +379,12 @@ fn read_token_file_rejects_permissive_and_accepts_restrictive_permissions() {
     let secret = "secret-perms-token";
     std::fs::write(&path, format!("{secret}\n")).expect("write temp token file");
 
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
-        .expect("set permissive permissions");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("set permissive permissions");
     let err = read_token_file(&path).expect_err("expected permissive permission rejection");
-    assert!(
-        err.contains("permissions"),
-        "unexpected error for permissive file: {err}"
-    );
+    assert!(err.contains("permissions"), "unexpected error for permissive file: {err}");
     assert!(!err.contains(secret));
 
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-        .expect("set restrictive permissions");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("set restrictive permissions");
     let token = read_token_file(&path).expect("expected restrictive permissions to be accepted");
     assert_eq!(token, secret);
     let _ = std::fs::remove_file(&path);
@@ -472,8 +401,7 @@ fn token_file_and_validation_errors_do_not_leak_secret() {
         use std::os::unix::fs::PermissionsExt;
         let path = temp_token_path("no-leak");
         std::fs::write(&path, format!("{secret}\n")).expect("write temp token file");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
-            .expect("set permissive permissions");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("set permissive permissions");
         let err = read_token_file(&path).expect_err("expected permission error");
         assert!(!err.contains(secret), "error leaked secret: {err}");
         let _ = std::fs::remove_file(&path);
@@ -484,10 +412,7 @@ fn token_file_and_validation_errors_do_not_leak_secret() {
 #[cfg(unix)]
 fn read_token_file_rejects_fifo_without_blocking() {
     let path = temp_token_path("fifo");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&path)
-        .status()
-        .expect("mkfifo command execution");
+    let status = std::process::Command::new("mkfifo").arg(&path).status().expect("mkfifo command execution");
     assert!(status.success(), "mkfifo command failed");
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -497,14 +422,9 @@ fn read_token_file_rejects_fifo_without_blocking() {
         let _ = tx.send(res);
     });
 
-    let res = rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("read_token_file blocked on FIFO");
+    let res = rx.recv_timeout(Duration::from_secs(2)).expect("read_token_file blocked on FIFO");
     let err = res.expect_err("FIFO must not be accepted as a token file");
-    assert!(
-        err.contains("regular file") || err.contains("cannot open"),
-        "unexpected error: {err}"
-    );
+    assert!(err.contains("regular file") || err.contains("cannot open"), "unexpected error: {err}");
 
     let _ = std::fs::remove_file(&path);
 }
@@ -550,13 +470,8 @@ fn gateway_protocol_negotiation_accepts_2025_03_26() {
         }
     });
 
-    let (status, headers, body) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req.to_string().as_bytes(),
-    );
+    let (status, headers, body) =
+        http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req.to_string().as_bytes());
     assert_eq!(status, 200);
     assert!(header_val(&headers, "mcp-session-id").is_some());
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -589,13 +504,8 @@ fn gateway_protocol_negotiation_negotiates_down_from_2025_11_25() {
         }
     });
 
-    let (status, headers, body) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req.to_string().as_bytes(),
-    );
+    let (status, headers, body) =
+        http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req.to_string().as_bytes());
     assert_eq!(status, 200);
     assert!(header_val(&headers, "mcp-session-id").is_some());
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -627,13 +537,7 @@ fn gateway_protocol_negotiation_rejects_legacy_or_invalid_version() {
             "clientInfo": {"name": "test-client", "version": "1.0.0"}
         }
     });
-    let (status, _, body) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        legacy_req.to_string().as_bytes(),
-    );
+    let (status, _, body) = http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], legacy_req.to_string().as_bytes());
     assert_eq!(status, 400);
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["error"]["code"], -32602);
@@ -651,13 +555,7 @@ fn gateway_protocol_negotiation_rejects_legacy_or_invalid_version() {
             "clientInfo": {"name": "test-client", "version": "1.0.0"}
         }
     });
-    let (status2, _, body2) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        bad_req.to_string().as_bytes(),
-    );
+    let (status2, _, body2) = http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], bad_req.to_string().as_bytes());
     assert_eq!(status2, 400);
     let v2: serde_json::Value = serde_json::from_slice(&body2).unwrap();
     assert_eq!(v2["error"]["code"], -32602);
@@ -690,13 +588,8 @@ fn gateway_uninitialized_session_cleanup_without_leak() {
         }
     });
 
-    let (status, headers, _) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req.to_string().as_bytes(),
-    );
+    let (status, headers, _) =
+        http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req.to_string().as_bytes());
     assert_eq!(status, 200);
     assert!(header_val(&headers, "mcp-session-id").is_some());
     assert_eq!(gateway.session_count(), 1);
@@ -734,13 +627,8 @@ fn gateway_tools_list_preserves_read_only_annotations() {
             "clientInfo": {"name": "test-client", "version": "1.0.0"}
         }
     });
-    let (status, headers, _) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req.to_string().as_bytes(),
-    );
+    let (status, headers, _) =
+        http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req.to_string().as_bytes());
     assert_eq!(status, 200);
     let session_id = header_val(&headers, "mcp-session-id").unwrap();
 
@@ -755,10 +643,7 @@ fn gateway_tools_list_preserves_read_only_annotations() {
         port,
         "POST",
         "/mcp",
-        &[
-            ("Authorization", "Bearer secret-token-12345"),
-            ("Mcp-Session-Id", session_id),
-        ],
+        &[("Authorization", "Bearer secret-token-12345"), ("Mcp-Session-Id", session_id)],
         list_req.to_string().as_bytes(),
     );
     assert_eq!(list_status, 200);
@@ -769,21 +654,9 @@ fn gateway_tools_list_preserves_read_only_annotations() {
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         let ann = &tool["annotations"];
-        assert_eq!(
-            ann["readOnlyHint"],
-            serde_json::json!(true),
-            "tool `{name}` must have readOnlyHint: true through gateway"
-        );
-        assert_eq!(
-            ann["destructiveHint"],
-            serde_json::json!(false),
-            "tool `{name}` must have destructiveHint: false through gateway"
-        );
-        assert_eq!(
-            ann["openWorldHint"],
-            serde_json::json!(false),
-            "tool `{name}` must have openWorldHint: false through gateway"
-        );
+        assert_eq!(ann["readOnlyHint"], serde_json::json!(true), "tool `{name}` must have readOnlyHint: true through gateway");
+        assert_eq!(ann["destructiveHint"], serde_json::json!(false), "tool `{name}` must have destructiveHint: false through gateway");
+        assert_eq!(ann["openWorldHint"], serde_json::json!(false), "tool `{name}` must have openWorldHint: false through gateway");
     }
 
     gateway.stop();
@@ -813,28 +686,15 @@ fn gateway_explicit_delete_frees_session_slot() {
         }
     });
 
-    let (status, headers, _) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req.to_string().as_bytes(),
-    );
+    let (status, headers, _) =
+        http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req.to_string().as_bytes());
     assert_eq!(status, 200);
     let session_id = header_val(&headers, "mcp-session-id").unwrap();
     assert_eq!(gateway.session_count(), 1);
 
     // Send explicit DELETE
-    let (del_status, _, del_body) = http_exchange(
-        port,
-        "DELETE",
-        "/mcp",
-        &[
-            ("Authorization", "Bearer secret-token-12345"),
-            ("Mcp-Session-Id", session_id),
-        ],
-        b"",
-    );
+    let (del_status, _, del_body) =
+        http_exchange(port, "DELETE", "/mcp", &[("Authorization", "Bearer secret-token-12345"), ("Mcp-Session-Id", session_id)], b"");
     assert_eq!(del_status, 200);
     assert!(String::from_utf8_lossy(&del_body).contains("\"ok\":true"));
     assert_eq!(gateway.session_count(), 0);
@@ -866,13 +726,8 @@ fn gateway_dead_child_reaped_automatically() {
         }
     });
 
-    let (status, headers, _) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req.to_string().as_bytes(),
-    );
+    let (status, headers, _) =
+        http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req.to_string().as_bytes());
     assert_eq!(status, 200);
     assert!(header_val(&headers, "mcp-session-id").is_some());
 
@@ -908,65 +763,34 @@ fn gateway_max_sessions_limit_and_recovery() {
                 "capabilities": {},
                 "clientInfo": {"name": "test-client", "version": "1.0.0"}
             }
-        }).to_string()
+        })
+        .to_string()
     };
 
     // 1. Session 1
-    let (s1, h1, _) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req(1).as_bytes(),
-    );
+    let (s1, h1, _) = http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req(1).as_bytes());
     assert_eq!(s1, 200);
     let session_id_1 = header_val(&h1, "mcp-session-id").unwrap().to_string();
 
     // 2. Session 2 (now at MAX_SESSIONS = 2)
-    let (s2, h2, _) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req(2).as_bytes(),
-    );
+    let (s2, h2, _) = http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req(2).as_bytes());
     assert_eq!(s2, 200);
     let _session_id_2 = header_val(&h2, "mcp-session-id").unwrap().to_string();
     assert_eq!(gateway.session_count(), 2);
 
     // 3. Session 3 must receive 429 Too Many Requests
-    let (s3, _, b3) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req(3).as_bytes(),
-    );
+    let (s3, _, b3) = http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req(3).as_bytes());
     assert_eq!(s3, 429);
     assert!(String::from_utf8_lossy(&b3).contains("maximum concurrent sessions reached"));
 
     // 4. Send DELETE for session 1
-    let (del_s, _, _) = http_exchange(
-        port,
-        "DELETE",
-        "/mcp",
-        &[
-            ("Authorization", "Bearer secret-token-12345"),
-            ("Mcp-Session-Id", &session_id_1),
-        ],
-        b"",
-    );
+    let (del_s, _, _) =
+        http_exchange(port, "DELETE", "/mcp", &[("Authorization", "Bearer secret-token-12345"), ("Mcp-Session-Id", &session_id_1)], b"");
     assert_eq!(del_s, 200);
     assert_eq!(gateway.session_count(), 1);
 
     // 5. Now Session 3 can initialize successfully
-    let (s3_retry, h3_retry, _) = http_exchange(
-        port,
-        "POST",
-        "/mcp",
-        &[("Authorization", "Bearer secret-token-12345")],
-        init_req(3).as_bytes(),
-    );
+    let (s3_retry, h3_retry, _) = http_exchange(port, "POST", "/mcp", &[("Authorization", "Bearer secret-token-12345")], init_req(3).as_bytes());
     assert_eq!(s3_retry, 200);
     assert!(header_val(&h3_retry, "mcp-session-id").is_some());
     assert_eq!(gateway.session_count(), 2);

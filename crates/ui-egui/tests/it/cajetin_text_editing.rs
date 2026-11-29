@@ -27,18 +27,27 @@ fn test_textedit_double_click_paper_space_and_in_place_accept() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
     // Add cajetín-like text in paper space
-    app.run("text", json!({
-        "at": [65.33, 26.64],
-        "text": "1:1",
-        "height": 2.5,
-        "layer": "0"
-    })).unwrap();
+    app.run(
+        "text",
+        json!({
+            "at": [65.33, 26.64],
+            "text": "1:1",
+            "height": 2.5,
+            "layer": "0"
+        }),
+    )
+    .unwrap();
 
     let doc = app.session.doc().unwrap();
-    let text_h = doc.space(&app.session.space()).unwrap().iter().find_map(|e| match &e.kind {
-        EntityKind::Text(t) if t.value == "1:1" => Some(e.handle),
-        _ => None,
-    }).unwrap();
+    let text_h = doc
+        .space(&app.session.space())
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Text(t) if t.value == "1:1" => Some(e.handle),
+            _ => None,
+        })
+        .unwrap();
 
     let orig_text = match &app.session.doc().unwrap().entity(text_h).unwrap().kind {
         EntityKind::Text(t) => t.clone(),
@@ -90,10 +99,15 @@ fn test_textedit_cancel_leaves_document_unmodified() {
     app.run("text", json!({ "at": [100.0, 50.0], "text": "TITULO", "height": 5.0 })).unwrap();
 
     let doc = app.session.doc().unwrap();
-    let text_h = doc.space(&app.session.space()).unwrap().iter().find_map(|e| match &e.kind {
-        EntityKind::Text(t) if t.value == "TITULO" => Some(e.handle),
-        _ => None,
-    }).unwrap();
+    let text_h = doc
+        .space(&app.session.space())
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Text(t) if t.value == "TITULO" => Some(e.handle),
+            _ => None,
+        })
+        .unwrap();
 
     app.session.execute("view.set", &json!({ "center": [100.0, 50.0], "height": 30 })).unwrap();
     app.canvas.zoom_pending = false;
@@ -130,25 +144,48 @@ fn test_textedit_undo_and_redo() {
     app.run("text", json!({ "at": [20.0, 20.0], "text": "ORIGINAL", "height": 2.5 })).unwrap();
 
     let doc = app.session.doc().unwrap();
-    let text_h = doc.space(&app.session.space()).unwrap().iter().find_map(|e| match &e.kind {
-        EntityKind::Text(t) if t.value == "ORIGINAL" => Some(e.handle),
-        _ => None,
-    }).unwrap();
+    let text_h = doc
+        .space(&app.session.space())
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Text(t) if t.value == "ORIGINAL" => Some(e.handle),
+            _ => None,
+        })
+        .unwrap();
 
     // Edit to MODIFICADO
     app.run("textedit", json!({ "handle": text_h.hex(), "text": "MODIFICADO" })).unwrap();
     let e = app.session.doc().unwrap().entity(text_h).unwrap();
-    assert_eq!(match &e.kind { EntityKind::Text(t) => &t.value, _ => "" }, "MODIFICADO");
+    assert_eq!(
+        match &e.kind {
+            EntityKind::Text(t) => &t.value,
+            _ => "",
+        },
+        "MODIFICADO"
+    );
 
     // Undo restores ORIGINAL
     app.run("u", json!({})).unwrap();
     let e = app.session.doc().unwrap().entity(text_h).unwrap();
-    assert_eq!(match &e.kind { EntityKind::Text(t) => &t.value, _ => "" }, "ORIGINAL");
+    assert_eq!(
+        match &e.kind {
+            EntityKind::Text(t) => &t.value,
+            _ => "",
+        },
+        "ORIGINAL"
+    );
 
     // Redo restores MODIFICADO
     app.run("redo", json!({})).unwrap();
     let e = app.session.doc().unwrap().entity(text_h).unwrap();
-    assert_eq!(match &e.kind { EntityKind::Text(t) => &t.value, _ => "" }, "MODIFICADO");
+    assert_eq!(
+        match &e.kind {
+            EntityKind::Text(t) => &t.value,
+            _ => "",
+        },
+        "MODIFICADO"
+    );
 }
 
 #[test]
@@ -158,10 +195,15 @@ fn test_textedit_preselection_picks_selected_text() {
     app.run("text", json!({ "at": [30.0, 30.0], "text": "ESCALA", "height": 2.5 })).unwrap();
 
     let doc = app.session.doc().unwrap();
-    let text_h = doc.space(&app.session.space()).unwrap().iter().find_map(|e| match &e.kind {
-        EntityKind::Text(t) if t.value == "ESCALA" => Some(e.handle),
-        _ => None,
-    }).unwrap();
+    let text_h = doc
+        .space(&app.session.space())
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Text(t) if t.value == "ESCALA" => Some(e.handle),
+            _ => None,
+        })
+        .unwrap();
 
     // Select text beforehand
     app.session.set_selection(vec![text_h]);
@@ -173,7 +215,13 @@ fn test_textedit_preselection_picks_selected_text() {
     // Enter new value
     app.session.input(Input::Text("ESCALA GRÁFICA".into())).unwrap();
     let e = app.session.doc().unwrap().entity(text_h).unwrap();
-    assert_eq!(match &e.kind { EntityKind::Text(t) => &t.value, _ => "" }, "ESCALA GRÁFICA");
+    assert_eq!(
+        match &e.kind {
+            EntityKind::Text(t) => &t.value,
+            _ => "",
+        },
+        "ESCALA GRÁFICA"
+    );
 }
 
 #[test]
@@ -189,10 +237,14 @@ fn test_double_click_block_with_attributes_starts_attedit() {
     app.run("-insert", json!({ "name": "CAJETIN_BLK", "at": [50, 10], "attribs": { "TITULO": "PLANO 2" } })).unwrap();
 
     let doc = app.session.doc().unwrap();
-    let inserts: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind {
-        EntityKind::Insert(i) if i.block == "CAJETIN_BLK" => Some((e.handle, i.clone())),
-        _ => None,
-    }).collect();
+    let inserts: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Insert(i) if i.block == "CAJETIN_BLK" => Some((e.handle, i.clone())),
+            _ => None,
+        })
+        .collect();
     assert_eq!(inserts.len(), 2);
     let (h1, _) = inserts[0];
     let (h2, _) = inserts[1];
@@ -211,15 +263,25 @@ fn test_double_click_block_with_attributes_starts_attedit() {
     h.run_steps(5);
 
     double_click(&mut h, Vec2::new(10.0, 10.0));
-    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("attedit"), "Double click on block with attributes must start attedit");
+    assert_eq!(
+        h.state().session.running.as_ref().map(|r| r.id.as_str()),
+        Some("attedit"),
+        "Double click on block with attributes must start attedit"
+    );
 
     // Edit first instance attribute via attedit
     h.state_mut().run("attedit", json!({ "handle": h1.hex(), "values": { "TITULO": "MODIFICADO 1" } })).unwrap();
 
     // Verify isolation: h1 changed, h2 remained unchanged
     let doc = h.state().session.doc().unwrap();
-    let ins1 = match &doc.entity(h1).unwrap().kind { EntityKind::Insert(i) => i.clone(), _ => panic!() };
-    let ins2 = match &doc.entity(h2).unwrap().kind { EntityKind::Insert(i) => i.clone(), _ => panic!() };
+    let ins1 = match &doc.entity(h1).unwrap().kind {
+        EntityKind::Insert(i) => i.clone(),
+        _ => panic!(),
+    };
+    let ins2 = match &doc.entity(h2).unwrap().kind {
+        EntityKind::Insert(i) => i.clone(),
+        _ => panic!(),
+    };
 
     assert_eq!(ins1.attribs[0].text.value, "MODIFICADO 1");
     assert_eq!(ins2.attribs[0].text.value, "PLANO 2", "Other block reference must not be modified");

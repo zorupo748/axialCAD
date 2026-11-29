@@ -164,7 +164,8 @@ static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 impl DocState {
     pub fn new(doc: Drawing, title: &str, path: Option<String>) -> Self {
-        let ucs = if let (Some(org), Some(xdir), Some(ydir)) = (doc.header.point("UCSORG"), doc.header.point("UCSXDIR"), doc.header.point("UCSYDIR")) {
+        let ucs = if let (Some(org), Some(xdir), Some(ydir)) = (doc.header.point("UCSORG"), doc.header.point("UCSXDIR"), doc.header.point("UCSYDIR"))
+        {
             cadcraft_geom::UcsFrame::from_3_points(org, org + xdir, org + ydir).unwrap_or(cadcraft_geom::UcsFrame::WORLD)
         } else {
             cadcraft_geom::UcsFrame::WORLD
@@ -994,11 +995,7 @@ impl Session {
     }
     pub fn restore_previous_ucs(&mut self) -> Result<bool> {
         self.invalidate_cursor3();
-        let prev = if let Ok(st) = self.state_mut() {
-            st.ucs_history.pop()
-        } else {
-            None
-        };
+        let prev = if let Ok(st) = self.state_mut() { st.ucs_history.pop() } else { None };
         if let Some(ucs) = prev {
             if let Ok(st) = self.state_mut() {
                 st.ucs = ucs;
@@ -1027,12 +1024,7 @@ impl Session {
         let cur = self.ucs();
         let doc = self.doc_mut()?;
         doc.ucss.retain(|u| !u.name.eq_ignore_ascii_case(name));
-        doc.ucss.push(cadcraft_doc::Ucs {
-            name: name.to_string(),
-            origin: cur.origin,
-            x_axis: cur.x_axis,
-            y_axis: cur.y_axis,
-        });
+        doc.ucss.push(cadcraft_doc::Ucs { name: name.to_string(), origin: cur.origin, x_axis: cur.x_axis, y_axis: cur.y_axis });
         Ok(())
     }
     pub fn restore_named_ucs(&mut self, name: &str) -> Result<bool> {
@@ -1349,10 +1341,7 @@ impl Session {
         if self.in_script
             && let Some(reason) = is_script_forbidden(&real_id)
         {
-            return Err(EngineError::BadParams {
-                cmd: real_id,
-                msg: format!("command `{id}` is restricted in scripts: {reason}"),
-            });
+            return Err(EngineError::BadParams { cmd: real_id, msg: format!("command `{id}` is restricted in scripts: {reason}") });
         }
         let spec = find_command(&real_id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         (spec.enabled)(self).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
@@ -1432,10 +1421,7 @@ impl Session {
         if self.in_script
             && let Some(reason) = is_script_forbidden(&id)
         {
-            return Err(EngineError::BadParams {
-                cmd: id,
-                msg: format!("command `{name}` is restricted in scripts: {reason}"),
-            });
+            return Err(EngineError::BadParams { cmd: id, msg: format!("command `{name}` is restricted in scripts: {reason}") });
         }
         let Some(spec) = find_command(&id) else {
             // A command defined in LISP: (defun c:NAME …).
@@ -1731,29 +1717,30 @@ impl Session {
             Some(i) => {
                 let i = match i {
                     Input::Point3(p3)
-                        if !spatial && !matches!(
-                            run.id.as_str(),
-                            "line"
-                                | "3dpoly"
-                                | "3dface"
-                                | "cylinder"
-                                | "solid.cylinder"
-                                | "sphere"
-                                | "solid.sphere"
-                                | "mtext"
-                                | "ucs"
-                                | "ucs.3point"
-                                | "ucs.2point"
-                                | "ucs.origin"
-                                | "ucs.xaxis"
-                                | "ucs.yaxis"
-                                | "ucs.zaxis"
-                                | "circle"
-                                | "rectang"
-                                | "text"
-                                | "copybase"
-                                | "pasteclip"
-                        ) =>
+                        if !spatial
+                            && !matches!(
+                                run.id.as_str(),
+                                "line"
+                                    | "3dpoly"
+                                    | "3dface"
+                                    | "cylinder"
+                                    | "solid.cylinder"
+                                    | "sphere"
+                                    | "solid.sphere"
+                                    | "mtext"
+                                    | "ucs"
+                                    | "ucs.3point"
+                                    | "ucs.2point"
+                                    | "ucs.origin"
+                                    | "ucs.xaxis"
+                                    | "ucs.yaxis"
+                                    | "ucs.zaxis"
+                                    | "circle"
+                                    | "rectang"
+                                    | "text"
+                                    | "copybase"
+                                    | "pasteclip"
+                            ) =>
                     {
                         Input::Point(p3.xy())
                     }
@@ -2001,18 +1988,16 @@ impl Session {
 
     /// WCS cursor for a spatial preview, with a deterministic fallback for headless previews.
     pub(crate) fn preview_point3(&self, cursor: Vec2, base: Vec3) -> Vec3 {
-        if self.cursor3_valid && self.cursor == cursor && self.cursor3_base == Some(base) {
-            self.cursor3
-        } else {
-            cursor.to3(base.z)
-        }
+        if self.cursor3_valid && self.cursor == cursor && self.cursor3_base == Some(base) { self.cursor3 } else { cursor.to3(base.z) }
     }
 
     pub(crate) fn preview_spatial_end_override(&self, cursor: Vec2, base: Vec3) -> Option<Vec3> {
         (self.cursor3_snapped
             && matches!(self.point_mods.as_slice(), [pointmod::Frame::Snap { mode: snap::mode::END }])
-            && self.cursor3_valid && self.cursor == cursor && self.cursor3_base == Some(base))
-            .then_some(self.cursor3)
+            && self.cursor3_valid
+            && self.cursor == cursor
+            && self.cursor3_base == Some(base))
+        .then_some(self.cursor3)
     }
 
     /// Preview entities for the cursor: objects drawn with their own properties
@@ -2080,19 +2065,13 @@ impl Session {
                     && json.trim_start().starts_with('{')
                 {
                     if script && let Some(reason) = is_script_forbidden(name) {
-                        return Err(EngineError::BadParams {
-                            cmd: name.into(),
-                            msg: format!("command `{name}` is restricted in scripts: {reason}"),
-                        });
+                        return Err(EngineError::BadParams { cmd: name.into(), msg: format!("command `{name}` is restricted in scripts: {reason}") });
                     }
                     let params: Value =
                         serde_json::from_str(json.trim()).map_err(|e| EngineError::BadParams { cmd: name.into(), msg: e.to_string() })?;
                     let id = cmd::resolve_alias(&name.to_ascii_lowercase());
                     if script && let Some(reason) = is_script_forbidden(&id) {
-                        return Err(EngineError::BadParams {
-                            cmd: id,
-                            msg: format!("command `{name}` is restricted in scripts: {reason}"),
-                        });
+                        return Err(EngineError::BadParams { cmd: id, msg: format!("command `{name}` is restricted in scripts: {reason}") });
                     }
                     let r = self.execute(&id, &params)?;
                     if !r.is_null() {
@@ -2117,19 +2096,13 @@ impl Session {
                 match self.lisp_eval(&src, !script, false, Vec::new()) {
                     Ok(Some(Err(err))) => {
                         if script {
-                            return Err(EngineError::BadParams {
-                                cmd: "script".into(),
-                                msg: format!("AutoLISP error: {err}"),
-                            });
+                            return Err(EngineError::BadParams { cmd: "script".into(), msg: format!("AutoLISP error: {err}") });
                         }
                         self.echo(format!("; error: {err}"));
                     }
                     Err(e) => {
                         if script {
-                            return Err(EngineError::BadParams {
-                                cmd: "script".into(),
-                                msg: e.to_string(),
-                            });
+                            return Err(EngineError::BadParams { cmd: "script".into(), msg: e.to_string() });
                         }
                         self.echo(e.to_string());
                     }
@@ -2137,10 +2110,7 @@ impl Session {
                 }
             } else {
                 if script && let Some(reason) = is_script_forbidden(tok) {
-                    return Err(EngineError::BadParams {
-                        cmd: tok.into(),
-                        msg: format!("command `{tok}` is restricted in scripts: {reason}"),
-                    });
+                    return Err(EngineError::BadParams { cmd: tok.into(), msg: format!("command `{tok}` is restricted in scripts: {reason}") });
                 }
                 self.start(tok)?;
             }
@@ -2169,10 +2139,7 @@ impl Session {
             if self.in_script
                 && let Some(reason) = is_script_forbidden(tt.trim_start_matches('\''))
             {
-                return Err(EngineError::BadParams {
-                    cmd: tt.into(),
-                    msg: format!("command `{tt}` is restricted in scripts: {reason}"),
-                });
+                return Err(EngineError::BadParams { cmd: tt.into(), msg: format!("command `{tt}` is restricted in scripts: {reason}") });
             }
             return self.start(tt);
         }
@@ -2185,10 +2152,7 @@ impl Session {
                 Ok(_) => return Ok(()),
                 Err(e) => {
                     if self.in_script {
-                        return Err(EngineError::BadParams {
-                            cmd: "script".into(),
-                            msg: e.to_string(),
-                        });
+                        return Err(EngineError::BadParams { cmd: "script".into(), msg: e.to_string() });
                     }
                     self.echo(e.to_string());
                     return Ok(());
@@ -2269,11 +2233,7 @@ impl Session {
                 if line_prompt {
                     if let Some(base3) = prompt.base3 {
                         if self.settings.zlock {
-                            let sign = if self.cursor3_valid && self.cursor3_base == Some(base3) && self.cursor3.z < base3.z {
-                                -1.0
-                            } else {
-                                1.0
-                            };
+                            let sign = if self.cursor3_valid && self.cursor3_base == Some(base3) && self.cursor3.z < base3.z { -1.0 } else { 1.0 };
                             let p3 = cadcraft_geom::Vec3::new(base3.x, base3.y, base3.z + sign * dist);
                             return self.input(Input::Point3(p3));
                         }
@@ -2357,9 +2317,7 @@ impl Session {
     /// Whether there are remaining non-empty, non-comment lines in the running script.
     pub fn script_has_more_input(&self) -> bool {
         if let Some(runner) = &self.script_runner {
-            runner.lines[runner.index..]
-                .iter()
-                .any(|l| !l.trim().is_empty() && !l.trim_start().starts_with(';'))
+            runner.lines[runner.index..].iter().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with(';'))
         } else {
             false
         }
@@ -2377,22 +2335,11 @@ impl Session {
 
     fn start_script_opts(&mut self, name: &str, text: &str, check_eof_pending: bool) -> Result<()> {
         if self.in_script {
-            return Err(EngineError::BadParams {
-                cmd: "script".into(),
-                msg: "a script is already running; nested scripts are not supported".into(),
-            });
+            return Err(EngineError::BadParams { cmd: "script".into(), msg: "a script is already running; nested scripts are not supported".into() });
         }
-        let lines: Vec<String> = text
-            .lines()
-            .map(|l| l.trim_end_matches(|c: char| c.is_whitespace() && c != ' ').to_string())
-            .collect();
+        let lines: Vec<String> = text.lines().map(|l| l.trim_end_matches(|c: char| c.is_whitespace() && c != ' ').to_string()).collect();
         self.in_script = true;
-        self.script_runner = Some(ScriptExecution {
-            name: name.to_string(),
-            lines,
-            index: 0,
-            check_eof_pending,
-        });
+        self.script_runner = Some(ScriptExecution { name: name.to_string(), lines, index: 0, check_eof_pending });
         Ok(())
     }
 
@@ -2417,24 +2364,17 @@ impl Session {
             let line_text = runner.lines.get(line_idx).cloned().unwrap_or_default();
             self.cancel();
             self.in_script = false;
-            return ScriptStep::Error {
-                line: line_num,
-                total,
-                line_text,
-                error: format!("AutoLISP error: {err}"),
-            };
+            return ScriptStep::Error { line: line_num, total, line_text, error: format!("AutoLISP error: {err}") };
         }
 
         if runner.index >= runner.lines.len() {
             self.in_script = false;
-            if runner.check_eof_pending && let Some(r) = &self.running {
+            if runner.check_eof_pending
+                && let Some(r) = &self.running
+            {
                 let cmd = r.id.clone();
                 self.cancel();
-                return ScriptStep::EofPending {
-                    line: runner.lines.len(),
-                    total: runner.lines.len(),
-                    command: cmd,
-                };
+                return ScriptStep::EofPending { line: runner.lines.len(), total: runner.lines.len(), command: cmd };
             }
             return ScriptStep::Done { total: runner.lines.len() };
         }
@@ -2448,14 +2388,12 @@ impl Session {
         if line_text.trim_start().starts_with(';') {
             if runner.index >= runner.lines.len() {
                 self.in_script = false;
-                if runner.check_eof_pending && let Some(r) = &self.running {
+                if runner.check_eof_pending
+                    && let Some(r) = &self.running
+                {
                     let cmd = r.id.clone();
                     self.cancel();
-                    return ScriptStep::EofPending {
-                        line: line_num,
-                        total,
-                        command: cmd,
-                    };
+                    return ScriptStep::EofPending { line: line_num, total, command: cmd };
                 }
                 return ScriptStep::Done { total };
             }
@@ -2477,14 +2415,12 @@ impl Session {
                 }
                 if runner.index >= runner.lines.len() {
                     self.in_script = false;
-                    if runner.check_eof_pending && let Some(r) = &self.running {
+                    if runner.check_eof_pending
+                        && let Some(r) = &self.running
+                    {
                         let cmd = r.id.clone();
                         self.cancel();
-                        return ScriptStep::EofPending {
-                            line: line_num,
-                            total,
-                            command: cmd,
-                        };
+                        return ScriptStep::EofPending { line: line_num, total, command: cmd };
                     }
                     return ScriptStep::Done { total };
                 }
@@ -2494,12 +2430,7 @@ impl Session {
             Err(e) => {
                 self.cancel();
                 self.in_script = false;
-                ScriptStep::Error {
-                    line: line_num,
-                    total,
-                    line_text,
-                    error: e.to_string(),
-                }
+                ScriptStep::Error { line: line_num, total, line_text, error: e.to_string() }
             }
         }
     }
@@ -2544,7 +2475,9 @@ impl Session {
                 ScriptStep::EofPending { line, command, .. } => {
                     return Err(EngineError::BadParams {
                         cmd: "script".into(),
-                        msg: format!("Script '{name}' ended at EOF with command '{command}' awaiting input at line {line} (partial changes may have been applied)"),
+                        msg: format!(
+                            "Script '{name}' ended at EOF with command '{command}' awaiting input at line {line} (partial changes may have been applied)"
+                        ),
                     });
                 }
                 ScriptStep::Error { line, line_text, error, .. } => {
@@ -2577,7 +2510,9 @@ impl Session {
                 ScriptStep::EofPending { line, command, .. } => {
                     return Err(EngineError::BadParams {
                         cmd: "script".into(),
-                        msg: format!("Script '{name}' ended at EOF with command '{command}' awaiting input at line {line} (partial changes may have been applied)"),
+                        msg: format!(
+                            "Script '{name}' ended at EOF with command '{command}' awaiting input at line {line} (partial changes may have been applied)"
+                        ),
                     });
                 }
                 ScriptStep::Error { line, line_text, error, .. } => {
@@ -2969,18 +2904,12 @@ pub fn is_script_forbidden(name: &str) -> Option<&'static str> {
     let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
     let id = if cmd::find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
     match id.as_str() {
-        "new" | "qnew" | "open" | "close" | "closeall" | "quit" | "exit" => {
-            Some("document lifecycle commands are not allowed in scripts")
-        }
+        "new" | "qnew" | "open" | "close" | "closeall" | "quit" | "exit" => Some("document lifecycle commands are not allowed in scripts"),
         "save" | "qsave" | "saveas" | "export" | "exportpdf" | "publish" | "wblock" => {
             Some("file-saving and export commands are not allowed in scripts")
         }
-        "script" => {
-            Some("a script is already running; nested scripts are not supported")
-        }
-        "appload" => {
-            Some("loading external applications is not allowed in scripts")
-        }
+        "script" => Some("a script is already running; nested scripts are not supported"),
+        "appload" => Some("loading external applications is not allowed in scripts"),
         _ => None,
     }
 }

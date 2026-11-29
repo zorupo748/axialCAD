@@ -52,9 +52,6 @@ fn closed_stdout_still_runs_the_commands_and_saves() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
-
-
 #[test]
 fn cli_export_dwg_rejects_unexportable_entities_and_preserves_file() {
     let dir = std::env::temp_dir().join(format!("cc-cli-dwg-safe-{}", std::process::id()));
@@ -85,10 +82,6 @@ fn cli_export_dwg_rejects_unexportable_entities_and_preserves_file() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-
-
-
-
 
 fn unique_cli_temp_dir(prefix: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -146,7 +139,8 @@ fn cli_opens_dwt_template_and_draws_lines_at_z_zero() {
     // Explicitly verify Z coordinates of drawn lines:
     let dxf_bytes = std::fs::read(&out_dxf).unwrap();
     let doc = cadcraft_io::read(&dxf_bytes, "dwt_out.dxf").unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| if let cadcraft_engine::doc::EntityKind::Line(l) = &e.kind { Some(l.clone()) } else { None }).collect();
+    let lines: Vec<_> =
+        doc.model.iter().filter_map(|e| if let cadcraft_engine::doc::EntityKind::Line(l) = &e.kind { Some(l.clone()) } else { None }).collect();
     assert_eq!(lines.len(), 2, "Must contain exactly 2 line segments");
     for line in &lines {
         assert_eq!(line.a.z, 0.0, "Start point Z must be exactly 0.0");

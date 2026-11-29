@@ -634,4 +634,3 @@ fn hatch_ui_flow_preview_matches_hatchclayer_during_pick_and_dialog() {
     assert!(count_strokes(&dlg_red_shapes, red) > 5, "dialog preview respects existing HATCHCLAYER red color");
     assert_eq!(count_strokes(&dlg_red_shapes, green), base_green);
 }
-

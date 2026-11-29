@@ -234,13 +234,7 @@ impl Drawing {
             .find(|s| s.name.eq_ignore_ascii_case(&name))
             .or(self.mleader_styles.first())
             .cloned()
-            .unwrap_or_else(|| {
-                if self.header.i64("MEASUREMENT", 0) == 1 {
-                    MLeaderStyle::metric()
-                } else {
-                    MLeaderStyle::default()
-                }
-            });
+            .unwrap_or_else(|| if self.header.i64("MEASUREMENT", 0) == 1 { MLeaderStyle::metric() } else { MLeaderStyle::default() });
         (name, style)
     }
 

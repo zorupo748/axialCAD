@@ -223,11 +223,7 @@ fn explicit_device_equivalence_and_property_preservation() {
     assert_eq!(page.plot_style_table, "custom_styles.stb");
 
     // Without explicit equivalence, an unknown device is rejected
-    assert!(
-        s.execute("plot", &json!({"layout": "LayoutA4", "device": "Desconocido.pc3"}))
-            .is_err(),
-        "unknown device without equivalence must fail"
-    );
+    assert!(s.execute("plot", &json!({"layout": "LayoutA4", "device": "Desconocido.pc3"})).is_err(), "unknown device without equivalence must fail");
 
     // With explicit equivalence, plot succeeds and warns about unavailable custom_styles.stb
     let r = s
@@ -308,10 +304,7 @@ fn settings_root_precedence_and_platform_defaults() {
         "CADCRAFT_CONFIG_DIR" => Some(OsString::from("/custom/cadcraft")),
         _ => None,
     };
-    assert_eq!(
-        PlotterStore::settings_root_from("linux", env_both),
-        Some(PathBuf::from("/custom/axial"))
-    );
+    assert_eq!(PlotterStore::settings_root_from("linux", env_both), Some(PathBuf::from("/custom/axial")));
 
     // 2. Empty AXIALCAD_CONFIG_DIR falls back to CADCRAFT_CONFIG_DIR
     let env_empty_axial = |k: &str| match k {
@@ -319,38 +312,26 @@ fn settings_root_precedence_and_platform_defaults() {
         "CADCRAFT_CONFIG_DIR" => Some(OsString::from("/custom/cadcraft")),
         _ => None,
     };
-    assert_eq!(
-        PlotterStore::settings_root_from("linux", env_empty_axial),
-        Some(PathBuf::from("/custom/cadcraft"))
-    );
+    assert_eq!(PlotterStore::settings_root_from("linux", env_empty_axial), Some(PathBuf::from("/custom/cadcraft")));
 
     // 3. Clean platform defaults resolve to axialCAD paths
     let env_linux = |k: &str| match k {
         "HOME" => Some(OsString::from("/home/user")),
         _ => None,
     };
-    assert_eq!(
-        PlotterStore::settings_root_from("linux", env_linux),
-        Some(PathBuf::from("/home/user/.config/axialcad"))
-    );
+    assert_eq!(PlotterStore::settings_root_from("linux", env_linux), Some(PathBuf::from("/home/user/.config/axialcad")));
 
     let env_macos = |k: &str| match k {
         "HOME" => Some(OsString::from("/Users/user")),
         _ => None,
     };
-    assert_eq!(
-        PlotterStore::settings_root_from("macos", env_macos),
-        Some(PathBuf::from("/Users/user/Library/Application Support/axialCAD"))
-    );
+    assert_eq!(PlotterStore::settings_root_from("macos", env_macos), Some(PathBuf::from("/Users/user/Library/Application Support/axialCAD")));
 
     let env_windows = |k: &str| match k {
         "APPDATA" => Some(OsString::from(r"C:\Users\user\AppData\Roaming")),
         _ => None,
     };
-    assert_eq!(
-        PlotterStore::settings_root_from("windows", env_windows),
-        Some(PathBuf::from(r"C:\Users\user\AppData\Roaming").join("axialCAD"))
-    );
+    assert_eq!(PlotterStore::settings_root_from("windows", env_windows), Some(PathBuf::from(r"C:\Users\user\AppData\Roaming").join("axialCAD")));
 }
 
 static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

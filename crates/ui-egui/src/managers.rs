@@ -388,7 +388,15 @@ fn mleader_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Acti
 
 /// A style list (set current, new) beside the selected style's properties. `cmd` takes
 /// `{name, <field>: value, current?}`.
-fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'static str, current: &str, styles: &[Style], units_note: Option<&str>) -> Action {
+fn style_manager(
+    ctx: &egui::Context,
+    open: &mut bool,
+    title: &str,
+    cmd: &'static str,
+    current: &str,
+    styles: &[Style],
+    units_note: Option<&str>,
+) -> Action {
     let t = Tokens::get();
     let sel_key = format!("{cmd}_sel");
     let new_key = format!("{cmd}_new");
@@ -608,11 +616,7 @@ fn page_rows(
         "Exportador PDF de axialCAD".to_string()
     } else {
         let raw = device_label(page);
-        if raw.eq_ignore_ascii_case("None") {
-            "None".to_string()
-        } else {
-            cadcraft_engine::cmd::plotters::display_device_name(raw).to_string()
-        }
+        if raw.eq_ignore_ascii_case("None") { "None".to_string() } else { cadcraft_engine::cmd::plotters::display_device_name(raw).to_string() }
     };
     egui::ComboBox::from_id_salt(salt.with("device")).selected_text(dev_label).width(190.0).show_ui(ui, |ui| {
         if is_external_device {
@@ -638,8 +642,7 @@ fn page_rows(
         for dev in choices.devices.iter() {
             let on = dev.name.eq_ignore_ascii_case(&page.device);
             let label = cadcraft_engine::cmd::plotters::display_device_name(&dev.name);
-            if ui.selectable_label(on, label).on_hover_text(format!("{} ({})", dev.description, dev.output.as_str().to_uppercase())).clicked()
-                && !on
+            if ui.selectable_label(on, label).on_hover_text(format!("{} ({})", dev.description, dev.output.as_str().to_uppercase())).clicked() && !on
             {
                 change = Some(("device", json!(dev.name)));
             }
@@ -649,17 +652,13 @@ fn page_rows(
     if is_external_device {
         ui.label("");
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new(format!("ℹ Dispositivo original: {}", page.device))
-                    .small()
-                    .color(ui.visuals().weak_text_color()),
-            )
-            .on_hover_text(format!(
-                "Dispositivo configurado en el dibujo: '{}'.\n\
+            ui.label(egui::RichText::new(format!("ℹ Dispositivo original: {}", page.device)).small().color(ui.visuals().weak_text_color()))
+                .on_hover_text(format!(
+                    "Dispositivo configurado en el dibujo: '{}'.\n\
                  Dispositivo efectivo: Exportador PDF de axialCAD.\n\
                  axialCAD no ejecuta controladores externos PC3; la salida se genera mediante su motor PDF nativo.",
-                page.device
-            ));
+                    page.device
+                ));
         });
         ui.end_row();
     }
