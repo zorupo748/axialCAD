@@ -673,10 +673,10 @@ fn paint_wireframe_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: 
             cache = Some(new_cache.clone());
             ui.ctx().data_mut(|d| d.insert_temp(cache_id, new_cache));
         } else {
-            if let Some(c) = &mut cache {
-                if c.dirty_time.is_none() {
-                    c.dirty_time = Some(dirty_at);
-                }
+            if let Some(c) = &mut cache
+                && c.dirty_time.is_none()
+            {
+                c.dirty_time = Some(dirty_at);
             }
             let wait_secs = if is_active { 0.35 } else { (0.35 - elapsed).max(0.01) };
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait_secs));

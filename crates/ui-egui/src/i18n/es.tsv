@@ -1001,6 +1001,7 @@
 	Show All Dynamic Dimensions	Mostrar todas las cotas dinámicas
 	Show Layer List	Mostrar lista de capas
 	Show Menu Bar	Mostrar barra de menús
+	Show Model	Mostrar modelo
 	Show/Hide Lineweight	Mostrar/ocultar grosor de línea
 	Show/Hide Transparency	Mostrar/ocultar transparencia
 	Single Line Text	Texto de una línea
@@ -1247,6 +1248,7 @@
 	⚠ View is parallel to the plane normal; its offset cannot be adjusted from this view	⚠ La vista es paralela a la normal del plano; no se puede ajustar el desplazamiento desde esta vista
 	View	Vista
 	ViewCube	Cubo de vistas
+	ViewCube Miniature Model	Modelo en miniatura del ViewCube
 	Viewport	Ventana gráfica
 	Viewport Layer Freeze	Inutilizar capas en ventana gráfica
 	Viewport Properties	Propiedades de ventana gráfica
