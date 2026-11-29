@@ -11,8 +11,12 @@ use serde_json::json;
 
 fn cli_path() -> PathBuf {
     let mut p = std::env::current_exe().unwrap();
-    p.pop(); // deps
-    p.pop(); // debug
+    p.pop();
+    while !p.join("cadcraft-cli").is_file() {
+        if !p.pop() {
+            break;
+        }
+    }
     p.push("cadcraft-cli");
     p
 }
@@ -112,7 +116,7 @@ fn gateway_unauthorized_host_and_origin_rejected_with_403() {
 
     // 1. Evil Host -> 403
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let req = format!("POST /mcp HTTP/1.1\r\nHost: evil.attacker.com\r\nAuthorization: Bearer secret-token-12345\r\nContent-Length: 2\r\n\r\n{{}}");
+    let req = "POST /mcp HTTP/1.1\r\nHost: evil.attacker.com\r\nAuthorization: Bearer secret-token-12345\r\nContent-Length: 2\r\n\r\n{}".to_string();
     stream.write_all(req.as_bytes()).unwrap();
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).unwrap();

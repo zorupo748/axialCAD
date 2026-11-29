@@ -67,10 +67,8 @@ pub fn tool_definitions(has_ui: bool, read_only: bool) -> Value {
         json!({"name": "save", "description": "Save the drawing (DXF or DWG by extension). A .svg, .png or .pdf path exports instead: the drawing keeps its name and unsaved changes.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}),
         json!({"name": "cancel", "description": "Press Escape: cancel the running command (or clear the selection).", "inputSchema": {"type": "object", "properties": {}}}),
     ];
-    if read_only {
-        if let Some(tool) = tools.iter_mut().find(|t| t["name"] == "render") {
-            tool["annotations"] = readonly_annotations.clone();
-        }
+    if read_only && let Some(tool) = tools.iter_mut().find(|t| t["name"] == "render") {
+        tool["annotations"] = readonly_annotations.clone();
     }
     if has_ui {
         let screenshot_schema = if read_only {
@@ -79,10 +77,8 @@ pub fn tool_definitions(has_ui: bool, read_only: bool) -> Value {
             json!({"type": "object", "properties": {"path": {"type": "string"}}})
         };
         tools.push(json!({"name": "screenshot", "description": "Screenshot the axialCAD window (PNG).", "inputSchema": screenshot_schema}));
-        if read_only {
-            if let Some(tool) = tools.last_mut() {
-                tool["annotations"] = readonly_annotations.clone();
-            }
+        if read_only && let Some(tool) = tools.last_mut() {
+            tool["annotations"] = readonly_annotations.clone();
         }
         tools.push(json!({"name": "ui_inspect", "description": "UI state: panels, canvas rect, view, cursor and snap, performance.", "inputSchema": {"type": "object", "properties": {}},
             "annotations": readonly_annotations.clone()}));
@@ -312,9 +308,9 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (i, word) in block.chunks_exact(4).take(16).enumerate() {
+        for (i, word) in block.as_chunks::<4>().0.iter().take(16).enumerate() {
             let candidate = [word[0], word[1], word[2], word[3]];
             w[i] = u32::from_be_bytes(candidate);
         }

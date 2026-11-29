@@ -133,11 +133,11 @@ impl Gateway {
                 }
             }
             for id in expired {
-                if let Some(sess) = map.remove(&id) {
-                    if let Ok(mut child) = sess.child.lock() {
-                        let _ = child.process.kill();
-                        let _ = child.process.wait();
-                    }
+                if let Some(sess) = map.remove(&id)
+                    && let Ok(mut child) = sess.child.lock()
+                {
+                    let _ = child.process.kill();
+                    let _ = child.process.wait();
                 }
             }
         }
@@ -560,11 +560,11 @@ fn handle_post(mut stream: TcpStream, req: ParsedRequest, config: GatewayConfig,
             }
         }
         for id in expired {
-            if let Some(sess) = map.remove(&id) {
-                if let Ok(mut child) = sess.child.lock() {
-                    let _ = child.process.kill();
-                    let _ = child.process.wait();
-                }
+            if let Some(sess) = map.remove(&id)
+                && let Ok(mut child) = sess.child.lock()
+            {
+                let _ = child.process.kill();
+                let _ = child.process.wait();
             }
         }
 
@@ -705,11 +705,11 @@ fn handle_post(mut stream: TcpStream, req: ParsedRequest, config: GatewayConfig,
 
         // Check expiration
         if Instant::now().duration_since(sess.last_activity) >= SESSION_INACTIVITY_TIMEOUT {
-            if let Some(expired_sess) = map.remove(session_id) {
-                if let Ok(mut ch) = expired_sess.child.lock() {
-                    let _ = ch.process.kill();
-                    let _ = ch.process.wait();
-                }
+            if let Some(expired_sess) = map.remove(session_id)
+                && let Ok(mut ch) = expired_sess.child.lock()
+            {
+                let _ = ch.process.kill();
+                let _ = ch.process.wait();
             }
             let body = json!({"error": "session expired due to inactivity"}).to_string();
             write_http_response(&mut stream, 404, "Not Found", &[("Content-Type", "application/json")], body.as_bytes());
