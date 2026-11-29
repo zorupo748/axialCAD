@@ -217,6 +217,7 @@ pub struct CanvasState {
     /// Milliseconds spent converting the display list to vertex data (last rebuild).
     pub mesh_ms: f64,
     pub rect: Option<Rect>,
+    pub zlock_btn_rect: Option<Rect>,
     pub xf: Option<Xf>,
     pub hover: Option<Handle>,
     pub snap: Option<SnapHit>,
@@ -7580,7 +7581,7 @@ mod hatch_pick_tests {
 
                 if *mode == "button" {
                     // Enable the command-local vertical mode through the real status-bar control.
-                    let zlock_btn_pos = egui::pos2(1062.0, 987.0);
+                    let zlock_btn_pos = app.canvas.zlock_btn_rect.map_or(egui::pos2(1028.0, 987.5), |r| r.center());
                     println!("Frame {}: Clicking V-LOCK button at {:?}", frame_id.get(), zlock_btn_pos);
                     frame(&mut app, vec![egui::Event::PointerMoved(zlock_btn_pos)]);
                     frame(&mut app, vec![button(zlock_btn_pos, true), button(zlock_btn_pos, false)]);

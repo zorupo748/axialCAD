@@ -641,6 +641,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         let mut zlock_overflow = false;
         if !elev_overflow && coord_right - 4.0 - zlock_w >= min_ctrl_x {
             let br_zlock = Rect::from_min_max(pos2(coord_right - 4.0 - zlock_w, r.center().y - 10.0), pos2(coord_right - 4.0, r.center().y + 10.0));
+            app.canvas.zlock_btn_rect = Some(br_zlock);
             let resp_zlock = ui.interact(br_zlock, ui.id().with("zlock_toggle"), Sense::click());
             let zlock_hovered = resp_zlock.hovered();
             icons::describe_control(ui, &resp_zlock, zlock_text, Some(zlock), false);
