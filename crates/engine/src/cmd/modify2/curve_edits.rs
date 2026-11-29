@@ -9,7 +9,6 @@ use cadcraft_geom::{
     tangent_circles,
 };
 
-use super::super::modify::TrimPieces;
 use super::{LenMode, curves, ellipse_kind, ellipse_of, other, set_kind};
 use crate::{Result, Session};
 
@@ -37,7 +36,7 @@ pub(super) fn extend_spline(sp: &Spline, cut: &[Segment], pick: Vec2) -> Result<
 
 /// TRIM a closed spline at the hits `ts` (sorted parameters) around the pick parameter `tp`:
 /// the piece between the two hits around the pick goes, the rest stays as one open spline.
-pub(super) fn trim_closed_spline(sp: &Spline, ts: &[f64], tp: f64) -> Result<TrimPieces> {
+pub(super) fn trim_closed_spline(sp: &Spline, ts: &[f64], tp: f64) -> Result<Vec<EntityKind>> {
     let (Some(&first), Some(&last)) = (ts.first(), ts.last()) else {
         return Err(other("Spline must intersect cutting edges at two or more points."));
     };
@@ -46,28 +45,19 @@ pub(super) fn trim_closed_spline(sp: &Spline, ts: &[f64], tp: f64) -> Result<Tri
     }
     let fail = || other("Cannot trim that spline.");
     let (lo_d, hi_d) = sp.domain();
-    let (kept, removed) = if tp > first && tp < last {
+    let kept = if tp > first && tp < last {
         // The removed piece lies inside the domain: keep the run from the next hit round the
         // seam to the previous one.
         let lo = ts.iter().copied().filter(|t| *t < tp).fold(first, f64::max);
         let hi = ts.iter().copied().filter(|t| *t > tp).fold(last, f64::min);
         let tail = sp.clamped().and_then(|c| c.sub_between(hi, hi_d)).ok_or_else(fail)?;
         let head = sp.clamped().and_then(|c| c.sub_between(lo_d, lo)).ok_or_else(fail)?;
-        let kept = tail.joined(&head).ok_or_else(fail)?;
-        let removed = sp.sub_between(lo, hi).or_else(|| sp.clamped().and_then(|c| c.sub_between(lo, hi))).ok_or_else(fail)?;
-        (kept, removed)
+        tail.joined(&head).ok_or_else(fail)?
     } else {
         // The removed piece crosses the seam.
-        let kept = sp.sub_between(first, last).or_else(|| sp.clamped().and_then(|c| c.sub_between(first, last))).ok_or_else(fail)?;
-        let tail = sp.clamped().and_then(|c| c.sub_between(last, hi_d)).ok_or_else(fail)?;
-        let head = sp.clamped().and_then(|c| c.sub_between(lo_d, first)).ok_or_else(fail)?;
-        let removed = tail.joined(&head).ok_or_else(fail)?;
-        (kept, removed)
+        sp.sub_between(first, last).ok_or_else(fail)?
     };
-    Ok(TrimPieces {
-        kept: vec![EntityKind::Spline(Spline { closed: false, ..kept })],
-        removed: vec![EntityKind::Spline(Spline { closed: false, ..removed })],
-    })
+    Ok(vec![EntityKind::Spline(Spline { closed: false, ..kept })])
 }
 
 fn too_short() -> crate::EngineError {

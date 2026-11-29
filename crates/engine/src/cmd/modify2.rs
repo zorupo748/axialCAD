@@ -1994,7 +1994,8 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
             let tp = curves::spline_param_of(sp, pick);
             if sp.closed {
-                return curve_edits::trim_closed_spline(sp, &ts, tp);
+                let kept = curve_edits::trim_closed_spline(sp, &ts, tp)?;
+                return Ok(super::modify::TrimPieces { kept, removed: Vec::new() });
             }
             let lo = ts.iter().copied().filter(|t| *t < tp).fold(lo_d, f64::max);
             let hi = ts.iter().copied().filter(|t| *t > tp).fold(hi_d, f64::min);
