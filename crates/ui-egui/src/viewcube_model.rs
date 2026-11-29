@@ -274,11 +274,7 @@ fn add_bbox_edges(bbox: Bounds3, out: &mut Vec<WireSegment>) {
 
 /// Discretize an arc in 3D.
 fn sample_arc_3d(a: &cadcraft_doc::Arc, extrusion: Vec3, count: usize, out: &mut Vec<WireSegment>) {
-    let sweep = if a.end >= a.start {
-        a.end - a.start
-    } else {
-        a.end - a.start + std::f64::consts::TAU
-    };
+    let sweep = if a.end >= a.start { a.end - a.start } else { a.end - a.start + std::f64::consts::TAU };
     let n = count.max(4);
     let step = sweep / n as f64;
     let mat = if extrusion.near(Vec3::Z, 1e-9) { None } else { Some(cadcraft_geom::Mat4::ocs(extrusion)) };
@@ -304,11 +300,7 @@ fn sample_ellipse_3d(el: &cadcraft_doc::Ellipse, extrusion: Vec3, count: usize, 
     let major_len = el.major.len();
     let major_unit = if major_len > 1e-9 { el.major / major_len } else { Vec3::X };
     let minor_unit = normal.cross(major_unit).normalized();
-    let sweep = if el.end >= el.start {
-        el.end - el.start
-    } else {
-        el.end - el.start + std::f64::consts::TAU
-    };
+    let sweep = if el.end >= el.start { el.end - el.start } else { el.end - el.start + std::f64::consts::TAU };
     let n = count.max(6);
     let step = sweep / n as f64;
 
@@ -353,20 +345,9 @@ fn sample_spline_3d(sp: &cadcraft_geom::Spline, extrusion: Vec3, out: &mut Vec<W
 }
 
 /// Tessellate a 2D arc segment lifted to WCS.
-fn tessellate_arc_to_wcs(
-    arc: cadcraft_geom::Arc,
-    ccw: bool,
-    elevation: f64,
-    extrusion: Vec3,
-    count: usize,
-    out: &mut Vec<WireSegment>,
-) {
+fn tessellate_arc_to_wcs(arc: cadcraft_geom::Arc, ccw: bool, elevation: f64, extrusion: Vec3, count: usize, out: &mut Vec<WireSegment>) {
     let sweep = if ccw {
-        if arc.end >= arc.start {
-            arc.end - arc.start
-        } else {
-            arc.end - arc.start + std::f64::consts::TAU
-        }
+        if arc.end >= arc.start { arc.end - arc.start } else { arc.end - arc.start + std::f64::consts::TAU }
     } else if arc.start >= arc.end {
         arc.start - arc.end
     } else {
@@ -396,12 +377,7 @@ fn tessellate_arc_to_wcs(
 /// `cube_radius`: Radius of the cube in pixels.
 /// `center`: Screen centre of the ViewCube.
 #[inline]
-pub fn project_segment_to_screen(
-    seg: &WireSegment,
-    camera: &OrbitCamera,
-    cube_radius: f64,
-    center: (f32, f32),
-) -> ((f32, f32), (f32, f32)) {
+pub fn project_segment_to_screen(seg: &WireSegment, camera: &OrbitCamera, cube_radius: f64, center: (f32, f32)) -> ((f32, f32), (f32, f32)) {
     let pa = seg.a * cube_radius;
     let pb = seg.b * cube_radius;
 
@@ -410,10 +386,7 @@ pub fn project_segment_to_screen(
     let sb_x = pb.dot(camera.right_dir()) as f32;
     let sb_y = pb.dot(camera.up_dir()) as f32;
 
-    (
-        (center.0 + sa_x, center.1 - sa_y),
-        (center.0 + sb_x, center.1 - sb_y),
-    )
+    ((center.0 + sa_x, center.1 - sa_y), (center.0 + sb_x, center.1 - sb_y))
 }
 
 #[cfg(test)]
@@ -486,15 +459,9 @@ mod tests {
         let mut doc = Drawing::default();
         // A 2D rectangle in XY at Z=0
         let h1 = Handle(1);
-        doc.model.push(Entity::new(
-            h1,
-            EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }),
-        ));
+        doc.model.push(Entity::new(h1, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) })));
         let h2 = Handle(2);
-        doc.model.push(Entity::new(
-            h2,
-            EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }),
-        ));
+        doc.model.push(Entity::new(h2, EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) })));
 
         let wf = ViewCubeWireframe::build(&doc, &doc.model);
         assert!(wf.is_2d, "Planar Z=0 drawing must be classified as 2D");
@@ -519,14 +486,8 @@ mod tests {
 
         // Elevated sheet (Z = 25.0) that is planar must also end up at z = 0
         let mut doc_elevated = Drawing::default();
-        doc_elevated.model.push(Entity::new(
-            Handle(3),
-            EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 25.0), b: Vec3::new(10.0, 0.0, 25.0) }),
-        ));
-        doc_elevated.model.push(Entity::new(
-            Handle(4),
-            EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 25.0), b: Vec3::new(10.0, 5.0, 25.0) }),
-        ));
+        doc_elevated.model.push(Entity::new(Handle(3), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 25.0), b: Vec3::new(10.0, 0.0, 25.0) })));
+        doc_elevated.model.push(Entity::new(Handle(4), EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 25.0), b: Vec3::new(10.0, 5.0, 25.0) })));
         let wf_elevated = ViewCubeWireframe::build(&doc_elevated, &doc_elevated.model);
         assert!(wf_elevated.is_2d, "Planar drawing at Z=25 must be classified as 2D");
         assert_eq!(wf_elevated.segments.len(), 2);
@@ -578,20 +539,14 @@ mod tests {
     #[test]
     fn test_uniform_scale_and_rescaling_upon_growth() {
         let mut doc = Drawing::default();
-        doc.model.push(Entity::new(
-            Handle(1),
-            EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }),
-        ));
+        doc.model.push(Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) })));
         let wf1 = ViewCubeWireframe::build(&doc, &doc.model);
         assert_eq!(wf1.segments.len(), 1);
         let len1 = wf1.segments[0].length();
         assert!((len1 - 1.5).abs() < 1e-6, "Model spanning 10 units must scale to occupy 1.5 (75% of cube)");
 
         // Now double the drawing extent to 20 units
-        doc.model.push(Entity::new(
-            Handle(2),
-            EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) }),
-        ));
+        doc.model.push(Entity::new(Handle(2), EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })));
         let wf2 = ViewCubeWireframe::build(&doc, &doc.model);
         assert_eq!(wf2.segments.len(), 2);
         // Total span of the two segments together should be 1.5
@@ -603,27 +558,18 @@ mod tests {
     fn test_layer_off_and_invisible_entities_ignored() {
         let mut doc = Drawing::default();
         // Visible entity on layer 0
-        doc.model.push(Entity::new(
-            Handle(1),
-            EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 0.0, 0.0) }),
-        ));
+        doc.model.push(Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 0.0, 0.0) })));
 
         // Hidden layer
         let mut hidden_layer = Layer::new("HIDDEN");
         hidden_layer.on = false;
         doc.layers.push(hidden_layer);
-        let mut e_hidden = Entity::new(
-            Handle(2),
-            EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(0.0, 50.0, 0.0) }),
-        );
+        let mut e_hidden = Entity::new(Handle(2), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(0.0, 50.0, 0.0) }));
         e_hidden.common.layer = "HIDDEN".into();
         doc.model.push(e_hidden);
 
         // Invisible entity
-        let mut e_invis = Entity::new(
-            Handle(3),
-            EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 0.0, 0.0) }),
-        );
+        let mut e_invis = Entity::new(Handle(3), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 0.0, 0.0) }));
         e_invis.common.visible = false;
         doc.model.push(e_invis);
 
@@ -637,10 +583,7 @@ mod tests {
         // Create 2000 lines of lengths from 1 to 2000
         for i in 1..=2000 {
             let len = i as f64;
-            doc.model.push(Entity::new(
-                Handle(i as u64),
-                EntityKind::Line(Line { a: Vec3::new(0.0, len, 0.0), b: Vec3::new(len, len, 0.0) }),
-            ));
+            doc.model.push(Entity::new(Handle(i as u64), EntityKind::Line(Line { a: Vec3::new(0.0, len, 0.0), b: Vec3::new(len, len, 0.0) })));
         }
 
         let wf = ViewCubeWireframe::build(&doc, &doc.model);
@@ -660,10 +603,7 @@ mod tests {
         doc.model.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
 
         // Also add a ground line at Z=0 to create a 3D bounding box
-        doc.model.push(Entity::new(
-            Handle(2),
-            EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }),
-        ));
+        doc.model.push(Entity::new(Handle(2), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) })));
 
         let wf = ViewCubeWireframe::build(&doc, &doc.model);
         assert_eq!(wf.bounds.min.z, 0.0);

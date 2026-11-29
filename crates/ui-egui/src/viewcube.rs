@@ -522,15 +522,17 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     for face in &geometry.faces {
         let facing = face.face.normal().dot(camera.view_dir());
         let shade = if facing.is_finite() { (120.0 + facing.clamp(0.0, 1.0) * 56.0).round() as u8 } else { 120 };
-        let fill = if part == Some(Part::Face(face.face)) {
-            highlight
-        } else {
-            Color32::from_rgba_unmultiplied(shade, shade, shade, 75)
-        };
+        let fill = if part == Some(Part::Face(face.face)) { highlight } else { Color32::from_rgba_unmultiplied(shade, shade, shade, 75) };
         p.add(egui::Shape::convex_polygon(face.points.to_vec(), fill, Stroke::new(0.7, Color32::from_rgba_unmultiplied(0x35, 0x3a, 0x42, 160))));
         let center = face.points.iter().copied().fold(Pos2::ZERO, |sum, point| sum + point.to_vec2()) / 4.0;
         // Dimmed face labels so they don't occlude the miniature model
-        p.text(center, egui::Align2::CENTER_CENTER, face.face.label(), egui::FontId::proportional(9.5), Color32::from_rgba_unmultiplied(0x22, 0x27, 0x30, 150));
+        p.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            face.face.label(),
+            egui::FontId::proportional(9.5),
+            Color32::from_rgba_unmultiplied(0x22, 0x27, 0x30, 150),
+        );
     }
     for edge in geometry.edges {
         let midpoint = edge.points[0].lerp(edge.points[1], 0.5);
