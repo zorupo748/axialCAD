@@ -3291,10 +3291,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // counts the canvas. Over those the OS cursor stays visible and the crosshair stays put, as
     // over the menu bar (#1701).
     let any_popup_open = egui::Popup::is_any_open(ui.ctx());
-    let popup_blocked = any_popup_open || app.canvas.popup_open;
-    app.canvas.popup_open = any_popup_open;
     let contains = hover_pos.is_some_and(|p| rect.contains(p));
     let layer_ok = hover_pos.is_some_and(|p| ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
+    let popup_blocked = (any_popup_open && !layer_ok) || (app.canvas.popup_open && !any_popup_open);
+    app.canvas.popup_open = any_popup_open;
+    let pressed_primary = pressed_primary && !any_popup_open;
     let hovered = resp.hovered();
     let viewcube_blocked = hover_pos.is_some_and(|p| crate::viewcube::Layout::blocks_canvas_pointer(rect, p));
     let inside = !popup_blocked && contains && layer_ok && hovered && !viewcube_blocked;
