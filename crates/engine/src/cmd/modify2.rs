@@ -1977,11 +1977,7 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             if hi < sweep {
                 kept.push(ellipse_kind(&Ellipse { start: norm_angle(ge.start + hi), ..ge }));
             }
-            let removed = vec![ellipse_kind(&Ellipse {
-                start: norm_angle(ge.start + lo),
-                end: norm_angle(ge.start + hi),
-                ..ge
-            })];
+            let removed = vec![ellipse_kind(&Ellipse { start: norm_angle(ge.start + lo), end: norm_angle(ge.start + hi), ..ge })];
             Ok(super::modify::TrimPieces { kept, removed })
         }
         EntityKind::Spline(sp) => {
@@ -1998,8 +1994,7 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
             let tp = curves::spline_param_of(sp, pick);
             if sp.closed {
-                let kept = curve_edits::trim_closed_spline(sp, &ts, tp)?;
-                return Ok(super::modify::TrimPieces { kept, removed: Vec::new() });
+                return curve_edits::trim_closed_spline(sp, &ts, tp);
             }
             let lo = ts.iter().copied().filter(|t| *t < tp).fold(lo_d, f64::max);
             let hi = ts.iter().copied().filter(|t| *t > tp).fold(hi_d, f64::min);
@@ -2233,16 +2228,15 @@ impl Interactive for TextEditM {
         "TEXTEDIT"
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
-        if let Some(h) = s.selection().first().copied() {
-            if let Ok(ent) = curves::entity(s, h) {
-                if let Some(old) = text_of(&ent.kind) {
-                    self.mtext = match &ent.kind {
-                        EntityKind::MText(m) => Some(m.clone()),
-                        _ => None,
-                    };
-                    self.h = Some((h, old));
-                }
-            }
+        if let Some(h) = s.selection().first().copied()
+            && let Ok(ent) = curves::entity(s, h)
+            && let Some(old) = text_of(&ent.kind)
+        {
+            self.mtext = match &ent.kind {
+                EntityKind::MText(m) => Some(m.clone()),
+                _ => None,
+            };
+            self.h = Some((h, old));
         }
         Ok(Step::Continue)
     }

@@ -1003,14 +1003,10 @@ fn wide_polyline_centre_line_is_drawn_on_screen_only() {
 #[test]
 fn skip_spatial_skips_3d_polyline3d_but_keeps_ground_polyline3d() {
     let mut d = Drawing::new_imperial();
-    let spatial = cadcraft_doc::Polyline3d {
-        points: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(5.0, 0.0, 10.0), Vec3::new(5.0, 5.0, 4.0)],
-        closed: true,
-    };
-    let flat = cadcraft_doc::Polyline3d {
-        points: vec![Vec3::new(10.0, 0.0, 0.0), Vec3::new(15.0, 0.0, 0.0), Vec3::new(15.0, 5.0, 0.0)],
-        closed: true,
-    };
+    let spatial =
+        cadcraft_doc::Polyline3d { points: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(5.0, 0.0, 10.0), Vec3::new(5.0, 5.0, 4.0)], closed: true };
+    let flat =
+        cadcraft_doc::Polyline3d { points: vec![Vec3::new(10.0, 0.0, 0.0), Vec3::new(15.0, 0.0, 0.0), Vec3::new(15.0, 5.0, 0.0)], closed: true };
     let h_spatial = d.add(&Space::Model, Common::default(), EntityKind::Polyline3d(spatial)).unwrap();
     let h_flat = d.add(&Space::Model, Common::default(), EntityKind::Polyline3d(flat)).unwrap();
 

@@ -1619,12 +1619,7 @@ fn rect_kind_ucs(
                 let wcs_3d = ucs.to_world(loc_3d);
                 let ocs_3d = cadcraft_geom::Mat4::wcs_to_ocs(normal, wcs_3d);
                 ocs_elevation = ocs_3d.z;
-                PolyVertex {
-                    p: ocs_3d.xy(),
-                    bulge: v.bulge,
-                    start_width: v.start_width,
-                    end_width: v.end_width,
-                }
+                PolyVertex { p: ocs_3d.xy(), bulge: v.bulge, start_width: v.start_width, end_width: v.end_width }
             })
             .collect();
         let mut k = lwpoly(vs, true);
@@ -1635,7 +1630,6 @@ fn rect_kind_ucs(
         (k, normal)
     }
 }
-
 
 /// Draws a rectangle from the JSON form: `p1` is a corner, or the centre when `center` is
 /// true, and the size comes from `p2`, `dimensions` or `area` plus `length`/`breadth`.
@@ -2017,10 +2011,7 @@ impl Interactive for Poly3dM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match i {
             Input::Point(p) => {
-                let offset = self
-                    .pts
-                    .last()
-                    .map_or_else(|| s.effective_drawing_plane_offset(), |last| s.drawing_plane().normal_offset(*last));
+                let offset = self.pts.last().map_or_else(|| s.effective_drawing_plane_offset(), |last| s.drawing_plane().normal_offset(*last));
                 self.push_point(s, s.drawing_plane().embed(p, offset))
             }
             Input::Point3(p3) => self.push_point(s, p3),

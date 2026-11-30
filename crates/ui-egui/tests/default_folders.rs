@@ -124,11 +124,13 @@ fn test_saveas_proposes_default_drawings_folder_for_new_doc_and_current_folder_f
     let captured_initial_dir = Arc::new(Mutex::new(None::<Option<String>>));
     let captured_clone = Arc::clone(&captured_initial_dir);
 
-    let mut services = Services::default();
-    services.pick_save = Some(Box::new(move |_name: &str, dir: Option<&str>| {
-        *captured_clone.lock().unwrap() = Some(dir.map(|s| s.to_string()));
-        None // User cancels picker in this test
-    }));
+    let services = Services {
+        pick_save: Some(Box::new(move |_name: &str, dir: Option<&str>| {
+            *captured_clone.lock().unwrap() = Some(dir.map(|s| s.to_string()));
+            None // User cancels picker in this test
+        })),
+        ..Default::default()
+    };
 
     let mut a = CadApp::new(Session::new(), services);
     a.ui.default_drawings_dir = Some(custom_drawings_dir.clone());
@@ -169,11 +171,13 @@ fn test_template_pickers_propose_default_templates_dir() {
     let captured_initial_dir = Arc::new(Mutex::new(None::<Option<String>>));
     let captured_clone = Arc::clone(&captured_initial_dir);
 
-    let mut services = Services::default();
-    services.pick_template = Some(Box::new(move |dir: Option<&str>| {
-        *captured_clone.lock().unwrap() = Some(dir.map(|s| s.to_string()));
-        None // Cancel
-    }));
+    let services = Services {
+        pick_template: Some(Box::new(move |dir: Option<&str>| {
+            *captured_clone.lock().unwrap() = Some(dir.map(|s| s.to_string()));
+            None // Cancel
+        })),
+        ..Default::default()
+    };
 
     let mut a = CadApp::new(Session::new(), services);
     a.ui.default_templates_dir = Some(custom_templates_dir.clone());
@@ -248,9 +252,7 @@ fn test_options_dialog_cancel_and_apply_transactionality() {
 
 #[test]
 fn test_cancelling_folder_picker_preserves_previous_value() {
-    let mut services = Services::default();
-    // Simulate user cancelling folder picker (returns None)
-    services.pick_folder = Some(Box::new(|_dir| None));
+    let services = Services { pick_folder: Some(Box::new(|_dir| None)), ..Default::default() };
 
     let mut a = CadApp::new(Session::new(), services);
     a.ui.default_drawings_dir = Some("/preserved/drawings".into());

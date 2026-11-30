@@ -285,10 +285,7 @@ fn customized_style_and_per_entity_arrow_size_survive_dxf_and_dwg_reopen() {
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(m_override)).unwrap();
 
     // Default save format (R2018 DXF) and R2007 DXF both preserve style and entity overrides.
-    for opts in [
-        cadcraft_io::SaveOptions::default(),
-        cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2007), binary: false },
-    ] {
+    for opts in [cadcraft_io::SaveOptions::default(), cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2007), binary: false }] {
         let bytes = cadcraft_io::write_with(&d, "leaders.dxf", &opts).unwrap();
         let back = cadcraft_io::read(&bytes, "leaders.dxf").unwrap();
         let st = back.mleader_styles.iter().find(|s| s.name == "Standard").unwrap();
@@ -312,4 +309,3 @@ fn customized_style_and_per_entity_arrow_size_survive_dxf_and_dwg_reopen() {
         assert!((got[1].arrow_size - 42.5).abs() < 1e-9);
     }
 }
-

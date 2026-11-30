@@ -66,10 +66,7 @@ impl Gateway {
         config.auth_token = validate_token(&config.auth_token)?;
         let listener = TcpListener::bind(("127.0.0.1", config.gateway_port))
             .map_err(|e| format!("cannot bind gateway to 127.0.0.1:{}: {e}", config.gateway_port))?;
-        let actual_port = listener
-            .local_addr()
-            .map_err(|e| format!("cannot get local addr: {e}"))?
-            .port();
+        let actual_port = listener.local_addr().map_err(|e| format!("cannot get local addr: {e}"))?.port();
 
         // 500ms timeout on accept so the thread can react to shutdown signal
         let _ = listener.set_nonblocking(false);
@@ -105,13 +102,7 @@ impl Gateway {
             }
         });
 
-        Ok(Self {
-            _config: config,
-            sessions,
-            shutdown,
-            actual_port,
-            listener_thread: Some(listener_thread),
-        })
+        Ok(Self { _config: config, sessions, shutdown, actual_port, listener_thread: Some(listener_thread) })
     }
 
     /// The port the gateway is listening on.
@@ -142,11 +133,11 @@ impl Gateway {
                 }
             }
             for id in expired {
-                if let Some(sess) = map.remove(&id) {
-                    if let Ok(mut child) = sess.child.lock() {
-                        let _ = child.process.kill();
-                        let _ = child.process.wait();
-                    }
+                if let Some(sess) = map.remove(&id)
+                    && let Ok(mut child) = sess.child.lock()
+                {
+                    let _ = child.process.kill();
+                    let _ = child.process.wait();
                 }
             }
         }
@@ -209,8 +200,7 @@ pub fn validate_token(token: &str) -> Result<String, String> {
 
 #[cfg(unix)]
 fn current_uid() -> Result<u32, String> {
-    let status = std::fs::read_to_string("/proc/self/status")
-        .map_err(|_| "cannot determine current process uid".to_string())?;
+    let status = std::fs::read_to_string("/proc/self/status").map_err(|_| "cannot determine current process uid".to_string())?;
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("Uid:") {
             let uid = rest
@@ -246,21 +236,11 @@ pub fn read_token_file(path: &Path) -> Result<String, String> {
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|e| {
-                if e.raw_os_error() == Some(libc::ELOOP) {
-                    "token file must not be a symlink".to_string()
-                } else {
-                    "cannot open token file".to_string()
-                }
-            })?;
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) { "token file must not be a symlink".to_string() } else { "cannot open token file".to_string() }
+        })?;
 
-        let meta = file
-            .metadata()
-            .map_err(|_| "cannot read token file metadata".to_string())?;
+        let meta = file.metadata().map_err(|_| "cannot read token file metadata".to_string())?;
 
         if !meta.file_type().is_file() {
             return Err("token file must be a regular file".to_string());
@@ -271,40 +251,29 @@ pub fn read_token_file(path: &Path) -> Result<String, String> {
             return Err("token file must be owned by the current user".to_string());
         }
         if meta.permissions().mode() & 0o077 != 0 {
-            return Err(
-                "token file permissions must be restrictive (no access for group or others)"
-                    .to_string(),
-            );
+            return Err("token file permissions must be restrictive (no access for group or others)".to_string());
         }
 
         let mut content = String::new();
-        (&file)
-            .read_to_string(&mut content)
-            .map_err(|_| "cannot read token file".to_string())?;
+        (&file).read_to_string(&mut content).map_err(|_| "cannot read token file".to_string())?;
         validate_token(&content)
     }
 
     #[cfg(not(unix))]
     {
-        let link_meta = std::fs::symlink_metadata(path)
-            .map_err(|_| "cannot read token file metadata".to_string())?;
+        let link_meta = std::fs::symlink_metadata(path).map_err(|_| "cannot read token file metadata".to_string())?;
         if link_meta.file_type().is_symlink() {
             return Err("token file must not be a symlink".to_string());
         }
 
-        let file = std::fs::File::open(path)
-            .map_err(|_| "cannot open token file".to_string())?;
-        let meta = file
-            .metadata()
-            .map_err(|_| "cannot read token file metadata".to_string())?;
+        let file = std::fs::File::open(path).map_err(|_| "cannot open token file".to_string())?;
+        let meta = file.metadata().map_err(|_| "cannot read token file metadata".to_string())?;
         if !meta.file_type().is_file() {
             return Err("token file must be a regular file".to_string());
         }
 
         let mut content = String::new();
-        (&file)
-            .read_to_string(&mut content)
-            .map_err(|_| "cannot read token file".to_string())?;
+        (&file).read_to_string(&mut content).map_err(|_| "cannot read token file".to_string())?;
         validate_token(&content)
     }
 }
@@ -332,9 +301,7 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, (u16, &'st
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut reader = BufReader::new(stream);
     let mut first_line = String::new();
-    reader
-        .read_line(&mut first_line)
-        .map_err(|_| (400, "cannot read request line"))?;
+    reader.read_line(&mut first_line).map_err(|_| (400, "cannot read request line"))?;
 
     let parts: Vec<&str> = first_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -348,9 +315,7 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, (u16, &'st
 
     loop {
         let mut line = String::new();
-        let bytes_read = reader
-            .read_line(&mut line)
-            .map_err(|_| (400, "cannot read headers"))?;
+        let bytes_read = reader.read_line(&mut line).map_err(|_| (400, "cannot read headers"))?;
         total_header_bytes += bytes_read;
         if total_header_bytes > 64 * 1024 {
             return Err((431, "request header fields too large"));
@@ -371,30 +336,14 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, (u16, &'st
             return Err((413, "payload too large (exceeds 1 MiB)"));
         }
         body.resize(len, 0);
-        reader
-            .read_exact(&mut body)
-            .map_err(|_| (400, "incomplete body read"))?;
+        reader.read_exact(&mut body).map_err(|_| (400, "incomplete body read"))?;
     }
 
-    Ok(ParsedRequest {
-        method,
-        path,
-        headers,
-        body,
-    })
+    Ok(ParsedRequest { method, path, headers, body })
 }
 
-fn write_http_response(
-    stream: &mut TcpStream,
-    status: u16,
-    status_text: &str,
-    extra_headers: &[(&str, &str)],
-    body: &[u8],
-) {
-    let mut head = format!(
-        "HTTP/1.1 {status} {status_text}\r\nConnection: close\r\nContent-Length: {}\r\n",
-        body.len()
-    );
+fn write_http_response(stream: &mut TcpStream, status: u16, status_text: &str, extra_headers: &[(&str, &str)], body: &[u8]) {
+    let mut head = format!("HTTP/1.1 {status} {status_text}\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
     for (k, v) in extra_headers {
         head.push_str(k);
         head.push_str(": ");
@@ -428,23 +377,12 @@ fn status_reason(code: u16) -> &'static str {
     }
 }
 
-fn handle_connection(
-    mut stream: TcpStream,
-    config: GatewayConfig,
-    sessions: Arc<Mutex<HashMap<String, Session>>>,
-    actual_port: u16,
-) {
+fn handle_connection(mut stream: TcpStream, config: GatewayConfig, sessions: Arc<Mutex<HashMap<String, Session>>>, actual_port: u16) {
     let req = match read_http_request(&mut stream) {
         Ok(r) => r,
         Err((code, msg)) => {
             let body = json!({"error": msg}).to_string();
-            write_http_response(
-                &mut stream,
-                code,
-                status_reason(code),
-                &[("Content-Type", "application/json")],
-                body.as_bytes(),
-            );
+            write_http_response(&mut stream, code, status_reason(code), &[("Content-Type", "application/json")], body.as_bytes());
             return;
         }
     };
@@ -452,43 +390,23 @@ fn handle_connection(
     // 1. Path check
     if req.path != "/mcp" {
         let body = json!({"error": "not found"}).to_string();
-        write_http_response(
-            &mut stream,
-            404,
-            "Not Found",
-            &[("Content-Type", "application/json")],
-            body.as_bytes(),
-        );
+        write_http_response(&mut stream, 404, "Not Found", &[("Content-Type", "application/json")], body.as_bytes());
         return;
     }
 
     // 2. Host validation
     if let Some(host) = req.headers.get("host") {
         let valid_port = actual_port.to_string();
-        let is_valid = host == &format!("127.0.0.1:{valid_port}")
-            || host == &format!("localhost:{valid_port}")
-            || host == "127.0.0.1"
-            || host == "localhost";
+        let is_valid =
+            host == &format!("127.0.0.1:{valid_port}") || host == &format!("localhost:{valid_port}") || host == "127.0.0.1" || host == "localhost";
         if !is_valid {
             let body = json!({"error": "unauthorized host"}).to_string();
-            write_http_response(
-                &mut stream,
-                403,
-                "Forbidden",
-                &[("Content-Type", "application/json")],
-                body.as_bytes(),
-            );
+            write_http_response(&mut stream, 403, "Forbidden", &[("Content-Type", "application/json")], body.as_bytes());
             return;
         }
     } else {
         let body = json!({"error": "missing host header"}).to_string();
-        write_http_response(
-            &mut stream,
-            400,
-            "Bad Request",
-            &[("Content-Type", "application/json")],
-            body.as_bytes(),
-        );
+        write_http_response(&mut stream, 400, "Bad Request", &[("Content-Type", "application/json")], body.as_bytes());
         return;
     }
 
@@ -500,13 +418,7 @@ fn handle_connection(
             || config.allowed_origins.iter().any(|o| o == origin);
         if !allowed {
             let body = json!({"error": "unauthorized origin"}).to_string();
-            write_http_response(
-                &mut stream,
-                403,
-                "Forbidden",
-                &[("Content-Type", "application/json")],
-                body.as_bytes(),
-            );
+            write_http_response(&mut stream, 403, "Forbidden", &[("Content-Type", "application/json")], body.as_bytes());
             return;
         }
     }
@@ -545,13 +457,7 @@ fn handle_connection(
                 Some(id) => id,
                 None => {
                     let body = json!({"error": "missing Mcp-Session-Id header"}).to_string();
-                    write_http_response(
-                        &mut stream,
-                        400,
-                        "Bad Request",
-                        &[("Content-Type", "application/json")],
-                        body.as_bytes(),
-                    );
+                    write_http_response(&mut stream, 400, "Bad Request", &[("Content-Type", "application/json")], body.as_bytes());
                     return;
                 }
             };
@@ -571,22 +477,10 @@ fn handle_connection(
                     let _ = child.process.wait();
                 }
                 let body = json!({"ok": true, "closed": session_id}).to_string();
-                write_http_response(
-                    &mut stream,
-                    200,
-                    "OK",
-                    &[("Content-Type", "application/json")],
-                    body.as_bytes(),
-                );
+                write_http_response(&mut stream, 200, "OK", &[("Content-Type", "application/json")], body.as_bytes());
             } else {
                 let body = json!({"error": "session not found"}).to_string();
-                write_http_response(
-                    &mut stream,
-                    404,
-                    "Not Found",
-                    &[("Content-Type", "application/json")],
-                    body.as_bytes(),
-                );
+                write_http_response(&mut stream, 404, "Not Found", &[("Content-Type", "application/json")], body.as_bytes());
             }
         }
         "POST" => {
@@ -605,23 +499,12 @@ fn handle_connection(
     }
 }
 
-fn handle_post(
-    mut stream: TcpStream,
-    req: ParsedRequest,
-    config: GatewayConfig,
-    sessions: Arc<Mutex<HashMap<String, Session>>>,
-) {
+fn handle_post(mut stream: TcpStream, req: ParsedRequest, config: GatewayConfig, sessions: Arc<Mutex<HashMap<String, Session>>>) {
     let json_req: Value = match serde_json::from_slice(&req.body) {
         Ok(v) => v,
         Err(e) => {
             let body = json!({"error": format!("invalid JSON body: {e}")}).to_string();
-            write_http_response(
-                &mut stream,
-                400,
-                "Bad Request",
-                &[("Content-Type", "application/json")],
-                body.as_bytes(),
-            );
+            write_http_response(&mut stream, 400, "Bad Request", &[("Content-Type", "application/json")], body.as_bytes());
             return;
         }
     };
@@ -633,15 +516,9 @@ fn handle_post(
     if method_name == "initialize" {
         // Enforce Streamable HTTP revision 2025-03-26 explicitly.
         // Handshake revisions >= 2025-03-26 negotiate down to 2025-03-26 per MCP spec.
-        let requested_version = json_req
-            .get("params")
-            .and_then(|p| p.get("protocolVersion"))
-            .and_then(Value::as_str);
+        let requested_version = json_req.get("params").and_then(|p| p.get("protocolVersion")).and_then(Value::as_str);
 
-        let can_negotiate_2025_03_26 = matches!(
-            requested_version,
-            Some("2025-03-26" | "2025-11-25")
-        );
+        let can_negotiate_2025_03_26 = matches!(requested_version, Some("2025-03-26" | "2025-11-25"));
 
         if !can_negotiate_2025_03_26 {
             let body = json!({
@@ -656,13 +533,7 @@ fn handle_post(
                 }
             })
             .to_string();
-            write_http_response(
-                &mut stream,
-                400,
-                "Bad Request",
-                &[("Content-Type", "application/json")],
-                body.as_bytes(),
-            );
+            write_http_response(&mut stream, 400, "Bad Request", &[("Content-Type", "application/json")], body.as_bytes());
             return;
         }
 
@@ -689,11 +560,11 @@ fn handle_post(
             }
         }
         for id in expired {
-            if let Some(sess) = map.remove(&id) {
-                if let Ok(mut child) = sess.child.lock() {
-                    let _ = child.process.kill();
-                    let _ = child.process.wait();
-                }
+            if let Some(sess) = map.remove(&id)
+                && let Ok(mut child) = sess.child.lock()
+            {
+                let _ = child.process.kill();
+                let _ = child.process.wait();
             }
         }
 
@@ -761,11 +632,7 @@ fn handle_post(
             }
         };
 
-        let session_child = Arc::new(Mutex::new(SessionChild {
-            stdin: child_stdin,
-            stdout: child_stdout,
-            process: child_proc,
-        }));
+        let session_child = Arc::new(Mutex::new(SessionChild { stdin: child_stdin, stdout: child_stdout, process: child_proc }));
 
         // Send initialize to child
         let mut reply_line = String::new();
@@ -780,16 +647,9 @@ fn handle_post(
             };
             let mut init_forward = json_req.clone();
             if let Some(params) = init_forward.get_mut("params").and_then(Value::as_object_mut) {
-                params.insert(
-                    "protocolVersion".to_string(),
-                    json!(STREAMABLE_HTTP_PROTOCOL_VERSION),
-                );
+                params.insert("protocolVersion".to_string(), json!(STREAMABLE_HTTP_PROTOCOL_VERSION));
             }
-            if let Err(e) = writeln!(
-                ch.stdin,
-                "{}",
-                serde_json::to_string(&init_forward).unwrap_or_default()
-            ) {
+            if let Err(e) = writeln!(ch.stdin, "{}", serde_json::to_string(&init_forward).unwrap_or_default()) {
                 let body = json!({"error": format!("cannot write to child: {e}")}).to_string();
                 write_http_response(&mut stream, 502, "Bad Gateway", &[], body.as_bytes());
                 return;
@@ -802,23 +662,13 @@ fn handle_post(
             }
         }
 
-        map.insert(
-            new_session_id.clone(),
-            Session {
-                _id: new_session_id.clone(),
-                child: Arc::clone(&session_child),
-                last_activity: Instant::now(),
-            },
-        );
+        map.insert(new_session_id.clone(), Session { _id: new_session_id.clone(), child: Arc::clone(&session_child), last_activity: Instant::now() });
 
         write_http_response(
             &mut stream,
             200,
             "OK",
-            &[
-                ("Content-Type", "application/json"),
-                ("Mcp-Session-Id", &new_session_id),
-            ],
+            &[("Content-Type", "application/json"), ("Mcp-Session-Id", &new_session_id)],
             reply_line.trim_end().as_bytes(),
         );
         return;
@@ -829,13 +679,7 @@ fn handle_post(
         Some(id) => id,
         None => {
             let body = json!({"error": "missing Mcp-Session-Id header for Streamable HTTP"}).to_string();
-            write_http_response(
-                &mut stream,
-                400,
-                "Bad Request",
-                &[("Content-Type", "application/json")],
-                body.as_bytes(),
-            );
+            write_http_response(&mut stream, 400, "Bad Request", &[("Content-Type", "application/json")], body.as_bytes());
             return;
         }
     };
@@ -854,33 +698,21 @@ fn handle_post(
             Some(s) => s,
             None => {
                 let body = json!({"error": "unknown session or session terminated"}).to_string();
-                write_http_response(
-                    &mut stream,
-                    404,
-                    "Not Found",
-                    &[("Content-Type", "application/json")],
-                    body.as_bytes(),
-                );
+                write_http_response(&mut stream, 404, "Not Found", &[("Content-Type", "application/json")], body.as_bytes());
                 return;
             }
         };
 
         // Check expiration
         if Instant::now().duration_since(sess.last_activity) >= SESSION_INACTIVITY_TIMEOUT {
-            if let Some(expired_sess) = map.remove(session_id) {
-                if let Ok(mut ch) = expired_sess.child.lock() {
-                    let _ = ch.process.kill();
-                    let _ = ch.process.wait();
-                }
+            if let Some(expired_sess) = map.remove(session_id)
+                && let Ok(mut ch) = expired_sess.child.lock()
+            {
+                let _ = ch.process.kill();
+                let _ = ch.process.wait();
             }
             let body = json!({"error": "session expired due to inactivity"}).to_string();
-            write_http_response(
-                &mut stream,
-                404,
-                "Not Found",
-                &[("Content-Type", "application/json")],
-                body.as_bytes(),
-            );
+            write_http_response(&mut stream, 404, "Not Found", &[("Content-Type", "application/json")], body.as_bytes());
             return;
         }
 
@@ -942,10 +774,7 @@ fn handle_post(
                     &mut stream,
                     200,
                     "OK",
-                    &[
-                        ("Content-Type", "application/json"),
-                        ("Mcp-Session-Id", session_id),
-                    ],
+                    &[("Content-Type", "application/json"), ("Mcp-Session-Id", session_id)],
                     reply_line.trim_end().as_bytes(),
                 );
             }

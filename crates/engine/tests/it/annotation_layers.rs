@@ -1,6 +1,6 @@
 use cadcraft_color::Color;
-use cadcraft_engine::{Input, Session};
 use cadcraft_engine::doc::{EntityKind, Handle};
+use cadcraft_engine::{Input, Session};
 use cadcraft_geom::Vec2;
 use serde_json::json;
 
@@ -437,4 +437,3 @@ fn preview_hatchpick_anticipates_hatchclayer_properties() {
     assert_eq!(e.common.color, Color::Index(8));
     assert_eq!(s.doc().unwrap().header.str("CLAYER", ""), "Contornos vistos");
 }
-

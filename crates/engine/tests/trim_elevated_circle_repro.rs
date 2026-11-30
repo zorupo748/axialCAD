@@ -1,7 +1,10 @@
 //! Characterizes the projected trim reported against f7388ab. The same floor geometry
 //! must still act as cutting edges when UCS projection is requested explicitly.
 
-use cadcraft_engine::{Input, Session, doc::{Circle, EntityKind}};
+use cadcraft_engine::{
+    Input, Session,
+    doc::{Circle, EntityKind},
+};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::json;
 
@@ -31,9 +34,13 @@ fn full_secant_with_ground_cutters_replaces_the_circle_with_an_arc_in_ucs() {
     s.input(Input::EntityPoint { handle: Some(target), point, point3 }).unwrap();
     let drawing = s.doc().unwrap();
     assert!(drawing.entity(target).is_none());
-    let kept = drawing.model.iter().find_map(|entity| match &entity.kind {
-        EntityKind::Arc(arc) => Some(arc),
-        _ => None,
-    }).expect("surviving arc");
+    let kept = drawing
+        .model
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Arc(arc) => Some(arc),
+            _ => None,
+        })
+        .expect("surviving arc");
     assert_eq!((kept.center, kept.radius, kept.start, kept.end), (center, 5.0, removed.end, removed.start));
 }

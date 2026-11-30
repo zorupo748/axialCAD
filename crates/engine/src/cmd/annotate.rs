@@ -1116,7 +1116,10 @@ impl Interactive for LinearM {
     }
     fn preview_objects(&self, s: &Session, c: Vec2) -> Vec<Entity> {
         match self.pts.as_slice() {
-            [a, b] => dim_preview_entity(s, self.text.apply(dim(s, linear_kind(*a, *b, c, self.rotation, self.aligned), c, *a, *b, Vec2::ZERO, Vec2::ZERO, ""))),
+            [a, b] => dim_preview_entity(
+                s,
+                self.text.apply(dim(s, linear_kind(*a, *b, c, self.rotation, self.aligned), c, *a, *b, Vec2::ZERO, Vec2::ZERO, "")),
+            ),
             _ => Vec::new(),
         }
     }

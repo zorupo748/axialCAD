@@ -88,10 +88,10 @@ fn pasteclip_remaps_mleader_anonymous_block_collision() {
         .collect();
     assert_eq!(leaders.len(), 1, "paste must create exactly one new MLeader");
     let leader = leaders[0];
-    let referenced_name = match &leader.kind {
-        EntityKind::MLeader(m) => m.block.as_ref().unwrap().block.clone(),
-        _ => unreachable!(),
+    let EntityKind::MLeader(m) = &leader.kind else {
+        panic!("expected MLeader");
     };
+    let referenced_name = m.block.as_ref().unwrap().block.clone();
 
     let d = s.doc().unwrap();
     let imported = d.blocks.values().find(|b| b.anonymous && line_end_x(b) == Some(1.0)).expect("source block must be imported");
@@ -113,10 +113,10 @@ fn pasteclip_remaps_mleader_anonymous_block_collision() {
     s.redo().unwrap();
     let redone = s.doc().unwrap();
     let redone_leader = redone.model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).expect("redo restores the pasted MLeader");
-    let redone_ref = match &redone_leader.kind {
-        EntityKind::MLeader(m) => m.block.as_ref().unwrap().block.as_str(),
-        _ => unreachable!(),
+    let EntityKind::MLeader(redone_m) = &redone_leader.kind else {
+        panic!("expected MLeader");
     };
+    let redone_ref = redone_m.block.as_ref().unwrap().block.as_str();
     assert_eq!(redone_ref, "*U2");
     assert_eq!(line_end_x(redone.block(redone_ref).unwrap()), Some(1.0));
 }

@@ -155,9 +155,7 @@ fn legacy_user_profile_with_docked_sidebar_migrates_cleanly() {
     assert!(legacy_workspace.validate().is_ok());
 
     // Verify when loaded into app, canvas occupies full width
-    let mut state = UiState::default();
-    state.docking = legacy_workspace;
-    state.show_palettes = false;
+    let state = UiState { docking: legacy_workspace, show_palettes: false, ..Default::default() };
     let h = harness(Some(state), 1280.0, 1.0);
     let rect = h.state().canvas.rect.expect("Canvas rect");
     assert!(rect.max.x >= 1270.0, "Migrated legacy workspace must reclaim full width: canvas max.x is {}, expected >= 1270.0", rect.max.x);
@@ -253,30 +251,32 @@ fn render_visual_comparison_screenshots() {
     let _ = std::fs::create_dir_all(dir);
 
     // 1. "Before": With old docked 300px sidebar
-    let mut legacy_state = UiState::default();
-    legacy_state.docking = Workspace {
-        layout: Layout {
-            root: Some(Node::Split {
-                axis: SplitAxis::Horizontal,
-                size: SplitSize::FixedFirst(220.0),
-                first: Box::new(Node::Tabs { active: 0, panels: vec![Panel::ToolSets] }),
-                second: Box::new(Node::Split {
+    let legacy_state = UiState {
+        docking: Workspace {
+            layout: Layout {
+                root: Some(Node::Split {
                     axis: SplitAxis::Horizontal,
-                    size: SplitSize::FixedSecond(300.0),
-                    first: Box::new(Node::Tabs { active: 0, panels: vec![Panel::Canvas] }),
-                    second: Box::new(Node::Stack {
-                        entries: vec![
-                            StackEntry { panel: Panel::Layers, open: true, height: Some(135.0) },
-                            StackEntry { panel: Panel::Properties, open: true, height: None },
-                        ],
+                    size: SplitSize::FixedFirst(220.0),
+                    first: Box::new(Node::Tabs { active: 0, panels: vec![Panel::ToolSets] }),
+                    second: Box::new(Node::Split {
+                        axis: SplitAxis::Horizontal,
+                        size: SplitSize::FixedSecond(300.0),
+                        first: Box::new(Node::Tabs { active: 0, panels: vec![Panel::Canvas] }),
+                        second: Box::new(Node::Stack {
+                            entries: vec![
+                                StackEntry { panel: Panel::Layers, open: true, height: Some(135.0) },
+                                StackEntry { panel: Panel::Properties, open: true, height: None },
+                            ],
+                        }),
                     }),
                 }),
-            }),
-            floating: Vec::new(),
+                floating: Vec::new(),
+            },
+            hidden: Vec::new(),
         },
-        hidden: Vec::new(),
+        show_palettes: true,
+        ..Default::default()
     };
-    legacy_state.show_palettes = true;
     let mut h_before = harness(Some(legacy_state), 1280.0, 1.0);
     if let Ok(img) = h_before.render() {
         let _ = img.save(format!("{dir}/comparison-before-with-sidebar.png"));

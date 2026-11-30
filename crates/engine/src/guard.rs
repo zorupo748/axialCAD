@@ -236,6 +236,9 @@ mod tests {
         assert!(matches!(s.input(Input::Point(Vec2::ZERO)), Err(EngineError::Internal(..))));
         assert!(s.running.is_none());
         assert_eq!(points(&s), 0);
-        assert!(!s.cursor3_valid && s.cursor3_base.is_none() && !s.input_is_explicit && !s.input_is_snapped, "panic recovery must invalidate cursor3 context and provenance flags");
+        assert!(
+            !s.cursor3_valid && s.cursor3_base.is_none() && !s.input_is_explicit && !s.input_is_snapped,
+            "panic recovery must invalidate cursor3 context and provenance flags"
+        );
     }
 }

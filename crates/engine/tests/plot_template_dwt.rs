@@ -7,13 +7,13 @@
 //! This verifies axialCAD template loading, layout resolution, and PDF output without
 //! relying on external proprietary AutoCAD binary DWT files.
 
-use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use cadcraft_doc::{Drawing, Layout, PageSetup};
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use serde_json::json;
+use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn setup_io() {
     set_io(IoHooks {
@@ -83,7 +83,7 @@ fn synthetic_dwt_template_layout_plot() {
     let doc = s.doc().unwrap();
     let page_v = doc.layout("Formato A4 vertical").unwrap().page.clone();
     assert_eq!(page_v.device, "Trazador PDF.pc3");
-    assert_eq!(page_v.landscape, false);
+    assert!(!page_v.landscape);
     assert_eq!(page_v.margins_mm, [0.0, 0.0, 0.0, 0.0]);
     assert_eq!(page_v.width_mm, 210.0);
     assert_eq!(page_v.height_mm, 297.0);
@@ -112,7 +112,7 @@ fn synthetic_dwt_template_layout_plot() {
     let doc = s.doc().unwrap();
     let page_h = doc.layout("Formato A4 horizontal").unwrap().page.clone();
     assert_eq!(page_h.device, "Trazador PDF.pc3");
-    assert_eq!(page_h.landscape, true);
+    assert!(page_h.landscape);
     assert_eq!(page_h.margins_mm, [0.0, 0.0, 0.0, 0.0]);
     assert_eq!(page_h.width_mm, 210.0);
     assert_eq!(page_h.height_mm, 297.0);

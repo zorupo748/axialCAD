@@ -43,6 +43,14 @@ Generated-in-code assets are original and have no file to list:
 | `docs/images/ui-apartment.png` | CADCraft contributors | screenshot of CADCraft itself (examples/apartment.dxf) | MIT OR Apache-2.0 | Original; no Autodesk UI |
 | `docs/images/ui-layout.png` | CADCraft contributors | screenshot of CADCraft itself (a layout of examples/apartment.dxf) | MIT OR Apache-2.0 | Original; no Autodesk UI |
 | `docs/images/ui-bracket.png` | CADCraft contributors | screenshot of CADCraft itself (sample drawing generated in code) | MIT OR Apache-2.0 | Original; no Autodesk UI |
+| `vendor/winit-0.30.13/docs/res/keyboard_left_shift_key.svg` | Tomiĉo, modified by John Nunley | https://github.com/rust-windowing/winit (`vendor/winit-0.30.13/docs/res/ATTRIBUTION.md`) | CC-BY-SA-4.0 | Documentation image in vendored winit |
+| `vendor/winit-0.30.13/docs/res/keyboard_numpad_1_key.svg` | Tomiĉo, modified by John Nunley | https://github.com/rust-windowing/winit (`vendor/winit-0.30.13/docs/res/ATTRIBUTION.md`) | CC-BY-SA-4.0 | Documentation image in vendored winit |
+| `vendor/winit-0.30.13/docs/res/keyboard_right_shift_key.svg` | Tomiĉo, modified by John Nunley | https://github.com/rust-windowing/winit (`vendor/winit-0.30.13/docs/res/ATTRIBUTION.md`) | CC-BY-SA-4.0 | Documentation image in vendored winit |
+| `vendor/winit-0.30.13/docs/res/keyboard_standard_1_key.svg` | Tomiĉo, modified by John Nunley | https://github.com/rust-windowing/winit (`vendor/winit-0.30.13/docs/res/ATTRIBUTION.md`) | CC-BY-SA-4.0 | Documentation image in vendored winit |
+| `vendor/winit-0.30.13/examples/data/cross.png` | The winit contributors | https://github.com/rust-windowing/winit | Apache-2.0 | Example data in vendored winit |
+| `vendor/winit-0.30.13/examples/data/cross2.png` | The winit contributors | https://github.com/rust-windowing/winit | Apache-2.0 | Example data in vendored winit |
+| `vendor/winit-0.30.13/examples/data/gradient.png` | The winit contributors | https://github.com/rust-windowing/winit | Apache-2.0 | Example data in vendored winit |
+| `vendor/winit-0.30.13/examples/data/icon.png` | The winit contributors | https://github.com/rust-windowing/winit | Apache-2.0 | Example data in vendored winit |
 
 ## Interface translations
 

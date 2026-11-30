@@ -35,12 +35,7 @@ fn make_harness(app: CadApp) -> Harness<'static, CadApp> {
 #[test]
 fn test_endpoint_and_midpoint_snapping_plan_and_inclined() {
     let mut d = Drawing::new_metric();
-    d.add(
-        &Space::Model,
-        Common::default(),
-        EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(30.0, 10.0, 0.0) }),
-    )
-    .unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(30.0, 10.0, 0.0) })).unwrap();
 
     let mut session = Session::empty();
     session.open_drawing(d, "snap_test", None);
@@ -85,7 +80,14 @@ fn test_endpoint_and_midpoint_snapping_plan_and_inclined() {
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 2);
     let drawn = &lines[1];
     assert!((drawn.a.x - 20.0).abs() < 1e-4);
@@ -118,8 +120,6 @@ fn test_endpoint_and_midpoint_snapping_plan_and_inclined() {
     h.event(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
 }
-
-
 
 #[test]
 fn test_line_creation_by_click_in_inclined_view_at_elevation_zero() {
@@ -161,7 +161,14 @@ fn test_line_creation_by_click_in_inclined_view_at_elevation_zero() {
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1, "exactly one line segment should be created");
     assert_eq!(lines[0].a.z, 0.0, "start Z must be exactly 0.0");
     assert_eq!(lines[0].b.z, 0.0, "end Z must be exactly 0.0, not below floor");
@@ -206,7 +213,14 @@ fn test_line_creation_with_user_configured_elevation() {
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].a.z, 25.0);
     assert_eq!(lines[0].b.z, 25.0);
@@ -216,21 +230,11 @@ fn test_line_creation_with_user_configured_elevation() {
 fn test_snaps_preserved_in_paper_and_mspace() {
     let mut d = Drawing::new_metric();
     // Model entity
-    d.add(
-        &Space::Model,
-        Common::default(),
-        EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(50.0, 10.0, 0.0) }),
-    )
-    .unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(50.0, 10.0, 0.0) })).unwrap();
 
     // Paper entity
     let paper = Space::Paper("Layout1".into());
-    d.add(
-        &paper,
-        Common::default(),
-        EntityKind::Line(Line { a: Vec3::new(20.0, 20.0, 0.0), b: Vec3::new(60.0, 20.0, 0.0) }),
-    )
-    .unwrap();
+    d.add(&paper, Common::default(), EntityKind::Line(Line { a: Vec3::new(20.0, 20.0, 0.0), b: Vec3::new(60.0, 20.0, 0.0) })).unwrap();
 
     // Viewport
     d.add(
@@ -348,7 +352,14 @@ fn test_line_creation_with_shifted_camera_target_z() {
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 1, "exactly one line segment should be created");
     println!("Diagnostic: line = {:?}", lines[0]);
     assert_eq!(lines[0].a.z, 0.0, "start Z must be exactly 0.0, got {}", lines[0].a.z);
@@ -421,7 +432,12 @@ fn test_reproduce_drawing1_investigation() {
     h.event(Event::PointerButton { pos: center, button: egui::PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE });
     h.event(Event::PointerMoved(center + vec2(100.0, -80.0)));
     h.run_steps(2);
-    h.event(Event::PointerButton { pos: center + vec2(100.0, -80.0), button: egui::PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton {
+        pos: center + vec2(100.0, -80.0),
+        button: egui::PointerButton::Middle,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
     h.run_steps(2);
 
     println!("--- After locked pan in MSPACE ---");
@@ -487,7 +503,14 @@ fn test_reproduce_drawing1_investigation() {
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let model_lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let model_lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(model_lines.len(), 1, "Model space line should be created");
     assert_eq!(model_lines[0].a.z, 0.0, "Model space line start Z must be 0.0");
     assert_eq!(model_lines[0].b.z, 0.0, "Model space line end Z must be 0.0");
@@ -524,7 +547,14 @@ fn test_reproduce_drawing1_investigation() {
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let mspace_lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let mspace_lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     for (i, l) in mspace_lines.iter().enumerate() {
         println!("MSPACE line {i}: start = {:?}, end = {:?}", l.a, l.b);
         assert_eq!(l.a.z, 0.0, "MSPACE line start Z must be 0.0");
@@ -545,7 +575,11 @@ fn test_multiple_consecutive_lines_in_slightly_tilted_view_with_shifted_camera_t
     session.set_camera(cam);
 
     assert!(!session.camera().is_plan(), "Camera must not be perfectly in plan");
-    assert_eq!(session.camera().principal_drawing_plane(), Some(cadcraft_engine::geom::DrawingPlane::XY), "Camera must still align within principal XY tolerance");
+    assert_eq!(
+        session.camera().principal_drawing_plane(),
+        Some(cadcraft_engine::geom::DrawingPlane::XY),
+        "Camera must still align within principal XY tolerance"
+    );
 
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
@@ -556,12 +590,7 @@ fn test_multiple_consecutive_lines_in_slightly_tilted_view_with_shifted_camera_t
     h.run_steps(2);
 
     let center = h.state().canvas.rect.unwrap().center();
-    let click_positions = [
-        center,
-        center + vec2(60.0, -40.0),
-        center + vec2(120.0, 20.0),
-        center + vec2(40.0, 80.0),
-    ];
+    let click_positions = [center, center + vec2(60.0, -40.0), center + vec2(120.0, 20.0), center + vec2(40.0, 80.0)];
 
     for pos in click_positions {
         h.event(Event::PointerMoved(pos));
@@ -577,7 +606,14 @@ fn test_multiple_consecutive_lines_in_slightly_tilted_view_with_shifted_camera_t
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 3, "Expected 3 consecutive line segments");
     for (i, line) in lines.iter().enumerate() {
         assert_eq!(line.a.z, 0.0, "Segment {i} start Z must be 0.0, got {}", line.a.z);
@@ -591,11 +627,7 @@ fn test_multiple_consecutive_lines_in_slightly_tilted_view_with_shifted_camera_t
     h.state_mut().session.start("line").unwrap();
     h.run_steps(2);
 
-    let click_positions_elev = [
-        center + vec2(-50.0, -50.0),
-        center + vec2(-100.0, 10.0),
-        center + vec2(-20.0, 70.0),
-    ];
+    let click_positions_elev = [center + vec2(-50.0, -50.0), center + vec2(-100.0, 10.0), center + vec2(-20.0, 70.0)];
 
     for pos in click_positions_elev {
         h.event(Event::PointerMoved(pos));
@@ -611,7 +643,14 @@ fn test_multiple_consecutive_lines_in_slightly_tilted_view_with_shifted_camera_t
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let all_lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let all_lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(all_lines.len(), 5, "Expected 5 total line segments (3 at Z=0, 2 at Z=50)");
     for (i, line) in all_lines[3..].iter().enumerate() {
         assert_eq!(line.a.z, 50.0, "Elevated segment {i} start Z must be 50.0, got {}", line.a.z);
@@ -646,7 +685,12 @@ fn test_template_layouts_consecutive_lines_inclined_and_panned() {
     h.event(Event::PointerButton { pos: center, button: egui::PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE });
     h.event(Event::PointerMoved(center + vec2(80.0, 120.0)));
     h.run_steps(2);
-    h.event(Event::PointerButton { pos: center + vec2(80.0, 120.0), button: egui::PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton {
+        pos: center + vec2(80.0, 120.0),
+        button: egui::PointerButton::Middle,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
     h.run_steps(2);
 
     println!("Camera after orbit & pan: {:?}", h.state().session.camera());
@@ -655,12 +699,7 @@ fn test_template_layouts_consecutive_lines_inclined_and_panned() {
     h.state_mut().session.start("line").unwrap();
     h.run_steps(2);
 
-    let points = [
-        center,
-        center + vec2(50.0, -30.0),
-        center + vec2(100.0, 40.0),
-        center + vec2(20.0, 90.0),
-    ];
+    let points = [center, center + vec2(50.0, -30.0), center + vec2(100.0, 40.0), center + vec2(20.0, 90.0)];
 
     for pos in points {
         h.event(Event::PointerMoved(pos));
@@ -676,7 +715,14 @@ fn test_template_layouts_consecutive_lines_inclined_and_panned() {
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let lines: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines.len(), 3, "Expected 3 line segments drawn in template model space");
     for (i, line) in lines.iter().enumerate() {
         assert_eq!(line.a.z, 0.0, "Template line {i} start Z must be 0.0, got {}", line.a.z);
@@ -714,13 +760,15 @@ fn test_template_layouts_consecutive_lines_inclined_and_panned() {
     h.run_steps(2);
 
     let doc = h.state().session.doc().unwrap();
-    let lines_after: Vec<_> = doc.model.iter().filter_map(|e| match &e.kind { EntityKind::Line(l) => Some(l.clone()), _ => None }).collect();
+    let lines_after: Vec<_> = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(lines_after.len(), 4);
     assert_eq!(lines_after[3].a.z, 0.0);
     assert_eq!(lines_after[3].b.z, 0.0);
 }
-
-
-
-
-

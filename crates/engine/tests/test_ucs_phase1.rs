@@ -38,35 +38,41 @@ fn test_draw_circle_and_rectangle_on_oblique_ucs() {
     let mut s = Session::new();
 
     // Set oblique UCS
-    let _ = s.execute(
-        "ucs.3point",
-        &json!({
-            "origin": [0.0, 0.0, 5.0],
-            "x_axis": [10.0, 0.0, 5.0],
-            "y_pt": [0.0, 10.0, 15.0]
-        }),
-    ).expect("ucs.3point");
+    let _ = s
+        .execute(
+            "ucs.3point",
+            &json!({
+                "origin": [0.0, 0.0, 5.0],
+                "x_axis": [10.0, 0.0, 5.0],
+                "y_pt": [0.0, 10.0, 15.0]
+            }),
+        )
+        .expect("ucs.3point");
 
     let ucs = s.ucs();
 
     // Draw circle with local center (0, 0) and radius 5.0
-    let res_c = s.execute(
-        "circle",
-        &json!({
-            "center": [0.0, 0.0],
-            "radius": 5.0
-        }),
-    ).expect("circle");
+    let res_c = s
+        .execute(
+            "circle",
+            &json!({
+                "center": [0.0, 0.0],
+                "radius": 5.0
+            }),
+        )
+        .expect("circle");
     let c_handle = res_c["handle"].as_str().expect("circle handle");
 
     // Draw rectangle with corners (0, 0) to (10, 20)
-    let res_r = s.execute(
-        "rectang",
-        &json!({
-            "p1": [0.0, 0.0],
-            "p2": [10.0, 20.0]
-        }),
-    ).expect("rectang");
+    let res_r = s
+        .execute(
+            "rectang",
+            &json!({
+                "p1": [0.0, 0.0],
+                "p2": [10.0, 20.0]
+            }),
+        )
+        .expect("rectang");
     let r_handle = res_r["handle"].as_str().expect("rectang handle");
 
     // Verify entities in document
@@ -119,24 +125,28 @@ fn test_ucs_move_origin_and_restore_previous() {
     let mut s = Session::new();
 
     // 1. Initial 3-point UCS
-    let _ = s.execute(
-        "ucs.3point",
-        &json!({
-            "origin": [0.0, 0.0, 5.0],
-            "x_axis": [10.0, 0.0, 5.0],
-            "y_pt": [0.0, 10.0, 15.0]
-        }),
-    ).expect("ucs.3point");
+    let _ = s
+        .execute(
+            "ucs.3point",
+            &json!({
+                "origin": [0.0, 0.0, 5.0],
+                "x_axis": [10.0, 0.0, 5.0],
+                "y_pt": [0.0, 10.0, 15.0]
+            }),
+        )
+        .expect("ucs.3point");
 
     let ucs1 = s.ucs();
 
     // 2. Move origin without changing orientation
-    let _ = s.execute(
-        "ucs.origin",
-        &json!({
-            "origin": [100.0, 200.0, 300.0]
-        }),
-    ).expect("ucs.origin");
+    let _ = s
+        .execute(
+            "ucs.origin",
+            &json!({
+                "origin": [100.0, 200.0, 300.0]
+            }),
+        )
+        .expect("ucs.origin");
 
     let ucs2 = s.ucs();
     assert!(ucs2.origin.near(Vec3::new(100.0, 200.0, 300.0), 1e-9));
@@ -188,14 +198,16 @@ fn test_ucs_dxf_roundtrip_persistence() {
     let mut s = Session::new();
 
     // Set oblique UCS
-    let _ = s.execute(
-        "ucs.3point",
-        &json!({
-            "origin": [10.0, 20.0, 30.0],
-            "x_axis": [20.0, 20.0, 30.0],
-            "y_pt": [10.0, 30.0, 40.0]
-        }),
-    ).expect("ucs.3point");
+    let _ = s
+        .execute(
+            "ucs.3point",
+            &json!({
+                "origin": [10.0, 20.0, 30.0],
+                "x_axis": [20.0, 20.0, 30.0],
+                "y_pt": [10.0, 30.0, 40.0]
+            }),
+        )
+        .expect("ucs.3point");
 
     let ucs_orig = s.ucs();
 
@@ -365,19 +377,23 @@ fn test_ucs_geometry_snaps_on_inclined_entities() {
     let mut s = Session::new();
 
     // Create 3D geometry in space
-    let _ = s.execute(
-        "line",
-        &json!({
-            "points": [[0.0, 0.0, 10.0], [10.0, 0.0, 10.0]]
-        }),
-    ).expect("line 1");
+    let _ = s
+        .execute(
+            "line",
+            &json!({
+                "points": [[0.0, 0.0, 10.0], [10.0, 0.0, 10.0]]
+            }),
+        )
+        .expect("line 1");
 
-    let _ = s.execute(
-        "line",
-        &json!({
-            "points": [[0.0, 0.0, 10.0], [0.0, 20.0, 30.0]]
-        }),
-    ).expect("line 2");
+    let _ = s
+        .execute(
+            "line",
+            &json!({
+                "points": [[0.0, 0.0, 10.0], [0.0, 20.0, 30.0]]
+            }),
+        )
+        .expect("line 2");
 
     // Camera in 3D orbit
     let _ = s.execute("view.swiso", &json!({})).expect("view.swiso");
@@ -388,31 +404,36 @@ fn test_ucs_geometry_snaps_on_inclined_entities() {
     // 1) Origin = (0, 0, 10)
     let doc = s.doc().unwrap();
     let q_orig = cam.project_point(Vec3::new(0.0, 0.0, 10.0));
-    let hit_orig = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_orig, ap, cadcraft_engine::snap::mode::END, 0).expect("snap orig");
+    let hit_orig = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_orig, ap, cadcraft_engine::snap::mode::END, 0)
+        .expect("snap orig");
     let orig = hit_orig.point3.unwrap();
     assert!(orig.near(Vec3::new(0.0, 0.0, 10.0), 1e-6));
 
     // 2) X axis point = (10, 0, 10)
     let q_x = cam.project_point(Vec3::new(10.0, 0.0, 10.0));
-    let hit_x = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_x, ap, cadcraft_engine::snap::mode::END, 0).expect("snap x");
+    let hit_x = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_x, ap, cadcraft_engine::snap::mode::END, 0)
+        .expect("snap x");
     let pt_x = hit_x.point3.unwrap();
     assert!(pt_x.near(Vec3::new(10.0, 0.0, 10.0), 1e-6));
 
     // 3) Y side point = (0, 20, 30)
     let q_y = cam.project_point(Vec3::new(0.0, 20.0, 30.0));
-    let hit_y = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_y, ap, cadcraft_engine::snap::mode::END, 0).expect("snap y");
+    let hit_y = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_y, ap, cadcraft_engine::snap::mode::END, 0)
+        .expect("snap y");
     let pt_y = hit_y.point3.unwrap();
     assert!(pt_y.near(Vec3::new(0.0, 20.0, 30.0), 1e-6));
 
     // Define UCS by these snapped 3D points
-    let _ = s.execute(
-        "ucs.3point",
-        &json!({
-            "origin": [orig.x, orig.y, orig.z],
-            "x_axis": [pt_x.x, pt_x.y, pt_x.z],
-            "y_pt": [pt_y.x, pt_y.y, pt_y.z]
-        }),
-    ).expect("ucs.3point");
+    let _ = s
+        .execute(
+            "ucs.3point",
+            &json!({
+                "origin": [orig.x, orig.y, orig.z],
+                "x_axis": [pt_x.x, pt_x.y, pt_x.z],
+                "y_pt": [pt_y.x, pt_y.y, pt_y.z]
+            }),
+        )
+        .expect("ucs.3point");
 
     assert!(!s.ucs().is_world());
     assert!(s.ucs().origin.near(orig, 1e-6));
@@ -425,27 +446,31 @@ fn test_ucs_geometry_snaps_on_inclined_entities() {
     // Center snap must find exact 3D center in WCS:
     let doc = s.doc().unwrap();
     let q_c = cam.project_point(orig);
-    let hit_cen = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_c, ap, cadcraft_engine::snap::mode::CEN, 0).expect("circle cen");
+    let hit_cen = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_c, ap, cadcraft_engine::snap::mode::CEN, 0)
+        .expect("circle cen");
     assert!(hit_cen.point3.unwrap().near(orig, 1e-6));
 
     // Quadrant snap on inclined circle:
     let (ax, _, _) = cadcraft_geom::Mat4::ocs_basis(s.ucs().z_axis);
     let quad_pt = orig + ax * 5.0;
     let q_quad = cam.project_point(quad_pt);
-    let hit_qua = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_quad, ap, cadcraft_engine::snap::mode::QUA, 0).expect("circle quad");
+    let hit_qua = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_quad, ap, cadcraft_engine::snap::mode::QUA, 0)
+        .expect("circle quad");
     assert!(hit_qua.point3.unwrap().near(quad_pt, 1e-6));
 
     // Verify 3D snap on the inclined rectangle:
     // Endpoint snap on corners:
     let r_p1_w = s.ucs().to_world(Vec3::new(8.0, 12.0, 0.0));
     let q_rp1 = cam.project_point(r_p1_w);
-    let hit_rend = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_rp1, ap, cadcraft_engine::snap::mode::END, 0).expect("rect corner");
+    let hit_rend = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_rp1, ap, cadcraft_engine::snap::mode::END, 0)
+        .expect("rect corner");
     assert!(hit_rend.point3.unwrap().near(r_p1_w, 1e-6));
 
     // Midpoint snap on edge:
     let r_mid_w = s.ucs().to_world(Vec3::new(4.0, 0.0, 0.0));
     let q_rmid = cam.project_point(r_mid_w);
-    let hit_rmid = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_rmid, ap, cadcraft_engine::snap::mode::MID, 0).expect("rect mid");
+    let hit_rmid = cadcraft_engine::snap::snap_3d_endpoints(doc, &cadcraft_doc::Space::Model, &cam, q_rmid, ap, cadcraft_engine::snap::mode::MID, 0)
+        .expect("rect mid");
     assert!(hit_rmid.point3.unwrap().near(r_mid_w, 1e-6));
 }
 
@@ -467,7 +492,7 @@ fn test_line_full_3d_depth_wcs_and_ucs() {
     s.cmdline("").unwrap();
 
     let doc = s.doc().unwrap();
-    let l1 = doc.model.iter().nth(0).unwrap();
+    let l1 = doc.model.iter().next().unwrap();
     let l2 = doc.model.iter().nth(1).unwrap();
     if let (cadcraft_doc::EntityKind::Line(a), cadcraft_doc::EntityKind::Line(b)) = (&l1.kind, &l2.kind) {
         assert!(a.a.near(Vec3::new(0.0, 0.0, 0.0), 1e-6));
@@ -479,11 +504,15 @@ fn test_line_full_3d_depth_wcs_and_ucs() {
     }
 
     // 2. Define inclined UCS at A=(0,0,5), B=(10,0,5), C=(0,10,15)
-    s.execute("ucs.3point", &json!({
-        "origin": [0.0, 0.0, 5.0],
-        "x_axis": [10.0, 0.0, 5.0],
-        "y_pt": [0.0, 10.0, 15.0]
-    })).unwrap();
+    s.execute(
+        "ucs.3point",
+        &json!({
+            "origin": [0.0, 0.0, 5.0],
+            "x_axis": [10.0, 0.0, 5.0],
+            "y_pt": [0.0, 10.0, 15.0]
+        }),
+    )
+    .unwrap();
 
     let ucs = s.ucs();
     assert!(!ucs.is_world());
@@ -540,14 +569,16 @@ fn test_rectang_interactive_preview_on_oblique_ucs_matches_committed_geometry() 
     let mut s = Session::new();
 
     // Set oblique UCS
-    let _ = s.execute(
-        "ucs.3point",
-        &json!({
-            "origin": [0.0, 0.0, 5.0],
-            "x_axis": [10.0, 0.0, 5.0],
-            "y_pt": [0.0, 10.0, 15.0]
-        }),
-    ).expect("ucs.3point");
+    let _ = s
+        .execute(
+            "ucs.3point",
+            &json!({
+                "origin": [0.0, 0.0, 5.0],
+                "x_axis": [10.0, 0.0, 5.0],
+                "y_pt": [0.0, 10.0, 15.0]
+            }),
+        )
+        .expect("ucs.3point");
 
     let ucs = s.ucs();
 
@@ -588,15 +619,18 @@ fn test_rectang_interactive_preview_on_oblique_ucs_matches_committed_geometry() 
     }
 }
 
-
 #[test]
 fn test_ucs_2point_and_origin() {
     let mut s = Session::new();
 
     // 1. Move origin only (preserves orientation)
-    s.execute("ucs.origin", &json!({
-        "origin": [15.0, 25.0, 35.0]
-    })).unwrap();
+    s.execute(
+        "ucs.origin",
+        &json!({
+            "origin": [15.0, 25.0, 35.0]
+        }),
+    )
+    .unwrap();
     let u = s.ucs();
     assert!(u.origin.near(Vec3::new(15.0, 25.0, 35.0), 1e-6));
     assert!(u.x_axis.near(Vec3::X, 1e-6));
@@ -605,10 +639,14 @@ fn test_ucs_2point_and_origin() {
 
     // 2. Define by 2 points: origin (10, 0, 0) and X point (10, 10, 0)
     // So X points in +Y direction of WCS
-    s.execute("ucs.2point", &json!({
-        "origin": [10.0, 0.0, 0.0],
-        "x_axis": [10.0, 10.0, 0.0]
-    })).unwrap();
+    s.execute(
+        "ucs.2point",
+        &json!({
+            "origin": [10.0, 0.0, 0.0],
+            "x_axis": [10.0, 10.0, 0.0]
+        }),
+    )
+    .unwrap();
     let u2 = s.ucs();
     assert!(u2.origin.near(Vec3::new(10.0, 0.0, 0.0), 1e-6));
     assert!(u2.x_axis.near(Vec3::Y, 1e-6));
@@ -622,27 +660,39 @@ fn test_ucs_individual_axes() {
     let mut s = Session::new();
 
     // 1. X axis pointing along (0, 1, 0)
-    s.execute("ucs.xaxis", &json!({
-        "origin": [5.0, 5.0, 5.0],
-        "axis_pt": [5.0, 15.0, 5.0]
-    })).unwrap();
+    s.execute(
+        "ucs.xaxis",
+        &json!({
+            "origin": [5.0, 5.0, 5.0],
+            "axis_pt": [5.0, 15.0, 5.0]
+        }),
+    )
+    .unwrap();
     let ux = s.ucs();
     assert!(ux.origin.near(Vec3::new(5.0, 5.0, 5.0), 1e-6));
     assert!(ux.x_axis.near(Vec3::Y, 1e-6));
     assert!((ux.x_axis.cross(ux.y_axis).dot(ux.z_axis) - 1.0).abs() < 1e-6);
 
     // 2. Y axis pointing along (0, 0, 1)
-    s.execute("ucs.yaxis", &json!({
-        "axis_pt": [5.0, 5.0, 15.0]
-    })).unwrap();
+    s.execute(
+        "ucs.yaxis",
+        &json!({
+            "axis_pt": [5.0, 5.0, 15.0]
+        }),
+    )
+    .unwrap();
     let uy = s.ucs();
     assert!(uy.y_axis.near(Vec3::Z, 1e-6));
     assert!((uy.x_axis.cross(uy.y_axis).dot(uy.z_axis) - 1.0).abs() < 1e-6);
 
     // 3. Z axis pointing along (1, 0, 0)
-    s.execute("ucs.zaxis", &json!({
-        "axis_pt": [15.0, 5.0, 5.0]
-    })).unwrap();
+    s.execute(
+        "ucs.zaxis",
+        &json!({
+            "axis_pt": [15.0, 5.0, 5.0]
+        }),
+    )
+    .unwrap();
     let uz = s.ucs();
     assert!(uz.z_axis.near(Vec3::X, 1e-6));
     assert!((uz.x_axis.cross(uz.y_axis).dot(uz.z_axis) - 1.0).abs() < 1e-6);
@@ -714,11 +764,15 @@ fn test_ucs_named_management_and_persistence() {
     let mut s = Session::new();
 
     // Define an inclined UCS and save it as "INCLINED_1"
-    s.execute("ucs.3point", &json!({
-        "origin": [1.0, 2.0, 3.0],
-        "x_axis": [11.0, 2.0, 3.0],
-        "y_pt": [1.0, 12.0, 13.0]
-    })).unwrap();
+    s.execute(
+        "ucs.3point",
+        &json!({
+            "origin": [1.0, 2.0, 3.0],
+            "x_axis": [11.0, 2.0, 3.0],
+            "y_pt": [1.0, 12.0, 13.0]
+        }),
+    )
+    .unwrap();
     let orig_ucs = s.ucs();
 
     s.execute("ucs.save", &json!({ "name": "INCLINED_1" })).unwrap();
@@ -733,10 +787,14 @@ fn test_ucs_named_management_and_persistence() {
     assert!(s.ucs().is_world());
 
     // Rename
-    s.execute("ucs.rename", &json!({
-        "old_name": "INCLINED_1",
-        "new_name": "MY_NAMED_UCS"
-    })).unwrap();
+    s.execute(
+        "ucs.rename",
+        &json!({
+            "old_name": "INCLINED_1",
+            "new_name": "MY_NAMED_UCS"
+        }),
+    )
+    .unwrap();
 
     // Restore by new name
     s.execute("ucs.restore", &json!({ "name": "MY_NAMED_UCS" })).unwrap();
@@ -755,9 +813,13 @@ fn test_ucs_history_previous_depth_of_10() {
     let mut s = Session::new();
     // Create 12 distinct UCS changes
     for i in 1..=12 {
-        s.execute("ucs.origin", &json!({
-            "origin": [i as f64 * 10.0, 0.0, 0.0]
-        })).unwrap();
+        s.execute(
+            "ucs.origin",
+            &json!({
+                "origin": [i as f64 * 10.0, 0.0, 0.0]
+            }),
+        )
+        .unwrap();
     }
 
     // Currently at 120, 0, 0
@@ -778,27 +840,36 @@ fn test_ucs_degeneration_handling() {
     let initial = s.ucs();
 
     // 1. Coincident points for 2point (zero vector)
-    let res2 = s.execute("ucs.2point", &json!({
-        "origin": [5.0, 5.0, 5.0],
-        "x_pt": [5.0, 5.0, 5.0]
-    }));
+    let res2 = s.execute(
+        "ucs.2point",
+        &json!({
+            "origin": [5.0, 5.0, 5.0],
+            "x_pt": [5.0, 5.0, 5.0]
+        }),
+    );
     assert!(res2.is_err(), "zero length x_pt should return error");
     assert!(s.ucs().origin.near(initial.origin, 1e-6));
 
     // 2. Collinear points for 3point
-    let res3 = s.execute("ucs.3point", &json!({
-        "origin": [0.0, 0.0, 0.0],
-        "x_axis": [10.0, 0.0, 0.0],
-        "y_pt": [20.0, 0.0, 0.0]
-    }));
+    let res3 = s.execute(
+        "ucs.3point",
+        &json!({
+            "origin": [0.0, 0.0, 0.0],
+            "x_axis": [10.0, 0.0, 0.0],
+            "y_pt": [20.0, 0.0, 0.0]
+        }),
+    );
     assert!(res3.is_err(), "collinear y_pt should return error");
     assert!(s.ucs().origin.near(initial.origin, 1e-6));
 
     // 3. Degenerate axis vector
-    let res_ax = s.execute("ucs.zaxis", &json!({
-        "origin": [0.0, 0.0, 0.0],
-        "axis_pt": [0.0, 0.0, 0.0]
-    }));
+    let res_ax = s.execute(
+        "ucs.zaxis",
+        &json!({
+            "origin": [0.0, 0.0, 0.0],
+            "axis_pt": [0.0, 0.0, 0.0]
+        }),
+    );
     assert!(res_ax.is_err(), "zero length zaxis should return error");
     assert!(s.ucs().origin.near(initial.origin, 1e-6));
 }

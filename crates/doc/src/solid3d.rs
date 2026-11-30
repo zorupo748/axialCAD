@@ -302,10 +302,7 @@ pub fn sphere_faces(center: Vec3, radius: f64, lat_segments: usize, lon_segments
             let p11 = center + Vec3::new(radius * sin_t1 * cos_p1, radius * sin_t1 * sin_p1, radius * cos_t1);
             let p10 = center + Vec3::new(radius * sin_t1 * cos_p0, radius * sin_t1 * sin_p0, radius * cos_t1);
 
-            faces.push(crate::Face3d {
-                corners: [p00, p01, p11, p10],
-                hidden_edges: 0,
-            });
+            faces.push(crate::Face3d { corners: [p00, p01, p11, p10], hidden_edges: 0 });
         }
     }
     faces
@@ -316,11 +313,7 @@ pub fn cylinder_faces(center: Vec3, radius: f64, height: f64, axis: Vec3, segmen
     let mut faces = Vec::new();
     let n = segments.max(8);
     let axis_unit = if axis.len() > 1e-9 { axis.normalized() } else { Vec3::Z };
-    let u = if axis_unit.z.abs() < 0.9 {
-        axis_unit.cross(Vec3::Z).normalized()
-    } else {
-        axis_unit.cross(Vec3::X).normalized()
-    };
+    let u = if axis_unit.z.abs() < 0.9 { axis_unit.cross(Vec3::Z).normalized() } else { axis_unit.cross(Vec3::X).normalized() };
     let v = axis_unit.cross(u).normalized();
     let top_center = center + axis_unit * height;
 
@@ -341,28 +334,19 @@ pub fn cylinder_faces(center: Vec3, radius: f64, height: f64, axis: Vec3, segmen
         let p01 = circle_bottom[next];
         let p11 = circle_top[next];
         let p10 = circle_top[i];
-        faces.push(crate::Face3d {
-            corners: [p00, p01, p11, p10],
-            hidden_edges: 0,
-        });
+        faces.push(crate::Face3d { corners: [p00, p01, p11, p10], hidden_edges: 0 });
     }
 
     // Bottom cap fan (outward normal = -axis_unit)
     for i in 0..n {
         let next = (i + 1) % n;
-        faces.push(crate::Face3d {
-            corners: [center, circle_bottom[next], circle_bottom[i], circle_bottom[i]],
-            hidden_edges: 0,
-        });
+        faces.push(crate::Face3d { corners: [center, circle_bottom[next], circle_bottom[i], circle_bottom[i]], hidden_edges: 0 });
     }
 
     // Top cap fan (outward normal = +axis_unit)
     for i in 0..n {
         let next = (i + 1) % n;
-        faces.push(crate::Face3d {
-            corners: [top_center, circle_top[i], circle_top[next], circle_top[next]],
-            hidden_edges: 0,
-        });
+        faces.push(crate::Face3d { corners: [top_center, circle_top[i], circle_top[next], circle_top[next]], hidden_edges: 0 });
     }
 
     faces

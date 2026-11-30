@@ -93,7 +93,13 @@ fn test_zoom_3d_cursor_at_edges_and_inclined_ucs() {
     s.execute("view.swiso", &json!({})).unwrap();
 
     // Activar UCS inclinado
-    let ucs = UcsFrame::new(Vec3::new(10.0, 20.0, 5.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.7071, 0.7071), Vec3::new(0.0, -0.7071, 0.7071));
+    let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+    let ucs = UcsFrame::new(
+        Vec3::new(10.0, 20.0, 5.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, inv_sqrt2, inv_sqrt2),
+        Vec3::new(0.0, -inv_sqrt2, inv_sqrt2),
+    );
     s.set_ucs(ucs).unwrap();
 
     let rect_h = 800.0;
@@ -139,7 +145,8 @@ fn test_locked_viewport_navigation_does_not_modify_internal_scale() {
             clip: None,
             on: true,
         }),
-    ).unwrap();
+    )
+    .unwrap();
 
     s.open_drawing(d, "locked_vp", None);
     s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
@@ -258,28 +265,21 @@ fn test_orbit_axis_inversion() {
     assert!(
         cam1.azimuth < cam0.azimuth || (cam0.azimuth - cam1.azimuth).abs() > std::f64::consts::PI,
         "Arrastre a la derecha (+dx) debe reducir el azimut: cam0={}, cam1={}",
-        cam0.azimuth, cam1.azimuth
+        cam0.azimuth,
+        cam1.azimuth
     );
 
     // Arrastre vertical hacia abajo (+dy): debe aumentar elevación (mirar hacia arriba)
     let el0 = cam1.elevation;
     s.orbit_step(0.0, 50.0).unwrap();
     let cam2 = s.camera();
-    assert!(
-        cam2.elevation > el0,
-        "Arrastre hacia abajo (+dy) debe aumentar la elevación: el0={}, el1={}",
-        el0, cam2.elevation
-    );
+    assert!(cam2.elevation > el0, "Arrastre hacia abajo (+dy) debe aumentar la elevación: el0={}, el1={}", el0, cam2.elevation);
 
     // Arrastre vertical hacia arriba (-dy): debe disminuir elevación
     let el1 = cam2.elevation;
     s.orbit_step(0.0, -50.0).unwrap();
     let cam3 = s.camera();
-    assert!(
-        cam3.elevation < el1,
-        "Arrastre hacia arriba (-dy) debe disminuir la elevación: el1={}, el2={}",
-        el1, cam3.elevation
-    );
+    assert!(cam3.elevation < el1, "Arrastre hacia arriba (-dy) debe disminuir la elevación: el1={}, el2={}", el1, cam3.elevation);
 }
 
 #[test]
@@ -380,7 +380,7 @@ fn test_orbit_sensitivity_open_zoomed_and_zoom_window() {
 #[test]
 fn test_virtual_cursor_modular_wrapping() {
     use cadcraft_ui_egui::canvas::wrap_virtual_cursor_pos;
-    use egui::{Rect, Pos2};
+    use egui::{Pos2, Rect};
 
     let rect = Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(300.0, 200.0));
     // w = 200.0, h = 100.0
@@ -497,7 +497,10 @@ fn test_sensitivity_template_init_incremental_zoom_and_tiled_viewports() {
 
     // Volver a activar tile 0: debe restaurar ref_tile0 (~40), NO reinicializarla a su view.height (~20)
     s.activate_tile(0).unwrap();
-    assert!((s.state().unwrap().ref_height - ref_tile0).abs() < 1e-6, "Re-activar tile 0 debe restaurar su ref_height (~40), no su view.height (~20)");
+    assert!(
+        (s.state().unwrap().ref_height - ref_tile0).abs() < 1e-6,
+        "Re-activar tile 0 debe restaurar su ref_height (~40), no su view.height (~20)"
+    );
 }
 
 #[test]
@@ -537,10 +540,7 @@ fn test_virtual_cursor_relative_lock_no_alternation_and_doc_switch_release() {
             app.ui(ui);
         });
         out.textures_delta.clear();
-        out.viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .map(|v| v.commands.clone())
-            .unwrap_or_default()
+        out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default()
     };
 
     // Frame inicial de layout
@@ -561,10 +561,7 @@ fn test_virtual_cursor_relative_lock_no_alternation_and_doc_switch_release() {
     );
     let vnav1 = app.canvas.virtual_nav.expect("Debe activarse virtual_nav al pulsar botón central");
     assert_eq!(vnav1.anchor_pos, start_pt);
-    assert!(
-        cmds1.iter().any(|c| matches!(c, egui::ViewportCommand::CursorVisible(false))),
-        "El frame de inicio debe enviar CursorVisible(false)"
-    );
+    assert!(cmds1.iter().any(|c| matches!(c, egui::ViewportCommand::CursorVisible(false))), "El frame de inicio debe enviar CursorVisible(false)");
     assert!(
         cmds1.iter().any(|c| matches!(c, egui::ViewportCommand::CursorPosition(p) if *p == start_pt)),
         "El frame de inicio debe enviar CursorPosition(anchor_pos) para activar el bloqueo en XWayland/X11"
@@ -577,30 +574,22 @@ fn test_virtual_cursor_relative_lock_no_alternation_and_doc_switch_release() {
     }
 
     // Frame 2: llega evento relativo MouseMoved(30, 20) Y también PointerMoved absoluto distinto
-    let cmds2 = run_frame(
-        &mut app,
-        vec![
-            Event::PointerMoved(start_pt + egui::vec2(100.0, 100.0)),
-            Event::MouseMoved(egui::vec2(30.0, 20.0)),
-        ],
-        true,
-        false,
-    );
+    let cmds2 =
+        run_frame(&mut app, vec![Event::PointerMoved(start_pt + egui::vec2(100.0, 100.0)), Event::MouseMoved(egui::vec2(30.0, 20.0))], true, false);
     let vnav2 = app.canvas.virtual_nav.expect("virtual_nav activo");
     assert!(vnav2.using_relative, "Tras recibir MouseMoved debe fijar using_relative = true");
-    assert_eq!(vnav2.virtual_pos, start_pt + egui::vec2(30.0, 20.0), "Solo debe contar el delta relativo (30, 20), sin doble conteo con PointerMoved");
+    assert_eq!(
+        vnav2.virtual_pos,
+        start_pt + egui::vec2(30.0, 20.0),
+        "Solo debe contar el delta relativo (30, 20), sin doble conteo con PointerMoved"
+    );
     assert!(
         cmds2.iter().any(|c| matches!(c, egui::ViewportCommand::CursorPosition(p) if *p == start_pt)),
         "Cada frame con MouseMoved debe reanclar el puntero del SO en anchor_pos"
     );
 
     // Frame 3: frame sin MouseMoved pero con PointerMoved -> debe aportar delta cero (no alternar a absoluto)
-    let _ = run_frame(
-        &mut app,
-        vec![Event::PointerMoved(start_pt + egui::vec2(250.0, 250.0))],
-        true,
-        false,
-    );
+    let _ = run_frame(&mut app, vec![Event::PointerMoved(start_pt + egui::vec2(250.0, 250.0))], true, false);
     let vnav3 = app.canvas.virtual_nav.expect("virtual_nav sigue activo");
     assert_eq!(vnav3.virtual_pos, start_pt + egui::vec2(30.0, 20.0), "Un frame sin MouseMoved con using_relative activo debe aportar delta 0");
 
@@ -717,34 +706,25 @@ fn test_regressions_cursor_policy_and_navigation_restoration() {
     use cadcraft_ui_egui::{CadApp, Services};
     use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 
-    let run_frame_full = |app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>, focused: bool| -> (Vec<egui::ViewportCommand>, egui::CursorIcon) {
-        let mut viewports = egui::ViewportIdMap::default();
-        viewports.insert(
-            egui::ViewportId::ROOT,
-            egui::ViewportInfo {
-                focused: Some(focused),
+    let run_frame_full =
+        |app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>, focused: bool| -> (Vec<egui::ViewportCommand>, egui::CursorIcon) {
+            let mut viewports = egui::ViewportIdMap::default();
+            viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { focused: Some(focused), ..Default::default() });
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                focused,
+                viewports,
+                events,
                 ..Default::default()
-            },
-        );
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))),
-            focused,
-            viewports,
-            events,
-            ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            });
+            out.textures_delta.clear();
+            let cmds = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default();
+            (cmds, out.platform_output.cursor_icon)
         };
-        let mut out = ctx.run_ui(raw, |ui| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        });
-        out.textures_delta.clear();
-        let cmds = out
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .map(|v| v.commands.clone())
-            .unwrap_or_default();
-        (cmds, out.platform_output.cursor_icon)
-    };
 
     // 1. Paso por ResizeVertical -> canvas con cursor None -> órbita -> liberación
     {
@@ -777,9 +757,7 @@ fn test_regressions_cursor_policy_and_navigation_restoration() {
         let (cmds_start, _) = run_frame_full(
             &mut app,
             &ctx,
-            vec![
-                Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::SHIFT },
-            ],
+            vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::SHIFT }],
             true,
         );
         assert!(app.canvas.virtual_nav.is_some(), "virtual_nav activado");
@@ -789,9 +767,7 @@ fn test_regressions_cursor_policy_and_navigation_restoration() {
         let (cmds_rel, icon_rel) = run_frame_full(
             &mut app,
             &ctx,
-            vec![
-                Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::SHIFT },
-            ],
+            vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::SHIFT }],
             true,
         );
         assert!(app.canvas.virtual_nav.is_none(), "virtual_nav liberado");
@@ -834,9 +810,7 @@ fn test_regressions_cursor_policy_and_navigation_restoration() {
         let _ = run_frame_full(
             &mut app,
             &ctx,
-            vec![
-                Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::SHIFT },
-            ],
+            vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::SHIFT }],
             true,
         );
         assert!(app.canvas.virtual_nav.is_some());
@@ -845,9 +819,7 @@ fn test_regressions_cursor_policy_and_navigation_restoration() {
         let (cmds_rel, icon_rel) = run_frame_full(
             &mut app,
             &ctx,
-            vec![
-                Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::SHIFT },
-            ],
+            vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::SHIFT }],
             true,
         );
         assert!(app.canvas.virtual_nav.is_none());
@@ -874,9 +846,7 @@ fn test_regressions_cursor_policy_and_navigation_restoration() {
         let (cmds_start, _) = run_frame_full(
             &mut app,
             &ctx,
-            vec![
-                Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::SHIFT },
-            ],
+            vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::SHIFT }],
             true,
         );
         assert!(app.canvas.virtual_nav.is_some());
@@ -886,9 +856,7 @@ fn test_regressions_cursor_policy_and_navigation_restoration() {
         let (cmds_rel, icon_rel) = run_frame_full(
             &mut app,
             &ctx,
-            vec![
-                Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::SHIFT },
-            ],
+            vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::SHIFT }],
             true,
         );
         assert!(app.canvas.virtual_nav.is_none());
@@ -971,7 +939,12 @@ fn test_regressions_cursor_policy_and_navigation_restoration() {
         assert_eq!(icon_esc, egui::CursorIcon::None, "Sobre el canvas el cursor es None tras Escape");
         assert!(!cmds_esc.iter().any(|c| matches!(c, egui::ViewportCommand::CursorVisible(true))));
         // Limpiar botón
-        let _ = run_frame_full(&mut app, &ctx, vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE }], true);
+        let _ = run_frame_full(
+            &mut app,
+            &ctx,
+            vec![Event::PointerButton { pos: center, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE }],
+            true,
+        );
 
         // 5b. Pérdida de foco durante órbita
         let _ = run_frame_full(
@@ -990,4 +963,3 @@ fn test_regressions_cursor_policy_and_navigation_restoration() {
         assert!(cmds_unfocus.iter().any(|c| matches!(c, egui::ViewportCommand::CursorGrab(egui::viewport::CursorGrab::None))));
     }
 }
-

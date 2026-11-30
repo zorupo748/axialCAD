@@ -48,16 +48,10 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         return;
     }
 
-    let mut st = ctx.data_mut(|d| d.get_temp::<State>(state_id())).unwrap_or_else(|| State {
-        handle: h,
-        text: current_val.clone(),
-    });
+    let mut st = ctx.data_mut(|d| d.get_temp::<State>(state_id())).unwrap_or_else(|| State { handle: h, text: current_val.clone() });
 
     if st.handle != h {
-        st = State {
-            handle: h,
-            text: current_val,
-        };
+        st = State { handle: h, text: current_val };
     }
 
     let t = Tokens::get();
@@ -75,46 +69,35 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     let mut apply = false;
     let mut cancel = false;
 
-    egui::Area::new(egui::Id::new("singleline_text_editor_area"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .show(ctx, |ui| {
-            egui::Frame::NONE
-                .fill(t.panel)
-                .stroke(Stroke::new(1.5, t.accent))
-                .inner_margin(egui::Margin::same(6))
-                .corner_radius(3)
-                .show(ui, |ui| {
-                    ui.set_width(box_w);
-                    ui.vertical(|ui| {
-                        let te_id = ui.id().with("inplace_text_edit");
-                        let edit = egui::TextEdit::singleline(&mut st.text)
-                            .id(te_id)
-                            .font(crate::theme::body())
-                            .desired_width(box_w);
-                        let resp = ui.add(edit);
-                        if !resp.has_focus() && !ui.memory(|m| m.has_focus(te_id)) {
-                            resp.request_focus();
-                        }
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            apply = true;
-                        }
+    egui::Area::new(egui::Id::new("singleline_text_editor_area")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+        egui::Frame::NONE.fill(t.panel).stroke(Stroke::new(1.5, t.accent)).inner_margin(egui::Margin::same(6)).corner_radius(3).show(ui, |ui| {
+            ui.set_width(box_w);
+            ui.vertical(|ui| {
+                let te_id = ui.id().with("inplace_text_edit");
+                let edit = egui::TextEdit::singleline(&mut st.text).id(te_id).font(crate::theme::body()).desired_width(box_w);
+                let resp = ui.add(edit);
+                if !resp.has_focus() && !ui.memory(|m| m.has_focus(te_id)) {
+                    resp.request_focus();
+                }
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    apply = true;
+                }
 
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            if ui.button(RichText::new(crate::tl!("OK")).strong()).clicked() {
-                                apply = true;
-                            }
-                            if ui.button(crate::tl!("Cancel")).clicked() {
-                                cancel = true;
-                            }
-                            ui.add_space(4.0);
-                            let hint = crate::tl!("Enter to apply • Esc to cancel");
-                            ui.label(RichText::new(hint).small().color(t.text_dim));
-                        });
-                    });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new(crate::tl!("OK")).strong()).clicked() {
+                        apply = true;
+                    }
+                    if ui.button(crate::tl!("Cancel")).clicked() {
+                        cancel = true;
+                    }
+                    ui.add_space(4.0);
+                    let hint = crate::tl!("Enter to apply • Esc to cancel");
+                    ui.label(RichText::new(hint).small().color(t.text_dim));
                 });
+            });
         });
+    });
 
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         cancel = true;

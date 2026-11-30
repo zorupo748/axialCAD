@@ -36,20 +36,12 @@ pub const DISPLAY_BUILTIN_FONT: &str = "axialCAD Stroke";
 
 /// Format a font name for user-facing display.
 pub fn display_font_name(name: &str) -> &str {
-    if name.eq_ignore_ascii_case(BUILTIN_FONT) || name.eq_ignore_ascii_case(DISPLAY_BUILTIN_FONT) {
-        DISPLAY_BUILTIN_FONT
-    } else {
-        name
-    }
+    if name.eq_ignore_ascii_case(BUILTIN_FONT) || name.eq_ignore_ascii_case(DISPLAY_BUILTIN_FONT) { DISPLAY_BUILTIN_FONT } else { name }
 }
 
 /// Normalize any input font name or alias to its canonical internal name.
 pub fn canonical_font_name(name: &str) -> &str {
-    if name.eq_ignore_ascii_case(DISPLAY_BUILTIN_FONT) || name.eq_ignore_ascii_case(BUILTIN_FONT) {
-        BUILTIN_FONT
-    } else {
-        name
-    }
+    if name.eq_ignore_ascii_case(DISPLAY_BUILTIN_FONT) || name.eq_ignore_ascii_case(BUILTIN_FONT) { BUILTIN_FONT } else { name }
 }
 
 /// One laid-out run of text: strokes in local coordinates (baseline at y = 0, x from 0).

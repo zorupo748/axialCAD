@@ -269,30 +269,14 @@ fn stroke_font_alias_persists_and_reimports_as_canonical() {
     let mut d = Drawing::new_metric();
 
     // 1. Style using historical CADCraft Stroke
-    d.text_styles.push(TextStyle {
-        name: "HistoricStyle".into(),
-        font: "CADCraft Stroke".into(),
-        ..TextStyle::default()
-    });
+    d.text_styles.push(TextStyle { name: "HistoricStyle".into(), font: "CADCraft Stroke".into(), ..TextStyle::default() });
 
     // 2. Style using new axialCAD Stroke alias directly in the model
-    d.text_styles.push(TextStyle {
-        name: "AliasStyle".into(),
-        font: "axialCAD Stroke".into(),
-        ..TextStyle::default()
-    });
+    d.text_styles.push(TextStyle { name: "AliasStyle".into(), font: "axialCAD Stroke".into(), ..TextStyle::default() });
 
     // 3. Controls: foreign fonts should NOT be normalized
-    d.text_styles.push(TextStyle {
-        name: "ForeignStyle".into(),
-        font: "Arial".into(),
-        ..TextStyle::default()
-    });
-    d.text_styles.push(TextStyle {
-        name: "ShxStyle".into(),
-        font: "romans.shx".into(),
-        ..TextStyle::default()
-    });
+    d.text_styles.push(TextStyle { name: "ForeignStyle".into(), font: "Arial".into(), ..TextStyle::default() });
+    d.text_styles.push(TextStyle { name: "ShxStyle".into(), font: "romans.shx".into(), ..TextStyle::default() });
 
     let dxf = write_dxf(&d);
     let groups = groups(&dxf);
@@ -308,9 +292,7 @@ fn stroke_font_alias_persists_and_reimports_as_canonical() {
         let mut xdata_font = None;
         let mut i = start;
         while i + 2 < groups.len() {
-            if groups[i].0 == 1001 && groups[i].1 == "CADCRAFT"
-                && groups[i + 1].0 == 1000 && groups[i + 1].1 == "FONT"
-                && groups[i + 2].0 == 1000 {
+            if groups[i].0 == 1001 && groups[i].1 == "CADCRAFT" && groups[i + 1].0 == 1000 && groups[i + 1].1 == "FONT" && groups[i + 2].0 == 1000 {
                 xdata_font = Some(groups[i + 2].1.as_str());
                 break;
             }

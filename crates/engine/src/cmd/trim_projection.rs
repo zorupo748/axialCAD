@@ -1,6 +1,8 @@
 //! Intersections for direct TRIM picks and direct LINE extension.
 use cadcraft_doc::{Entity, EntityKind};
-use cadcraft_geom::{Arc, Circle, Line, Mat4, Polyline, Segment, TAU, Vec2, Vec3, circle_circle, intersect_ext, line_circle, line_line_infinite, norm_angle};
+use cadcraft_geom::{
+    Arc, Circle, Line, Mat4, Polyline, Segment, TAU, Vec2, Vec3, circle_circle, intersect_ext, line_circle, line_line_infinite, norm_angle,
+};
 
 use crate::{EngineError, Result, Session};
 
@@ -71,10 +73,7 @@ impl Round {
 
     fn contains(self, p: Vec3, tol: f64) -> bool {
         let q = self.local(p);
-        if !p.is_finite()
-            || ((p - self.center).dot(self.normal)).abs() > tol
-            || (q.len() - self.radius).abs() > tol
-        {
+        if !p.is_finite() || ((p - self.center).dot(self.normal)).abs() > tol || (q.len() - self.radius).abs() > tol {
             return false;
         }
         let Some((a, b)) = self.sweep else { return true };
@@ -123,14 +122,18 @@ impl Round {
                 return Vec::new();
             }
             circle_circle(&Circle::new(Vec2::ZERO, self.radius), &Circle::new(self.local(other.center), other.radius))
-                .into_iter().map(|p| self.point(p)).collect()
+                .into_iter()
+                .map(|p| self.point(p))
+                .collect()
         } else {
             // Use the point on the planes' intersection closest to the target center.
             let across = axis.cross(self.normal).normalized();
             let a = self.center + across * (offset / across.dot(other.normal));
             let b = a + axis.normalized() * self.radius;
             line_circle(&Line::new(self.local(a), self.local(b)), &Circle::new(Vec2::ZERO, self.radius))
-                .into_iter().map(|(p, _)| self.point(p)).collect()
+                .into_iter()
+                .map(|(p, _)| self.point(p))
+                .collect()
         };
         points.into_iter().filter(|&p| self.contains(p, tol) && other.contains(p, tol)).collect()
     }
@@ -159,9 +162,9 @@ fn physical_cutters(s: &Session, edges: Edges, entity: &Entity) -> Result<Vec<Cu
         }
         match &e.kind {
             EntityKind::Line(l) => out.push(Cutter::Line(SpatialLine { a: l.a, b: l.b, before: edges.implied, after: edges.implied })),
-            EntityKind::Ray(l) | EntityKind::XLine(l) => out.push(Cutter::Line(SpatialLine {
-                a: l.base, b: l.base + l.dir, before: matches!(e.kind, EntityKind::XLine(_)), after: true,
-            })),
+            EntityKind::Ray(l) | EntityKind::XLine(l) => {
+                out.push(Cutter::Line(SpatialLine { a: l.base, b: l.base + l.dir, before: matches!(e.kind, EntityKind::XLine(_)), after: true }))
+            }
             EntityKind::Polyline3d(p) => {
                 out.extend(p.path_3d().windows(2).filter_map(|pair| {
                     let [a, b] = pair else { return None };
@@ -178,16 +181,18 @@ fn physical_cutters(s: &Session, edges: Edges, entity: &Entity) -> Result<Vec<Cu
                     let after = edges.implied && !p.closed && i + 1 == count;
                     out.push(match segment {
                         Segment::Line(l) => Cutter::Line(SpatialLine { a: lift(l.a), b: lift(l.b), before, after }),
-                        Segment::Arc { arc, .. } => Cutter::Round(Round::new(lift(arc.center), arc.radius, normal,
-                            if before || after { None } else { Some((arc.start, arc.end)) })),
+                        Segment::Arc { arc, .. } => Cutter::Round(Round::new(
+                            lift(arc.center),
+                            arc.radius,
+                            normal,
+                            if before || after { None } else { Some((arc.start, arc.end)) },
+                        )),
                     });
                 }
             }
             // Reuse the planar cutter approximation for these curves only when their
             // geometry provides a known horizontal WCS plane.
-            EntityKind::Ellipse(ellipse)
-                if e.common.extrusion.near(Vec3::Z, REL_TOL) && ellipse.major.z == 0.0 =>
-            {
+            EntityKind::Ellipse(ellipse) if e.common.extrusion.near(Vec3::Z, REL_TOL) && ellipse.major.z == 0.0 => {
                 planar_curve_cutters(e, ellipse.center.z, &mut out);
             }
             EntityKind::Spline(_) if e.common.extrusion.near(Vec3::Z, REL_TOL) => {

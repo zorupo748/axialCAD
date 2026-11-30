@@ -315,6 +315,7 @@ pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
     config_dir_from_env(std::env::consts::OS, |k| std::env::var_os(k))
 }
 
+#[cfg(test)]
 pub(crate) fn config_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
     config_dir_from_env(std::env::consts::OS, var)
 }
@@ -345,11 +346,7 @@ pub(crate) fn config_dir_from_env(platform: &str, var: impl Fn(&str) -> Option<s
 
     // If recognizable configuration exists in legacy and primary has no user configuration,
     // use legacy (no automatic migration). Clean installs use primary.
-    if has_existing_config(&legacy, true) && !has_existing_config(&primary, false) {
-        Some(legacy)
-    } else {
-        Some(primary)
-    }
+    if has_existing_config(&legacy, true) && !has_existing_config(&primary, false) { Some(legacy) } else { Some(primary) }
 }
 
 const APP_ID: &str = "ai.storyteller.cadcraft";
@@ -480,9 +477,7 @@ fn main() -> eframe::Result {
     // native surface integration.
     #[cfg(all(unix, not(target_os = "macos")))]
     if std::env::var_os("CADCRAFT_X11").is_some()
-        || (std::env::var_os("DISPLAY").is_some()
-            && std::env::var_os("WAYLAND_DISPLAY").is_none()
-            && std::env::var_os("CADCRAFT_WAYLAND").is_none())
+        || (std::env::var_os("DISPLAY").is_some() && std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("CADCRAFT_WAYLAND").is_none())
     {
         options.event_loop_builder = Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
@@ -613,7 +608,8 @@ pub(crate) fn should_create_initial_drawing(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_startup, config_dir_from, control_flag, control_port_from, filters_for_save, follow_desktop, should_create_initial_drawing, version_string,
+        apply_startup, config_dir_from, control_flag, control_port_from, filters_for_save, follow_desktop, should_create_initial_drawing,
+        version_string,
     };
     use cadcraft_engine::Session;
     use cadcraft_ui_egui::{CadApp, Services};
@@ -683,19 +679,10 @@ mod tests {
         let non_existent_base = format!("/tmp/nonexistent-test-{}", std::process::id());
         let xdg = format!("{non_existent_base}/x");
         let home = format!("{non_existent_base}/u");
-        assert_eq!(
-            config_dir_from(env(&[("XDG_CONFIG_HOME", &xdg), ("HOME", &home)])),
-            Some(PathBuf::from(format!("{xdg}/axialcad")))
-        );
-        assert_eq!(
-            config_dir_from(env(&[("HOME", &home)])),
-            Some(PathBuf::from(format!("{home}/.config/axialcad")))
-        );
+        assert_eq!(config_dir_from(env(&[("XDG_CONFIG_HOME", &xdg), ("HOME", &home)])), Some(PathBuf::from(format!("{xdg}/axialcad"))));
+        assert_eq!(config_dir_from(env(&[("HOME", &home)])), Some(PathBuf::from(format!("{home}/.config/axialcad"))));
         // The XDG spec says a relative XDG_CONFIG_HOME is ignored.
-        assert_eq!(
-            config_dir_from(env(&[("XDG_CONFIG_HOME", "rel"), ("HOME", &home)])),
-            Some(PathBuf::from(format!("{home}/.config/axialcad")))
-        );
+        assert_eq!(config_dir_from(env(&[("XDG_CONFIG_HOME", "rel"), ("HOME", &home)])), Some(PathBuf::from(format!("{home}/.config/axialcad"))));
     }
 
     #[test]
@@ -777,20 +764,14 @@ mod tests {
     #[test]
     fn macos_uses_application_support() {
         let home = format!("/tmp/nonexistent-mac-{}", std::process::id());
-        assert_eq!(
-            config_dir_from(env(&[("HOME", &home)])),
-            Some(PathBuf::from(format!("{home}/Library/Application Support/axialCAD")))
-        );
+        assert_eq!(config_dir_from(env(&[("HOME", &home)])), Some(PathBuf::from(format!("{home}/Library/Application Support/axialCAD"))));
     }
 
     #[cfg(windows)]
     #[test]
     fn windows_uses_appdata() {
         let appdata = format!("C:\\nonexistent-win-{}", std::process::id());
-        assert_eq!(
-            config_dir_from(env(&[("APPDATA", &appdata)])),
-            Some(PathBuf::from(format!("{appdata}\\axialCAD")))
-        );
+        assert_eq!(config_dir_from(env(&[("APPDATA", &appdata)])), Some(PathBuf::from(format!("{appdata}\\axialCAD"))));
     }
 
     /// View ▸ Theme ▸ System on Linux: winit reports no theme, so the desktop's answer stands in;

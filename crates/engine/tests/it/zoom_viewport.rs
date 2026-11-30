@@ -119,7 +119,7 @@ fn pan_in_a_locked_viewport_moves_sheet_without_changing_viewport_or_exploding_z
     s.execute("viewport.set", &json!({"handle": h, "locked": true})).unwrap();
 
     let vp_before = viewport(&s, &h);
-    assert_eq!(vp_before.locked, true);
+    assert!(vp_before.locked);
     assert!((vp_before.view_height - vp_before.height / 0.02).abs() < 1e-9);
     let paper_before = s.state().unwrap().paper_view();
 

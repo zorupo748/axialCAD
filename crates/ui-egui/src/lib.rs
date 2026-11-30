@@ -25,8 +25,8 @@ pub mod dialogs;
 pub mod docking;
 pub mod hatchdlg;
 mod mtext_editor;
-mod text_editor;
 pub mod spacemouse;
+mod text_editor;
 // The External References palette.
 pub mod xrefs;
 
@@ -900,10 +900,7 @@ impl CadApp {
                 let t0 = std::time::Instant::now();
                 let max_lines_per_frame = 25;
                 let mut lines_executed = 0;
-                while self.session.in_script
-                    && lines_executed < max_lines_per_frame
-                    && t0.elapsed() < std::time::Duration::from_millis(5)
-                {
+                while self.session.in_script && lines_executed < max_lines_per_frame && t0.elapsed() < std::time::Duration::from_millis(5) {
                     lines_executed += 1;
                     let file_name = self.session.script_runner.as_ref().map(|r| r.name.clone()).unwrap_or_else(|| "<script>".into());
                     match self.session.step_script() {
@@ -919,13 +916,16 @@ impl CadApp {
                             break;
                         }
                         cadcraft_engine::ScriptStep::EofPending { line, total: _, command } => {
-                            let msg = format!("Script '{file_name}' ended at EOF with command '{command}' awaiting input at line {line} (partial changes may have been applied)");
+                            let msg = format!(
+                                "Script '{file_name}' ended at EOF with command '{command}' awaiting input at line {line} (partial changes may have been applied)"
+                            );
                             self.session.echo(msg.clone());
                             self.set_status(msg);
                             break;
                         }
                         cadcraft_engine::ScriptStep::Error { line, total: _, line_text, error } => {
-                            let msg = format!("Script '{file_name}' error at line {line}: '{line_text}' — {error} (partial changes may have been applied)");
+                            let msg =
+                                format!("Script '{file_name}' error at line {line}: '{line_text}' — {error} (partial changes may have been applied)");
                             self.session.echo(msg.clone());
                             self.set_status(msg);
                             break;

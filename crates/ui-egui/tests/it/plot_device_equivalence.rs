@@ -1,11 +1,11 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use cadcraft_doc::{Drawing, Layout, PageSetup};
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui_kittest::Harness;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -26,11 +26,7 @@ fn setup_io() {
                 _ => None,
             };
             let landscape = opts.get("landscape").and_then(Value::as_bool).or_else(|| page.as_ref().map(|p| p.landscape)).unwrap_or(false);
-            let media_box = if landscape {
-                "/MediaBox [ 0 0 841.89 595.27 ]"
-            } else {
-                "/MediaBox [ 0 0 595.27 841.89 ]"
-            };
+            let media_box = if landscape { "/MediaBox [ 0 0 841.89 595.27 ]" } else { "/MediaBox [ 0 0 595.27 841.89 ]" };
             Ok(format!("%PDF-1.4\n{media_box}\n%%EOF").into_bytes())
         }),
     });
@@ -81,7 +77,7 @@ fn test_plot_dialog_shows_equivalence_notice_and_stb_warning() {
     let doc = app.session.doc().unwrap();
     let page = doc.layout("Formato A4 vertical").unwrap().page.clone();
     assert_eq!(page.device, "Trazador PDF.pc3");
-    assert_eq!(page.landscape, false);
+    assert!(!page.landscape);
     assert_eq!(page.margins_mm, [0.0, 0.0, 0.0, 0.0]);
     assert_eq!(page.width_mm, 210.0);
     assert_eq!(page.height_mm, 297.0);
@@ -115,12 +111,17 @@ fn test_export_a4_vertical_and_horizontal_exact_geometry() {
     app.run("layout.set", json!({ "name": "Formato A4 vertical" })).unwrap();
     let path_v = std::env::temp_dir().join("cadcraft_test_v.pdf").to_string_lossy().to_string();
 
-    let r_v = app.run("plot", json!({
-        "layout": "Formato A4 vertical",
-        "device": "Trazador PDF.pc3",
-        "deviceEquivalent": "pdf",
-        "path": path_v,
-    })).unwrap();
+    let r_v = app
+        .run(
+            "plot",
+            json!({
+                "layout": "Formato A4 vertical",
+                "device": "Trazador PDF.pc3",
+                "deviceEquivalent": "pdf",
+                "path": path_v,
+            }),
+        )
+        .unwrap();
 
     assert_eq!(r_v["layout"], "Formato A4 vertical");
     assert!(r_v["warning"].as_str().unwrap().contains("custom_styles.stb"), "warning must report unavailable STB table");
@@ -135,12 +136,17 @@ fn test_export_a4_vertical_and_horizontal_exact_geometry() {
     app.run("layout.set", json!({ "name": "Formato A4 horizontal" })).unwrap();
     let path_h = std::env::temp_dir().join("cadcraft_test_h.pdf").to_string_lossy().to_string();
 
-    let r_h = app.run("plot", json!({
-        "layout": "Formato A4 horizontal",
-        "device": "Trazador PDF.pc3",
-        "deviceEquivalent": "pdf",
-        "path": path_h,
-    })).unwrap();
+    let r_h = app
+        .run(
+            "plot",
+            json!({
+                "layout": "Formato A4 horizontal",
+                "device": "Trazador PDF.pc3",
+                "deviceEquivalent": "pdf",
+                "path": path_h,
+            }),
+        )
+        .unwrap();
 
     assert_eq!(r_h["layout"], "Formato A4 horizontal");
     let bytes_h = std::fs::read(&path_h).unwrap();
@@ -159,12 +165,17 @@ fn test_defpoints_and_paper_scale_and_property_preservation() {
 
     let path_pdf = std::env::temp_dir().join("cadcraft_test_scale.pdf").to_string_lossy().to_string();
 
-    let r = app.run("plot", json!({
-        "layout": "Formato A4 vertical",
-        "device": "Trazador PDF.pc3",
-        "deviceEquivalent": "pdf",
-        "path": path_pdf,
-    })).unwrap();
+    let r = app
+        .run(
+            "plot",
+            json!({
+                "layout": "Formato A4 vertical",
+                "device": "Trazador PDF.pc3",
+                "deviceEquivalent": "pdf",
+                "path": path_pdf,
+            }),
+        )
+        .unwrap();
     assert!(r["bytes"].as_u64().unwrap() > 0);
     let _ = std::fs::remove_file(&path_pdf);
 
@@ -173,7 +184,7 @@ fn test_defpoints_and_paper_scale_and_property_preservation() {
     let page = doc.layout("Formato A4 vertical").unwrap().page.clone();
     assert_eq!(page.device, "Trazador PDF.pc3");
     assert_eq!(page.plot_style_table, "custom_styles.stb");
-    assert_eq!(page.landscape, false);
+    assert!(!page.landscape);
     assert_eq!(page.margins_mm, [0.0, 0.0, 0.0, 0.0]);
     assert_eq!(page.scale, 1.0);
 }
@@ -187,12 +198,7 @@ fn test_stylesmanager_import_json_workflow_and_warning_lifecycle() {
     let picked_file = Rc::new(RefCell::new(None::<String>));
     let picked_file_clone = picked_file.clone();
 
-    let services = Services {
-        pick_open: Some(Box::new(move |_dir| {
-            picked_file_clone.borrow().clone()
-        })),
-        ..Services::default()
-    };
+    let services = Services { pick_open: Some(Box::new(move |_dir| picked_file_clone.borrow().clone())), ..Services::default() };
 
     let mut app = CadApp::new(Session::new(), services);
     let d = create_test_drawing_with_layouts();
@@ -200,11 +206,16 @@ fn test_stylesmanager_import_json_workflow_and_warning_lifecycle() {
     app.run("layout.set", json!({ "name": "Formato A4 vertical" })).unwrap();
 
     // 1. Initial state: warning must appear because custom_styles.stb is not yet loaded
-    let r_init = app.run("plot", json!({
-        "layout": "Formato A4 vertical",
-        "deviceEquivalent": "pdf",
-        "path": "/tmp/test_init_warn.pdf"
-    })).unwrap();
+    let r_init = app
+        .run(
+            "plot",
+            json!({
+                "layout": "Formato A4 vertical",
+                "deviceEquivalent": "pdf",
+                "path": "/tmp/test_init_warn.pdf"
+            }),
+        )
+        .unwrap();
     assert!(r_init["warning"].as_str().unwrap().contains("custom_styles.stb"));
     let _ = std::fs::remove_file("/tmp/test_init_warn.pdf");
 
@@ -232,7 +243,7 @@ fn test_stylesmanager_import_json_workflow_and_warning_lifecycle() {
     let invalid_json_path = std::env::temp_dir().join("invalid_table.json");
     std::fs::write(&invalid_json_path, b"not json content").unwrap();
     *picked_file.borrow_mut() = Some(invalid_json_path.to_string_lossy().to_string());
-    
+
     // Simulate clicking Import JSON via dialog action
     let r_err = h.state_mut().run("stylesmanager", json!({ "action": "load", "path": invalid_json_path.to_string_lossy() }));
     assert!(r_err.is_err(), "Must return error for invalid file");
@@ -280,11 +291,17 @@ fn test_stylesmanager_import_json_workflow_and_warning_lifecycle() {
 
     // 3. Warning MUST now disappear upon plotting!
     let path_after = test_dir.join("test_after_warn.pdf");
-    let r_plot_loaded = h.state_mut().run("plot", json!({
-        "layout": "Formato A4 vertical",
-        "deviceEquivalent": "pdf",
-        "path": path_after.to_str().unwrap()
-    })).unwrap();
+    let r_plot_loaded = h
+        .state_mut()
+        .run(
+            "plot",
+            json!({
+                "layout": "Formato A4 vertical",
+                "deviceEquivalent": "pdf",
+                "path": path_after.to_str().unwrap()
+            }),
+        )
+        .unwrap();
     assert!(r_plot_loaded.get("warning").is_none(), "Warning must disappear once custom_styles.stb is resolved!");
     let _ = std::fs::remove_file(&path_after);
     let _ = std::fs::remove_dir_all(&test_dir);

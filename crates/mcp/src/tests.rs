@@ -371,18 +371,11 @@ fn read_only_blocks_mutating_tools_without_backend_invocation() {
         let r = call(&mut s, 100 + i as u64, "tools/call", json!({"name": name, "arguments": args}));
         assert_eq!(r["error"]["code"], -32602, "expected -32602 for tool `{name}`: {r}");
         let msg = r["error"]["message"].as_str().unwrap();
-        assert!(
-            msg.contains("disabled in read-only mode") || msg.contains("unknown tool"),
-            "unexpected error message for `{name}`: {msg}"
-        );
+        assert!(msg.contains("disabled in read-only mode") || msg.contains("unknown tool"), "unexpected error message for `{name}`: {msg}");
     }
 
     // Crucial security evidence: the backend received ZERO invocations.
-    assert_eq!(
-        spy_calls.lock().unwrap().len(),
-        0,
-        "backend must not be invoked for any denied tool"
-    );
+    assert_eq!(spy_calls.lock().unwrap().len(), 0, "backend must not be invoked for any denied tool");
 }
 
 /// render and screenshot with path are rejected before reaching backend; smuggling parameters are blocked.
@@ -473,21 +466,9 @@ fn read_only_tools_include_annotations() {
     for t in tools_ro {
         let name = t["name"].as_str().unwrap();
         let ann = &t["annotations"];
-        assert_eq!(
-            ann["readOnlyHint"],
-            json!(true),
-            "tool `{name}` must have readOnlyHint: true in read-only mode"
-        );
-        assert_eq!(
-            ann["destructiveHint"],
-            json!(false),
-            "tool `{name}` must have destructiveHint: false in read-only mode"
-        );
-        assert_eq!(
-            ann["openWorldHint"],
-            json!(false),
-            "tool `{name}` must have openWorldHint: false in read-only mode"
-        );
+        assert_eq!(ann["readOnlyHint"], json!(true), "tool `{name}` must have readOnlyHint: true in read-only mode");
+        assert_eq!(ann["destructiveHint"], json!(false), "tool `{name}` must have destructiveHint: false in read-only mode");
+        assert_eq!(ann["openWorldHint"], json!(false), "tool `{name}` must have openWorldHint: false in read-only mode");
     }
 
     // In full mode (read_only = false), render and screenshot allow path and must not declare readOnlyHint: true
@@ -505,16 +486,10 @@ fn sha256_canonical_vectors() {
     use crate::tools::sha256_hex;
 
     // 1. Empty string
-    assert_eq!(
-        sha256_hex(b""),
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    );
+    assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 
     // 2. Standard NIST vector "abc"
-    assert_eq!(
-        sha256_hex(b"abc"),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
+    assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 
     // 3. Multi-block entry (448 bits / 56 bytes limit and multi-block input)
     assert_eq!(
@@ -525,32 +500,20 @@ fn sha256_canonical_vectors() {
     // 4. Boundary vector: exactly 55 bytes (fits in single block with 0x80 and 8-byte length)
     let b55 = b"1234567890123456789012345678901234567890123456789012345";
     assert_eq!(b55.len(), 55);
-    assert_eq!(
-        sha256_hex(b55),
-        "03c3a70e99ed5eeccd80f73771fcf1ece643d939d9ecc76f25544b0233f708e9"
-    );
+    assert_eq!(sha256_hex(b55), "03c3a70e99ed5eeccd80f73771fcf1ece643d939d9ecc76f25544b0233f708e9");
 
     // 5. Boundary vector: exactly 56 bytes (0x80 overflows single block, requires 2 blocks)
     let b56 = b"12345678901234567890123456789012345678901234567890123456";
     assert_eq!(b56.len(), 56);
-    assert_eq!(
-        sha256_hex(b56),
-        "0be66ce72c2467e793202906000672306661791622e0ca9adf4a8955b2ed189c"
-    );
+    assert_eq!(sha256_hex(b56), "0be66ce72c2467e793202906000672306661791622e0ca9adf4a8955b2ed189c");
 
     // 6. Boundary vector: exactly 63 bytes
     let b63 = [b'a'; 63];
-    assert_eq!(
-        sha256_hex(&b63),
-        "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"
-    );
+    assert_eq!(sha256_hex(&b63), "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34");
 
     // 7. Boundary vector: exactly 64 bytes (full single block, padding fills second block)
     let b64 = [b'a'; 64];
-    assert_eq!(
-        sha256_hex(&b64),
-        "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
-    );
+    assert_eq!(sha256_hex(&b64), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
 }
 
 /// Tests parse_png_dimensions on valid header, truncation, invalid signatures, non-IHDR, and bad sizes.
@@ -615,8 +578,12 @@ fn render_metadata_resilience() {
         reply: Result<Value, String>,
     }
     impl crate::backend::Backend for MockBackend {
-        fn has_ui(&self) -> bool { true }
-        fn describe(&self) -> String { "mock".to_string() }
+        fn has_ui(&self) -> bool {
+            true
+        }
+        fn describe(&self) -> String {
+            "mock".to_string()
+        }
         fn call(&mut self, _method: &str, _params: Value) -> Result<Value, String> {
             self.reply.clone()
         }
@@ -629,9 +596,7 @@ fn render_metadata_resilience() {
     assert_eq!(r_err["result"]["content"][0]["text"], "render device failed");
 
     // 2. Invalid base64 payload -> reports metadata unavailable, keeps ImageContent intact
-    let mut s_bad_b64 = Server::new(Box::new(MockBackend {
-        reply: Ok(json!({"pngBase64": "!!!not_valid_base64!!!"})),
-    }));
+    let mut s_bad_b64 = Server::new(Box::new(MockBackend { reply: Ok(json!({"pngBase64": "!!!not_valid_base64!!!"})) }));
     let r_b64 = call(&mut s_bad_b64, 2, "tools/call", json!({"name": "render", "arguments": {}}));
     let content_b64 = r_b64["result"]["content"].as_array().unwrap();
     assert_eq!(content_b64.len(), 2);
@@ -643,9 +608,7 @@ fn render_metadata_resilience() {
     // 3. Valid base64 but corrupt PNG header -> Dimensions: unavailable, exact size and precalculated SHA-256 reported
     let corrupt_payload = b"not a png at all, just some raw random bytes for testing!";
     let corrupt_b64 = cadcraft_engine::cmd::file::base64_encode(corrupt_payload);
-    let mut s_corrupt = Server::new(Box::new(MockBackend {
-        reply: Ok(json!({"pngBase64": corrupt_b64})),
-    }));
+    let mut s_corrupt = Server::new(Box::new(MockBackend { reply: Ok(json!({"pngBase64": corrupt_b64})) }));
     let r_corrupt = call(&mut s_corrupt, 3, "tools/call", json!({"name": "render", "arguments": {}}));
     let content_c = r_corrupt["result"]["content"].as_array().unwrap();
     assert_eq!(content_c.len(), 2);
@@ -654,7 +617,10 @@ fn render_metadata_resilience() {
     let txt_c = content_c[1]["text"].as_str().unwrap();
     assert!(txt_c.contains("Dimensions: unavailable"), "{txt_c}");
     assert!(txt_c.contains("Size: 57 bytes"), "{txt_c}");
-    assert_eq!(txt_c, "MIME: image/png\nDimensions: unavailable\nSize: 57 bytes\nSHA-256: 9c29075484b0a3ce8cd98404926ac67bd1f633334bb1d8183716115644681723");
+    assert_eq!(
+        txt_c,
+        "MIME: image/png\nDimensions: unavailable\nSize: 57 bytes\nSHA-256: 9c29075484b0a3ce8cd98404926ac67bd1f633334bb1d8183716115644681723"
+    );
 
     // 4. Known valid sample -> ImageContent intact, verified dimensions, exact precalculated SHA-256 and size
     let mut valid_png_sample = Vec::new();
@@ -667,9 +633,7 @@ fn render_metadata_resilience() {
     valid_png_sample.extend_from_slice(&[0x11, 0x22, 0x33, 0x44]); // CRC space
     assert_eq!(valid_png_sample.len(), 33);
     let valid_b64 = cadcraft_engine::cmd::file::base64_encode(&valid_png_sample);
-    let mut s_valid = Server::new(Box::new(MockBackend {
-        reply: Ok(json!({"pngBase64": valid_b64})),
-    }));
+    let mut s_valid = Server::new(Box::new(MockBackend { reply: Ok(json!({"pngBase64": valid_b64})) }));
     let r_valid = call(&mut s_valid, 4, "tools/call", json!({"name": "render", "arguments": {}}));
     let content_v = r_valid["result"]["content"].as_array().unwrap();
     assert_eq!(content_v.len(), 2);
@@ -684,4 +648,3 @@ fn render_metadata_resilience() {
         "MIME: image/png\nDimensions: 800x600\nSize: 33 bytes\nSHA-256: eb15527d06ff05e018598472c6cb9a2cc140bb1dfe1e155f8f0db040311537f8"
     );
 }
-
