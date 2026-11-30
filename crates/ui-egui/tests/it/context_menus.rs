@@ -169,6 +169,19 @@ fn a_selected_block_reference_offers_the_block_editor() {
     assert_eq!(app.session.state().unwrap().block_editor(), None);
 }
 
+/// Run one frame at `time` (seconds) and return the full egui output.
+fn frame_output(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>, time: f64) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.ui(ui));
+    output.textures_delta.clear();
+    output
+}
+
 /// The text painted in one frame at `time` (seconds).
 fn painted(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>, time: f64) -> String {
     fn collect(shape: &egui::Shape, text: &mut String) {
@@ -181,19 +194,39 @@ fn painted(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>, time
             _ => {}
         }
     }
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
-        time: Some(time),
-        events,
-        ..Default::default()
-    };
-    let mut output = ctx.run_ui(input, |ui| app.ui(ui));
-    output.textures_delta.clear();
+    let output = frame_output(app, ctx, events, time);
     let mut text = String::new();
     for s in &output.shapes {
         collect(&s.shape, &mut text);
     }
     text
+}
+
+/// Whether `shapes` contains the orthogonal crosshair arms drawn around `at`.
+fn has_crosshair_arms(shapes: &[egui::epaint::ClippedShape], at: egui::Pos2) -> bool {
+    fn visit(shape: &egui::Shape, at: egui::Pos2, horiz: &mut usize, vert: &mut usize) {
+        match shape {
+            egui::Shape::LineSegment { points: [a, b], .. } => {
+                let near_y = (a.y - at.y).abs() < 1.0 && (b.y - at.y).abs() < 1.0;
+                let near_x = (a.x - at.x).abs() < 1.0 && (b.x - at.x).abs() < 1.0;
+                let dx = (a.x - b.x).abs();
+                let dy = (a.y - b.y).abs();
+                if near_y && dx >= 10.0 && ((a.x - at.x).abs() <= 20.0 || (b.x - at.x).abs() <= 20.0) {
+                    *horiz += 1;
+                }
+                if near_x && dy >= 10.0 && ((a.y - at.y).abs() <= 20.0 || (b.y - at.y).abs() <= 20.0) {
+                    *vert += 1;
+                }
+            }
+            egui::Shape::Vec(children) => children.iter().for_each(|c| visit(c, at, horiz, vert)),
+            _ => {}
+        }
+    }
+    let (mut horiz, mut vert) = (0, 0);
+    for clipped in shapes {
+        visit(&clipped.shape, at, &mut horiz, &mut vert);
+    }
+    horiz >= 2 && vert >= 2
 }
 
 /// A quick right-click during a command is Enter; holding the button opens the command menu.
@@ -226,4 +259,163 @@ fn time_sensitive_right_click() {
     painted(&mut app, &ctx, Vec::new(), 3.1);
     assert!(app.session.running.is_none(), "a quick right-click is Enter: {}", app.session.prompt_text());
     assert_eq!(app.session.doc().unwrap().model.handles().len(), 1);
+}
+
+/// A quick right-click on the first frame after dismissing the command menu acts as Enter.
+#[test]
+fn quick_right_click_immediately_after_popup_dismissal_is_enter() {
+    let mut app = app();
+    let ctx = egui::Context::default();
+    app.logic(&ctx);
+    painted(&mut app, &ctx, Vec::new(), 0.0);
+    app.cmdline("LINE 0,0 10,0");
+
+    let menu_at = egui::pos2(800.0, 500.0);
+    let away = egui::pos2(400.0, 300.0);
+    let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    let secondary = egui::PointerButton::Secondary;
+    let primary = egui::PointerButton::Primary;
+
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(menu_at)], 0.1);
+    painted(&mut app, &ctx, vec![button(menu_at, secondary, true)], 1.0);
+    painted(&mut app, &ctx, vec![button(menu_at, secondary, false)], 1.0 + context_menu::HOLD_SECS + 0.1);
+    let menu = painted(&mut app, &ctx, Vec::new(), 1.5);
+    assert!(menu.contains("Snap Overrides"), "the command menu must be painted");
+    assert!(egui::Popup::is_any_open(&ctx));
+
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(away), button(away, primary, true)], 2.0);
+    assert!(egui::Popup::is_any_open(&ctx));
+    painted(&mut app, &ctx, vec![button(away, primary, false)], 2.05);
+    assert!(!egui::Popup::is_any_open(&ctx), "the outside click must dismiss the menu");
+    assert!(app.session.prompt_text().contains("next point"));
+
+    // Both events can arrive in one frame when a click occurs between two frames.
+    painted(&mut app, &ctx, vec![button(away, secondary, true), button(away, secondary, false)], 2.1);
+    assert!(ctx.input(|input| input.pointer.secondary_clicked()), "egui must see the quick click");
+    assert!(app.session.running.is_none(), "quick right-click immediately after popup must be Enter: {}", app.session.prompt_text());
+    assert_eq!(app.session.doc().unwrap().model.handles().len(), 1);
+}
+
+/// With an open popup, hovering uncovered canvas must not draw the crosshair or hide the OS cursor.
+#[test]
+fn open_popup_hides_crosshair_and_keeps_os_cursor_over_uncovered_canvas() {
+    let mut app = app();
+    let ctx = egui::Context::default();
+    app.logic(&ctx);
+    painted(&mut app, &ctx, Vec::new(), 0.0);
+    app.cmdline("LINE 0,0 10,0");
+
+    let menu_at = egui::pos2(800.0, 500.0);
+    let away = egui::pos2(400.0, 300.0);
+    let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    let secondary = egui::PointerButton::Secondary;
+
+    // Baseline without popup: uncovered canvas draws the crosshair and hides the OS cursor.
+    let baseline = frame_output(&mut app, &ctx, vec![egui::Event::PointerMoved(away)], 0.1);
+    let canvas_layer = ctx.layer_id_at(away).expect("uncovered canvas must have a layer");
+    assert_eq!(baseline.platform_output.cursor_icon, egui::CursorIcon::None, "baseline canvas hides OS cursor");
+    assert!(has_crosshair_arms(&baseline.shapes, away), "baseline canvas must paint the crosshair at pointer");
+
+    // Open a real command menu popup at `menu_at`.
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(menu_at)], 0.2);
+    painted(&mut app, &ctx, vec![button(menu_at, secondary, true)], 1.0);
+    painted(&mut app, &ctx, vec![button(menu_at, secondary, false)], 1.0 + context_menu::HOLD_SECS + 0.1);
+    let menu = painted(&mut app, &ctx, Vec::new(), 1.5);
+    assert!(menu.contains("Snap Overrides"), "the command menu must be painted");
+    assert!(egui::Popup::is_any_open(&ctx));
+
+    // Move over uncovered canvas while the popup remains open.
+    let over_canvas = frame_output(&mut app, &ctx, vec![egui::Event::PointerMoved(away)], 1.6);
+    assert!(egui::Popup::is_any_open(&ctx), "hovering uncovered canvas must keep the popup open");
+    assert!(app.canvas.rect.is_some_and(|r| r.contains(away)), "test point must lie inside canvas");
+    assert_eq!(ctx.layer_id_at(away), Some(canvas_layer), "test point must be on uncovered canvas, not over popup");
+    assert_ne!(over_canvas.platform_output.cursor_icon, egui::CursorIcon::None, "an open popup must not hide the OS cursor over uncovered canvas");
+    assert!(!has_crosshair_arms(&over_canvas.shapes, away), "an open popup must not draw the crosshair over uncovered canvas");
+
+    // Same contract with assistive system_cursor enabled: must not request Crosshair or draw reticle.
+    app.ui.system_cursor = true;
+    let over_canvas_sys = frame_output(&mut app, &ctx, vec![egui::Event::PointerMoved(away)], 1.7);
+    assert!(egui::Popup::is_any_open(&ctx));
+    assert_ne!(over_canvas_sys.platform_output.cursor_icon, egui::CursorIcon::None);
+    assert_ne!(
+        over_canvas_sys.platform_output.cursor_icon,
+        egui::CursorIcon::Crosshair,
+        "an open popup must not switch to system crosshair over uncovered canvas"
+    );
+    assert!(!has_crosshair_arms(&over_canvas_sys.shapes, away), "an open popup must not draw the crosshair with system_cursor");
+}
+
+/// With an open popup, a primary drag-release over uncovered canvas at a point prompt must not place a point.
+#[test]
+fn open_popup_blocks_point_prompt_drag_release_over_uncovered_canvas() {
+    let mut app = app();
+    let ctx = egui::Context::default();
+    app.logic(&ctx);
+    painted(&mut app, &ctx, Vec::new(), 0.0);
+    app.cmdline("LINE 0,0 10,0");
+    assert_eq!(app.session.doc().unwrap().model.handles().len(), 1);
+
+    let menu_at = egui::pos2(800.0, 500.0);
+    let away = egui::pos2(400.0, 300.0);
+    let drag_end = egui::pos2(420.0, 300.0);
+    let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    let secondary = egui::PointerButton::Secondary;
+    let primary = egui::PointerButton::Primary;
+
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(menu_at)], 0.1);
+    painted(&mut app, &ctx, vec![button(menu_at, secondary, true)], 1.0);
+    painted(&mut app, &ctx, vec![button(menu_at, secondary, false)], 1.0 + context_menu::HOLD_SECS + 0.1);
+    let menu = painted(&mut app, &ctx, Vec::new(), 1.5);
+    assert!(menu.contains("Snap Overrides"));
+    assert!(egui::Popup::is_any_open(&ctx));
+
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(away), button(away, primary, true)], 2.0);
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(drag_end)], 2.05);
+    painted(&mut app, &ctx, vec![button(drag_end, primary, false)], 2.1);
+    assert_eq!(app.session.doc().unwrap().model.handles().len(), 1, "drag-release over uncovered canvas with open popup must not place a point");
+}
+
+/// With an open popup, a primary double-click over an uncovered hatch must not open Hatch Edit.
+#[test]
+fn open_popup_blocks_hatch_double_click_over_uncovered_canvas() {
+    let mut app = app();
+    app.run("rectang", json!({ "p1": [0.0, 0.0], "p2": [100.0, 100.0] })).unwrap();
+    app.run("hatch", json!({ "points": [[50.0, 50.0]], "pattern": "SOLID" })).unwrap();
+    app.canvas.zoom_pending = true;
+    let ctx = egui::Context::default();
+    app.logic(&ctx);
+    painted(&mut app, &ctx, Vec::new(), 0.0);
+    painted(&mut app, &ctx, Vec::new(), 0.1);
+    let xf = app.canvas.xf.expect("canvas xf must be set");
+    let hatch_pos = xf.to_screen(cadcraft_geom::Vec2::new(50.0, 50.0));
+    let idle_menu_at = egui::pos2(xf.rect.right() - 120.0, xf.rect.top() + 80.0);
+    let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    let secondary = egui::PointerButton::Secondary;
+    let primary = egui::PointerButton::Primary;
+
+    // Open idle shortcut menu via right-click away from the hatch centre.
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(idle_menu_at)], 0.2);
+    painted(&mut app, &ctx, vec![button(idle_menu_at, secondary, true)], 0.3);
+    painted(&mut app, &ctx, vec![button(idle_menu_at, secondary, false)], 0.35);
+    painted(&mut app, &ctx, Vec::new(), 0.4);
+    assert!(egui::Popup::is_any_open(&ctx), "idle context menu must be open");
+
+    // Double-click Primary directly over the uncovered hatch while the popup is open.
+    // Wait past the triple-click window after opening the menu so egui counts it as a double-click.
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(hatch_pos)], 1.9);
+    assert!(egui::Popup::is_any_open(&ctx));
+    painted(
+        &mut app,
+        &ctx,
+        vec![
+            button(hatch_pos, primary, true),
+            button(hatch_pos, primary, false),
+            button(hatch_pos, primary, true),
+            button(hatch_pos, primary, false),
+        ],
+        2.0,
+    );
+    assert!(ctx.input(|i| i.pointer.button_double_clicked(primary)), "egui must register the primary double-click");
+    assert!(app.hatch_dlg.is_none(), "double-click over hatch while popup is open must not open Hatch Edit");
+    assert_ne!(app.ui.dialog.as_deref(), Some("hatch"));
 }
