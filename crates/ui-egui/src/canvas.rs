@@ -3291,14 +3291,16 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // counts the canvas. Over those the OS cursor stays visible and the crosshair stays put, as
     // over the menu bar (#1701).
     let any_popup_open = egui::Popup::is_any_open(ui.ctx());
+    let popup_blocked = any_popup_open || app.canvas.popup_open;
+    app.canvas.popup_open = popup_blocked;
+    let pressed_primary = pressed_primary && !popup_blocked;
+    let dbl_primary = dbl_primary && !popup_blocked;
     let contains = hover_pos.is_some_and(|p| rect.contains(p));
     let layer_ok = hover_pos.is_some_and(|p| ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
-    let popup_blocked = (any_popup_open && !layer_ok) || (app.canvas.popup_open && !any_popup_open);
-    app.canvas.popup_open = any_popup_open;
-    let pressed_primary = pressed_primary && !any_popup_open;
     let hovered = resp.hovered();
     let viewcube_blocked = hover_pos.is_some_and(|p| crate::viewcube::Layout::blocks_canvas_pointer(rect, p));
-    let inside = !popup_blocked && contains && layer_ok && hovered && !viewcube_blocked;
+    let canvas_hit = contains && layer_ok && hovered && !viewcube_blocked;
+    let inside = !popup_blocked && canvas_hit;
     crate::debug_cursor::trace_inside(ui.ctx(), inside, hover_pos, rect, any_popup_open, contains, layer_ok, hovered, viewcube_blocked);
     if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
         crate::debug_cursor::trace_escape(ui.ctx(), "canvas::selection_window", "Escape clears selection/drag window");
@@ -3807,7 +3809,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let point_prompt = prompt.as_ref().is_some_and(cadcraft_engine::pointmod::accepts)
         && app.session.pending_window.is_none()
         && !app.session.realtime_zoom_active();
-    let pressed_primary = pressed_primary || (point_prompt && resp.drag_stopped_by(egui::PointerButton::Primary));
+    let pressed_primary = pressed_primary || (!popup_blocked && point_prompt && resp.drag_stopped_by(egui::PointerButton::Primary));
     if point_prompt && inside && pressed_primary && !middle_down && app.cmd.options.is_none() && app.cmd.buffer.is_empty() {
         let releases: Vec<egui::Pos2> = ui.input(|i| {
             i.events
@@ -4057,7 +4059,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     if inside && pressed_secondary && !over_ucs_icon {
         app.canvas.snap_menu = mods.shift || mods.ctrl;
     }
-    if !over_ucs_icon && crate::context_menu::in_command(app, ui, inside, pressed_secondary) {
+    let command_menu_open = egui::Popup::is_id_open(ui.ctx(), egui::Id::new("cc_command_menu"));
+    let right_click_inside = inside || (command_menu_open && canvas_hit && pressed_secondary && !mods.shift && !mods.ctrl);
+    if !over_ucs_icon && crate::context_menu::in_command(app, ui, right_click_inside, pressed_secondary) {
         let _ = app.session.input(Input::Enter);
     }
     // Right-click on a grip with options (polyline vertex, line end…) opens the grip menu.
@@ -4591,7 +4595,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         let p = vnav.virtual_pos;
         let p_clip = painter.with_clip_rect(vnav.viewport_rect);
         draw_virtual_nav_cursor(&p_clip, p, vnav.is_orbit);
-    } else if inside && !on_menu {
+    } else if inside && !on_menu && !egui::Popup::is_any_open(ui.ctx()) {
         // Hide the OS cursor under the drawn crosshair, unless assistive tech needs it (#39).
         let icon = if app.ui.system_cursor { egui::CursorIcon::Crosshair } else { egui::CursorIcon::None };
         crate::debug_cursor::trace_local_cursor_req(ui.ctx(), "canvas::inside_reticle", icon);
@@ -4624,6 +4628,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     // Over the crosshair, so the row under the pointer reads clearly.
     cycle_list(app, &painter);
+    // Refresh after canvas popups and `cmdline::keyboard` so a popup dismissed this frame does not
+    // block the first frame after dismissal while still blocking Escape/clicks during dismissal.
+    app.canvas.popup_open = egui::Popup::is_any_open(ui.ctx());
     // No continuous repaint while hovering: input events repaint by themselves. Repainting every
     // frame kept a vsync swapchain's queue full (every frame waited behind queued ones) and would
     // spin the CPU with the low-latency present mode (`gpu::surface_config`).
