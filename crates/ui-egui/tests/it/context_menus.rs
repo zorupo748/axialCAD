@@ -228,35 +228,37 @@ fn time_sensitive_right_click() {
     assert_eq!(app.session.doc().unwrap().model.handles().len(), 1);
 }
 
-/// A quick right-click on the frame immediately following a popup close (or where popup was open
-/// the previous frame) must not be swallowed by 1-frame hysteresis and must act as Enter.
+/// A quick right-click on the first frame after dismissing the command menu acts as Enter.
 #[test]
 fn quick_right_click_immediately_after_popup_dismissal_is_enter() {
     let mut app = app();
     let ctx = egui::Context::default();
     app.logic(&ctx);
     painted(&mut app, &ctx, Vec::new(), 0.0);
-
-    // Start a command: LINE 0,0 10,0
     app.cmdline("LINE 0,0 10,0");
-    assert!(app.session.running.is_some());
 
-    // Frame 1: Simulate a popup being open (e.g. app.canvas.popup_open = true)
-    app.canvas.popup_open = true;
-    painted(&mut app, &ctx, Vec::new(), 1.0);
+    let menu_at = egui::pos2(800.0, 500.0);
+    let away = egui::pos2(400.0, 300.0);
+    let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    let secondary = egui::PointerButton::Secondary;
+    let primary = egui::PointerButton::Primary;
 
-    // Frame 2: The popup is closed (app.canvas.popup_open = false).
-    // On this very frame and the next, a quick right-click is sent.
-    app.canvas.popup_open = false;
-    let at = egui::pos2(500.0, 400.0);
-    let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
-    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], 1.1);
-    painted(&mut app, &ctx, vec![click(true)], 1.2);
-    painted(&mut app, &ctx, vec![click(false)], 1.25);
-    painted(&mut app, &ctx, Vec::new(), 1.3);
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(menu_at)], 0.1);
+    painted(&mut app, &ctx, vec![button(menu_at, secondary, true)], 1.0);
+    painted(&mut app, &ctx, vec![button(menu_at, secondary, false)], 1.0 + context_menu::HOLD_SECS + 0.1);
+    let menu = painted(&mut app, &ctx, Vec::new(), 1.5);
+    assert!(menu.contains("Snap Overrides"), "the command menu must be painted");
+    assert!(egui::Popup::is_any_open(&ctx));
 
-    // Under 1-frame hysteresis, the right-click would be swallowed because frame 2 still thought a popup was open.
-    // With the fix, Enter is sent and the command finishes.
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(away), button(away, primary, true)], 2.0);
+    assert!(egui::Popup::is_any_open(&ctx));
+    painted(&mut app, &ctx, vec![button(away, primary, false)], 2.05);
+    assert!(!egui::Popup::is_any_open(&ctx), "the outside click must dismiss the menu");
+    assert!(app.session.prompt_text().contains("next point"));
+
+    // Both events can arrive in one frame when a click occurs between two frames.
+    painted(&mut app, &ctx, vec![button(away, secondary, true), button(away, secondary, false)], 2.1);
+    assert!(ctx.input(|input| input.pointer.secondary_clicked()), "egui must see the quick click");
     assert!(app.session.running.is_none(), "quick right-click immediately after popup must be Enter: {}", app.session.prompt_text());
     assert_eq!(app.session.doc().unwrap().model.handles().len(), 1);
 }
