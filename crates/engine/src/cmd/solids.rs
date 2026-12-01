@@ -630,13 +630,7 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
             return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
         }
         let mesh = eval.triangulate(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
-        if !mesh.is_finite() || mesh.triangles.len() < 4 {
-            return Err(bad(cmd, "transformed solid produced a non-finite or open/degenerate mesh"));
-        }
-        let signed_vol = mesh.signed_volume();
-        if !signed_vol.is_finite() || signed_vol <= 0.0 {
-            return Err(bad(cmd, "transformed solid collapsed to non-positive or non-finite volume"));
-        }
+        mesh.validate_closed_manifold().map_err(|e| bad(cmd, format!("transformed solid failed closedness validation: {e}")))?;
         let faces = mesh.to_face3d_mesh();
         if faces.is_empty() {
             return Err(bad(cmd, "transformed solid produced an empty mesh"));

@@ -688,15 +688,47 @@ fn preview_returns_empty_on_invalid_recipe_or_extreme_pivot_and_strict_origin_le
     assert!(s.preview(Vec2::new(2.0, 0.0)).is_empty(), "preview must be empty when any selected Solid3d is invalid");
     s.cancel();
 
-    // 2. Healthy solid + line with extreme 1e17 pivot must NOT render partial preview.
+    // 2. Hybrid Sphere+Box with valid sphere faces mixed with a valid box must NOT render partial preview or commit.
     let (bhex, bh) = create_box_b(&mut s);
+    let box_before = get_solid(&s, bh);
+    let line_before = s.doc().unwrap().entity(lh).unwrap().kind.clone();
+    let sph_seed = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": 5.0 })).expect("seed sphere");
+    let sph_faces = get_solid(&s, Handle::parse_hex(sph_seed["handle"].as_str().unwrap()).unwrap()).faces;
+    let mut hybrid_r = Recipe::new();
+    hybrid_r.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 5.0 });
+    hybrid_r.add_feature(2, FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(10.0, 10.0, 10.0) });
+    let hybrid_solid = Solid3d::with_faces(hybrid_r, Bounds3 { min: Vec3::new(-5.0, -5.0, -5.0), max: Vec3::new(5.0, 5.0, 5.0) }, sph_faces);
+    let hybrid_h = {
+        let doc = s.doc_mut().unwrap();
+        let h = doc.new_handle();
+        doc.model.push(Entity::new(h, EntityKind::Solid3d(hybrid_solid.clone())));
+        h
+    };
+    s.set_selection(vec![bh, hybrid_h]);
+    s.cmdline("SCALE").expect("start scale hybrid");
+    s.input(Input::Point3(Vec3::ZERO)).expect("base");
+    assert!(s.preview(Vec2::new(2.0, 0.0)).is_empty(), "preview must be empty when selection contains hybrid Sphere+Box");
+    s.cmdline("2").expect("confirm hybrid reports error");
+    assert!(s.running.is_some(), "hybrid Sphere+Box must not commit");
+    s.cancel();
+    assert_eq!(get_solid(&s, bh), box_before);
+    assert_eq!(get_solid(&s, hybrid_h), hybrid_solid);
+
+    // 3. Healthy solid + line with extreme 1e17 pivot and representable delta +32 (distance=32 > 0 in f64)
+    // must suppress preview AND reject commit by precision conditioning without mutating entities.
     s.set_selection(vec![lh, bh]);
     s.cmdline("SCALE").expect("start scale extreme");
     s.input(Input::Point3(Vec3::new(1e17, 0.0, 0.0))).expect("extreme pivot");
-    assert!(s.preview(Vec2::new(1e17 + 2.0, 0.0)).is_empty(), "preview must be empty when Solid3d::scale rejects extreme pivot");
+    let far_cursor = Vec2::new(1e17 + 32.0, 0.0);
+    assert!((Vec2::new(1e17, 0.0).dist(far_cursor) - 32.0).abs() < 1e-6, "cursor delta must be representable in f64");
+    assert!(s.preview(far_cursor).is_empty(), "preview must be empty when Solid3d::scale rejects extreme pivot");
+    s.input(Input::Point3(Vec3::new(1e17 + 32.0, 0.0, 0.0))).expect("confirm extreme reports error");
+    assert!(s.running.is_some(), "extreme pivot precision collapse must not commit");
     s.cancel();
+    assert_eq!(get_solid(&s, bh), box_before);
+    assert_eq!(s.doc().unwrap().entity(lh).unwrap().kind, line_before);
 
-    // 3. solid.scale rejects origin arrays with >3 elements ([0, 0, 0, 99]).
+    // 4. solid.scale rejects origin arrays with >3 elements ([0, 0, 0, 99]).
     assert!(
         s.execute("solid.scale", &json!({ "handle": bhex, "origin": [0.0, 0.0, 0.0, 99.0], "factor": 2.0 })).is_err(),
         "solid.scale must reject 4-element origin arrays"

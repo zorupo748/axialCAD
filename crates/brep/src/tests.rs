@@ -726,17 +726,28 @@ fn test_signed_volume_georeferenced_and_orientation() {
     }
     let v_neg = inverted.signed_volume();
     assert!((v_neg + 8.0).abs() < 1e-6, "inverted georeferenced signed_volume must be -8.0, got {v_neg}");
+
+    // I2: Closed georeferenced mesh passes validate_closed_manifold; removing one face leaves
+    // 10 triangles (>4) with positive signed_volume but open edges and MUST be rejected.
+    mesh.validate_closed_manifold().expect("closed georeferenced cube must pass closed-manifold check");
+    let mut open_mesh = mesh.clone();
+    open_mesh.triangles.truncate(10);
+    assert!(open_mesh.triangles.len() > 4);
+    assert!(open_mesh.signed_volume() > 0.0, "open mesh fixture must still have positive signed volume");
+    assert!(open_mesh.validate_closed_manifold().is_err(), "open mesh with >4 triangles and positive signed volume must be rejected");
 }
 
 #[test]
 fn test_brep_scale_and_recipe_reject_overflow_underflow_and_collapse() {
-    // H02 / H03 directly on BrepSolid::scale and EvaluateRecipe.
+    // H02 / H03 + I1 (normal spans 1e-109 whose volume 1e-327 underflows to 0.0 in f64) directly on BrepSolid::scale and EvaluateRecipe.
     let b = BrepSolid::box_dimensions(Vec3::new(2.0, 4.0, 6.0), Vec3::new(8.0, 6.0, 4.0)).expect("box B");
     let cases = [
         (Vec3::ZERO, 1e308),
         (Vec3::new(1e308, 0.0, 0.0), 4.0),
         (Vec3::new(1e308, 0.0, 0.0), 2.0),
         (Vec3::new(4.0, 2.0, 10.0), 1e-308),
+        (Vec3::ZERO, 1e-110),
+        (Vec3::ZERO, 1e110),
         (Vec3::new(1e17, 0.0, 0.0), 2.0),
         (Vec3::new(1e17, 0.0, 0.0), 0.5),
     ];

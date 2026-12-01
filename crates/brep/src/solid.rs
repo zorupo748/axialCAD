@@ -535,6 +535,13 @@ fn validate_scaled_brep_vertices(orig: &truck_modeling::Solid, scaled: &truck_mo
             }
         }
     }
+    if s0.x > 0.0 && s0.y > 0.0 && s0.z > 0.0 {
+        let vol_proxy = s1.x * s1.y * s1.z;
+        let expected_vol_proxy = (s0.x * factor) * (s0.y * factor) * (s0.z * factor);
+        if !vol_proxy.is_finite() || vol_proxy < f64::MIN_POSITIVE || !expected_vol_proxy.is_finite() || expected_vol_proxy < f64::MIN_POSITIVE {
+            return Err(BrepError::InvalidGeometry("scaled B-Rep solid volume underflowed or overflowed representable f64 range".into()));
+        }
+    }
 
     let ref0 = orig_pts[0];
     let ref1 = scaled_pts[0];

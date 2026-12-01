@@ -299,7 +299,7 @@ impl Solid3d {
     /// atomically. Returns `false` without mutating the solid if the recipe is invalid, `delta`
     /// is non-finite, feature IDs overflow, or any face collapses/overflows in floating point.
     pub fn try_translate(&mut self, delta: Vec3) -> bool {
-        if !delta.is_finite() || !self.has_valid_recipe_references() {
+        if !delta.is_finite() || !self.has_evaluable_recipe() {
             return false;
         }
         if delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 {
@@ -410,6 +410,12 @@ impl Solid3d {
         self.has_valid_recipe_references() && !self.recipe.features.iter().any(|f| matches!(f.op, FeatureOp::Sphere { .. }))
     }
 
+    /// Whether this solid's recipe is supported by either B-Rep kernel evaluation or the
+    /// mesh-only sphere pipeline (excluding invalid hybrid Sphere+primitive histories).
+    pub fn has_evaluable_recipe(&self) -> bool {
+        self.uses_brep_evaluation() || self.is_mesh_only_sphere()
+    }
+
     /// Append a rigid rotation around `(origin, axis)` by `angle` radians (right-hand rule)
     /// and update the cached mesh faces and bounding box atomically.
     ///
@@ -417,7 +423,7 @@ impl Solid3d {
     /// `axis`, or `angle` is non-finite, if `axis` is degenerate, if feature IDs overflow, or if
     /// any rotated coordinate overflows or collapses due to floating-point precision loss.
     pub fn rotate(&mut self, origin: Vec3, axis: Vec3, angle: f64) -> bool {
-        if !self.has_valid_recipe_references() {
+        if !self.has_evaluable_recipe() {
             return false;
         }
         if !origin.is_finite() || !axis.is_finite() || !angle.is_finite() {
@@ -486,7 +492,7 @@ impl Solid3d {
     /// `factor` is non-finite, if `factor <= 0.0`, if feature IDs overflow, or if any scaled
     /// coordinate overflows, underflows, or collapses due to floating-point precision loss.
     pub fn scale(&mut self, origin: Vec3, factor: f64) -> bool {
-        if !self.has_valid_recipe_references() {
+        if !self.has_evaluable_recipe() {
             return false;
         }
         if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {

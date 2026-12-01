@@ -136,10 +136,12 @@ impl TriangleMesh {
             return TopologyReport { triangle_count: self.triangles.len(), all_finite: false, ..Default::default() };
         }
         let tol = if merge_tol.is_finite() && merge_tol > 1e-12 { merge_tol } else { 1e-4 };
+        let origin_ref = self.positions.first().copied().unwrap_or(Vec3::ZERO);
 
         let quant = |p: Vec3| -> (i64, i64, i64) {
+            let local = p - origin_ref;
             let q = |v: f64| -> i64 { (v / tol).round().clamp(i64::MIN as f64, i64::MAX as f64) as i64 };
-            (q(p.x), q(p.y), q(p.z))
+            (q(local.x), q(local.y), q(local.z))
         };
 
         let mut vertex_lut: HashMap<(i64, i64, i64), usize> = HashMap::new();
@@ -204,6 +206,39 @@ impl TriangleMesh {
 
         report.consistent_orientation = orientation_ok && (report.open_edges == 0);
         report
+    }
+
+    /// Validate that this mesh represents a closed, manifold, consistently outward-oriented,
+    /// positive-volume solid, using a scale-adapted vertex-merge tolerance without coupling to
+    /// binary STL's 32-bit float range.
+    pub fn validate_closed_manifold(&self) -> Result<TopologyReport, BrepError> {
+        if self.triangles.len() < 4 {
+            return Err(BrepError::InvalidGeometry("solid mesh contains fewer than 4 triangles".into()));
+        }
+        if !self.is_finite() {
+            return Err(BrepError::InvalidGeometry("solid mesh contains non-finite coordinates or normals".into()));
+        }
+        let span = self.bounding_box().size();
+        let scale = span.x.max(span.y).max(span.z);
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(BrepError::InvalidGeometry("solid mesh has degenerate bounding box".into()));
+        }
+        let merge_tol = (scale * 1e-6).clamp(1e-11, 1e-5);
+        let report = self.analyze_topology(merge_tol);
+        if report.open_edges > 0 {
+            return Err(BrepError::InvalidGeometry(format!("solid mesh is not closed ({} open boundary edge(s))", report.open_edges)));
+        }
+        if report.non_manifold_edges > 0 {
+            return Err(BrepError::InvalidGeometry(format!("solid mesh has {} non-manifold edge(s)", report.non_manifold_edges)));
+        }
+        if !report.consistent_orientation {
+            return Err(BrepError::InvalidGeometry("solid mesh has inconsistent face orientation".into()));
+        }
+        let vol = self.signed_volume();
+        if !vol.is_finite() || vol <= 0.0 {
+            return Err(BrepError::InvalidGeometry(format!("solid mesh has non-positive or non-finite signed volume ({vol})")));
+        }
+        Ok(report)
     }
 
     /// Validate that this mesh is suitable for binary STL printing export (closed, manifold,
