@@ -603,3 +603,110 @@ fn test_rigid_rotation_rejects_invalid_inputs() {
     assert!((bbpi.max.y - 10.0).abs() < 0.15);
     assert!((rpi.volume().expect("volpi") - 1000.0).abs() < 1.0);
 }
+
+#[test]
+fn test_uniform_scale_planar_and_roundtrip_oracle() {
+    // G01, G02, G03: asymmetric box B from (2,4,6) to (10,10,10), size (8,6,4), A=208, V=192.
+    let b = BrepSolid::box_dimensions(Vec3::new(2.0, 4.0, 6.0), Vec3::new(8.0, 6.0, 4.0)).expect("box B");
+    let pivot = Vec3::new(4.0, 2.0, 10.0);
+
+    // G01: origin (0,0,0), s=2 -> (4,8,12) to (20,20,20), A=832, V=1536.
+    let g01 = b.scale(Vec3::ZERO, 2.0).expect("scale G01");
+    assert_eq!(g01.boundaries_count(), 1);
+    let m01 = g01.triangulate(0.02).expect("mesh G01");
+    let bb01 = m01.bounding_box();
+    assert!((bb01.min.x - 4.0).abs() < 1e-7 && (bb01.min.y - 8.0).abs() < 1e-7 && (bb01.min.z - 12.0).abs() < 1e-7);
+    assert!((bb01.max.x - 20.0).abs() < 1e-7 && (bb01.max.y - 20.0).abs() < 1e-7 && (bb01.max.z - 20.0).abs() < 1e-7);
+    assert!((m01.signed_volume() - 1536.0).abs() <= 1e-8 * 1536.0);
+    assert!((m01.surface_area() - 832.0).abs() <= 1e-8 * 832.0);
+    let rep01 = m01.validate_for_stl(1e-5).expect("STL G01");
+    assert_eq!(rep01.open_edges, 0);
+    assert_eq!(rep01.non_manifold_edges, 0);
+    assert!(rep01.consistent_orientation);
+
+    // G02: pivot P=(4,2,10), s=2 -> (0,6,2) to (16,18,10), z=10 stays fixed; then s=0.5 restores B.
+    let g02 = b.scale(pivot, 2.0).expect("scale G02");
+    let m02 = g02.triangulate(0.02).expect("mesh G02");
+    let bb02 = m02.bounding_box();
+    assert!((bb02.min.x - 0.0).abs() < 1e-7 && (bb02.min.y - 6.0).abs() < 1e-7 && (bb02.min.z - 2.0).abs() < 1e-7);
+    assert!((bb02.max.x - 16.0).abs() < 1e-7 && (bb02.max.y - 18.0).abs() < 1e-7 && (bb02.max.z - 10.0).abs() < 1e-7);
+    assert!((m02.signed_volume() - 1536.0).abs() <= 1e-8 * 1536.0);
+    assert!((m02.surface_area() - 832.0).abs() <= 1e-8 * 832.0);
+
+    let restored = g02.scale(pivot, 0.5).expect("restore G02");
+    let m_rest = restored.triangulate(0.02).expect("mesh restored");
+    let bb_rest = m_rest.bounding_box();
+    assert!((bb_rest.min.x - 2.0).abs() < 1e-7 && (bb_rest.min.y - 4.0).abs() < 1e-7 && (bb_rest.min.z - 6.0).abs() < 1e-7);
+    assert!((bb_rest.max.x - 10.0).abs() < 1e-7 && (bb_rest.max.y - 10.0).abs() < 1e-7 && (bb_rest.max.z - 10.0).abs() < 1e-7);
+    assert!((m_rest.signed_volume() - 192.0).abs() <= 1e-8 * 192.0);
+    assert!((m_rest.surface_area() - 208.0).abs() <= 1e-8 * 208.0);
+
+    // G03: identity s=1.0 preserves geometry identically.
+    let g03 = b.scale(pivot, 1.0).expect("identity scale");
+    let m03 = g03.triangulate(0.02).expect("mesh G03");
+    assert!((m03.signed_volume() - 192.0).abs() <= 1e-8 * 192.0);
+    assert!((m03.surface_area() - 208.0).abs() <= 1e-8 * 208.0);
+}
+
+#[test]
+fn test_uniform_scale_oblique_cylinder_and_chordal_budgets() {
+    // G04, G05: cylinder base (3,-2,5), r=10, h=17, axis u=(1,2,2)/3, pivot b=(2,1,7).
+    let base = Vec3::new(3.0, -2.0, 5.0);
+    let axis = Vec3::new(1.0, 2.0, 2.0);
+    let u = axis.normalized();
+    let pivot = Vec3::new(2.0, 1.0, 7.0);
+    let cyl = BrepSolid::cylinder(base, 10.0, 17.0, axis).expect("oblique cylinder");
+
+    for s in [2.5_f64, 0.4_f64] {
+        let mut r = Recipe::new();
+        r.add_feature(1, FeatureOp::Cylinder { center: base, radius: 10.0, height: 17.0, axis });
+        r.add_feature(2, FeatureOp::Scale { target_id: 1, origin: pivot, factor: s });
+        let scaled = BrepSolid::evaluate_recipe(&r).expect("evaluate scaled cylinder recipe");
+        let direct = cyl.scale(pivot, s).expect("direct scaled cylinder");
+
+        let tol = 0.02;
+        let mesh = scaled.triangulate(tol).expect("mesh scaled cyl");
+        let mesh_direct = direct.triangulate(tol).expect("mesh direct cyl");
+        assert!((mesh.signed_volume() - mesh_direct.signed_volume()).abs() < 1e-6);
+
+        let r_prime = 10.0 * s;
+        let h_prime = 17.0 * s;
+        let c_prime = pivot + (base - pivot) * s;
+        let end = c_prime + u * h_prime;
+        let radial = Vec3::new(r_prime * (1.0 - u.x * u.x).sqrt(), r_prime * (1.0 - u.y * u.y).sqrt(), r_prime * (1.0 - u.z * u.z).sqrt());
+        let exp_min = Vec3::new(c_prime.x.min(end.x), c_prime.y.min(end.y), c_prime.z.min(end.z)) - radial;
+        let exp_max = Vec3::new(c_prime.x.max(end.x), c_prime.y.max(end.y), c_prime.z.max(end.z)) + radial;
+        let bb = mesh.bounding_box();
+        assert!((bb.min.x - exp_min.x).abs() <= tol + 1e-6 && (bb.max.x - exp_max.x).abs() <= tol + 1e-6, "s={s} x bbox mismatch");
+        assert!((bb.min.y - exp_min.y).abs() <= tol + 1e-6 && (bb.max.y - exp_max.y).abs() <= tol + 1e-6, "s={s} y bbox mismatch");
+        assert!((bb.min.z - exp_min.z).abs() <= tol + 1e-6 && (bb.max.z - exp_max.z).abs() <= tol + 1e-6, "s={s} z bbox mismatch");
+
+        let exp_vol = std::f64::consts::PI * r_prime * r_prime * h_prime;
+        let vol_budget = exp_vol * (1.0 - (1.0 - tol / r_prime).powi(2)) + 1e-8 * exp_vol;
+        let vol = mesh.signed_volume();
+        assert!(vol > 0.0 && (vol - exp_vol).abs() <= vol_budget, "s={s} vol {vol} vs {exp_vol} (budget {vol_budget})");
+
+        let exp_area = 2.0 * std::f64::consts::PI * r_prime * (r_prime + h_prime);
+        let area_budget = (2.0 * tol / r_prime) * exp_area + 1e-7 * exp_area;
+        let area = mesh.surface_area();
+        assert!((area - exp_area).abs() <= area_budget, "s={s} area {area} vs {exp_area} (budget {area_budget})");
+
+        let stl = mesh.validate_for_stl(1e-5).expect("STL scaled cyl");
+        assert_eq!(stl.open_edges, 0);
+        assert_eq!(stl.non_manifold_edges, 0);
+        assert!(stl.consistent_orientation);
+    }
+}
+
+#[test]
+fn test_uniform_scale_rejects_invalid_inputs() {
+    // H01 direct Rust NaN/Inf/0/-1 checks.
+    let b = BrepSolid::box_dimensions(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).expect("box");
+    assert!(b.scale(Vec3::ZERO, 0.0).is_err());
+    assert!(b.scale(Vec3::ZERO, -1.0).is_err());
+    assert!(b.scale(Vec3::ZERO, f64::NAN).is_err());
+    assert!(b.scale(Vec3::ZERO, f64::INFINITY).is_err());
+    assert!(b.scale(Vec3::ZERO, f64::NEG_INFINITY).is_err());
+    assert!(b.scale(Vec3::new(f64::NAN, 0.0, 0.0), 2.0).is_err());
+    assert!(b.scale(Vec3::new(0.0, f64::INFINITY, 0.0), 2.0).is_err());
+}

@@ -104,6 +104,15 @@ pub enum FeatureOp {
         /// Rotation angle in radians (right-hand rule around `axis`).
         angle: f64,
     },
+    /// Uniform positive scaling of an antecedent feature about a 3D base point `origin`.
+    Scale {
+        /// Identifier of the target solid.
+        target_id: u64,
+        /// Fixed base point of the uniform scaling (WCS).
+        origin: Vec3,
+        /// Strictly positive finite uniform scale factor.
+        factor: f64,
+    },
 }
 
 /// A node in the parametric feature tree.
@@ -351,6 +360,9 @@ impl Solid3d {
             let valid = match &node.op {
                 FeatureOp::Box { .. } | FeatureOp::Cylinder { .. } | FeatureOp::Sphere { .. } | FeatureOp::Extrusion { .. } => true,
                 FeatureOp::Translation { target_id, .. } | FeatureOp::Rotation { target_id, .. } => seen.contains(target_id),
+                FeatureOp::Scale { target_id, origin, factor } => {
+                    seen.contains(target_id) && origin.is_finite() && factor.is_finite() && *factor > 0.0
+                }
                 FeatureOp::Boolean { target_id, tool_id, .. } => seen.contains(target_id) && seen.contains(tool_id),
             };
             if !valid || !seen.insert(node.id) {
@@ -361,7 +373,8 @@ impl Solid3d {
     }
 
     /// Whether this solid's recipe is a valid mesh-only sphere root followed strictly by a chain of
-    /// rigid transforms (`Translation` / `Rotation`) targeting the preceding feature.
+    /// rigid or positive uniform scale transforms (`Translation` / `Rotation` / `Scale`) targeting
+    /// the preceding feature.
     pub fn is_mesh_only_sphere(&self) -> bool {
         if !self.has_valid_recipe_references() {
             return false;
@@ -379,6 +392,11 @@ impl Solid3d {
         for node in self.recipe.features.iter().skip(1) {
             match node.op {
                 FeatureOp::Translation { target_id, .. } | FeatureOp::Rotation { target_id, .. } if target_id == prev_id => {
+                    prev_id = node.id;
+                }
+                FeatureOp::Scale { target_id, origin, factor }
+                    if target_id == prev_id && origin.is_finite() && factor.is_finite() && factor > 0.0 =>
+                {
                     prev_id = node.id;
                 }
                 _ => return false,
@@ -460,12 +478,87 @@ impl Solid3d {
         }
         true
     }
+
+    /// Append a uniform positive scale about `origin` by `factor` (`q = origin + factor * (p - origin)`)
+    /// and update the cached mesh faces and bounding box atomically.
+    ///
+    /// Returns `false` without mutating the solid if the recipe is empty/invalid, if `origin` or
+    /// `factor` is non-finite, if `factor <= 0.0`, if feature IDs overflow, or if any scaled
+    /// coordinate overflows, underflows, or collapses due to floating-point precision loss.
+    pub fn scale(&mut self, origin: Vec3, factor: f64) -> bool {
+        if !self.has_valid_recipe_references() {
+            return false;
+        }
+        if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
+            return false;
+        }
+        if (factor - 1.0).abs() <= 1e-15 {
+            return true;
+        }
+        let Some(last_id) = self.recipe.features.last().map(|f| f.id) else {
+            return false;
+        };
+        let Some(next_id) = self.recipe.checked_next_id() else {
+            return false;
+        };
+
+        let mut next_faces = self.faces.clone();
+        let mut next_bbox = Bounds3::EMPTY;
+        if !next_faces.is_empty() {
+            for (orig_f, f) in self.faces.iter().zip(next_faces.iter_mut()) {
+                for corner in &mut f.corners {
+                    let scaled = scale_point_about(*corner, origin, factor);
+                    if !scaled.is_finite() {
+                        return false;
+                    }
+                    *corner = scaled;
+                    next_bbox.add_point(scaled);
+                }
+                if !face_edges_scaled_proportionally(orig_f, f, factor) {
+                    return false;
+                }
+            }
+            if !next_bbox.is_finite() || !bounds_scaled_non_collapsed(&self.bbox, &next_bbox, factor) {
+                return false;
+            }
+        } else if !self.bbox.is_empty() {
+            let min = scale_point_about(self.bbox.min, origin, factor);
+            let max = scale_point_about(self.bbox.max, origin, factor);
+            if !min.is_finite() || !max.is_finite() {
+                return false;
+            }
+            next_bbox = Bounds3 { min, max };
+            if !bounds_scaled_non_collapsed(&self.bbox, &next_bbox, factor) {
+                return false;
+            }
+        }
+
+        self.recipe.add_feature(next_id, FeatureOp::Scale { target_id: last_id, origin, factor });
+        self.faces = next_faces;
+        if !next_bbox.is_empty() {
+            self.bbox = next_bbox;
+        }
+        true
+    }
+}
+
+/// Uniformly scale point `p` about `origin` by strictly positive `factor`.
+#[inline]
+pub fn scale_point_about(p: Vec3, origin: Vec3, factor: f64) -> Vec3 {
+    origin + (p - origin) * factor
 }
 
 /// Verify that a rigid transform preserved every non-degenerate edge length of `orig` in `moved`
 /// without floating-point precision collapse (e.g. far pivot at 1e17 collapsing a small solid),
 /// while remaining scale-invariant for valid tiny solids (e.g. radius 1e-10).
 fn face_edges_rigidly_preserved(orig: &crate::Face3d, moved: &crate::Face3d) -> bool {
+    face_edges_scaled_proportionally(orig, moved, 1.0)
+}
+
+/// Verify that a uniform positive scaling by `factor` preserved every non-degenerate edge length
+/// of `orig` scaled by `factor` in `moved`, rejecting overflow, underflow, and far-pivot collapse
+/// while remaining scale-invariant for valid tiny solids.
+fn face_edges_scaled_proportionally(orig: &crate::Face3d, moved: &crate::Face3d, factor: f64) -> bool {
     const PAIRS: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 3)];
     let mut face_scale = 0.0_f64;
     for (i, j) in PAIRS {
@@ -481,8 +574,36 @@ fn face_edges_rigidly_preserved(orig: &crate::Face3d, moved: &crate::Face3d) -> 
         if !d1.is_finite() {
             return false;
         }
-        if d0 > min_edge && (d1 - d0).abs() > d0 * 1e-3 {
-            return false;
+        if d0 > min_edge {
+            let expected = d0 * factor;
+            if !expected.is_finite() || expected <= 0.0 || (d1 - expected).abs() > expected * 1e-3 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Verify that uniform positive scaling by `factor` scaled each positive AABB extent cleanly
+/// without overflowing, underflowing, or collapsing to zero.
+fn bounds_scaled_non_collapsed(orig: &Bounds3, next: &Bounds3, factor: f64) -> bool {
+    if orig.is_empty() {
+        return next.is_finite();
+    }
+    let s0 = orig.size();
+    let s1 = next.size();
+    if !s1.is_finite() {
+        return false;
+    }
+    for (a, b) in [(s0.x, s1.x), (s0.y, s1.y), (s0.z, s1.z)] {
+        if a > 0.0 {
+            let expected = a * factor;
+            if !expected.is_finite() || expected <= 0.0 || !b.is_finite() || b <= 0.0 {
+                return false;
+            }
+            if (b - expected).abs() > expected * 1e-2 {
+                return false;
+            }
         }
     }
     true

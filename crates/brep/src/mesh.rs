@@ -95,6 +95,18 @@ impl TriangleMesh {
         total
     }
 
+    /// Compute the total surface area as the sum of individual triangle areas.
+    pub fn surface_area(&self) -> f64 {
+        let mut total = 0.0;
+        for tri in &self.triangles {
+            let Some(&p0) = self.positions.get(tri[0]) else { continue };
+            let Some(&p1) = self.positions.get(tri[1]) else { continue };
+            let Some(&p2) = self.positions.get(tri[2]) else { continue };
+            total += 0.5 * (p1 - p0).cross(p2 - p0).len();
+        }
+        total
+    }
+
     /// Return a new mesh uniformly scaled by a strictly positive finite factor.
     ///
     /// Outward unit normals remain unchanged by uniform positive scaling.

@@ -46,6 +46,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("solid.translate", "Translate Solid", run_translate).params("{handle: string|u64, delta: [dx,dy,dz]}"),
         CommandSpec::new("solid.rotate", "Rotate Solid", run_rotate_solid)
             .params("{handle: string|u64, origin?: [x,y,z], axis?: [x,y,z], angle: f64 (degrees)}"),
+        CommandSpec::new("solid.scale", "Scale Solid", run_scale_solid)
+            .params("{handle: string|u64, origin?: [x,y,z], factor: f64 (positive uniform)}"),
         CommandSpec::new("solid.union", "Union Solids", run_union)
             .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64], delete_operands?: bool}"),
         CommandSpec::new("solid.subtract", "Subtract Solids", run_subtract)
@@ -627,7 +629,12 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
         if !eval_bbox.is_finite() || !eval_span.is_finite() || eval_span.x <= 0.0 || eval_span.y <= 0.0 || eval_span.z <= 0.0 {
             return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
         }
-        let faces = eval.to_face3d_mesh(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
+        let mesh = eval.triangulate(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
+        let signed_vol = mesh.signed_volume();
+        if !signed_vol.is_finite() || signed_vol <= 0.0 {
+            return Err(bad(cmd, "transformed solid collapsed to non-positive or non-finite volume"));
+        }
+        let faces = mesh.to_face3d_mesh();
         if faces.is_empty() {
             return Err(bad(cmd, "transformed solid produced an empty mesh"));
         }
@@ -698,22 +705,50 @@ pub(super) fn rotate_solid_3d(solid: &mut Solid3d, origin: Vec3, axis: Vec3, ang
     Ok(())
 }
 
-/// Apply a proper-rigid 2D affine matrix (orthonormal linear part with det = +1, plus translation)
-/// to a `Solid3d` via the same validated atomic path as `ROTATE` (used by `MOCORO` and `ALIGN`).
-/// Non-rigid transforms (scale, shear, mirror) leave the solid untouched without corrupting it.
-pub(super) fn apply_rigid_2d_transform_solid(solid: &mut Solid3d, m: &cadcraft_geom::Mat3, cmd: &'static str) -> Result<()> {
+/// Uniformly scale a `Solid3d` about `origin` by a strictly positive finite `factor`,
+/// re-evaluating B-Rep geometry, bounding box, and visible mesh faces atomically before writing back.
+pub(super) fn scale_solid_3d(solid: &mut Solid3d, origin: Vec3, factor: f64, cmd: &'static str) -> Result<()> {
+    if !solid.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
+    }
+    if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
+        return Err(bad(cmd, "scale origin must be finite and factor must be strictly positive and finite"));
+    }
+
+    let mut candidate = solid.clone();
+    if !candidate.scale(origin, factor) {
+        return Err(bad(cmd, "invalid scale parameters, coordinate overflow, or precision collapse"));
+    }
+    validate_and_sync_solid(&mut candidate, cmd)?;
+    *solid = candidate;
+    Ok(())
+}
+
+/// Apply a positive uniform 2D similarity matrix (orthogonal equal-length linear columns with
+/// `det = +s² > 0`, plus translation) to a `Solid3d` via the same validated atomic path as
+/// `ROTATE`/`SCALE` (used by `MOCORO` and `ALIGN`). Non-uniform scale, shear, and mirror/reflection
+/// leave the solid untouched without corrupting it.
+pub(super) fn apply_similarity_2d_transform_solid(solid: &mut Solid3d, m: &cadcraft_geom::Mat3, cmd: &'static str) -> Result<()> {
     let c0 = m.apply_vec(cadcraft_geom::Vec2::X);
     let c1 = m.apply_vec(cadcraft_geom::Vec2::Y);
     let t = m.apply(cadcraft_geom::Vec2::ZERO);
+    let s0_sq = c0.dot(c0);
+    let s1_sq = c1.dot(c1);
     let det = c0.x * c1.y - c0.y * c1.x;
-    let rigid = c0.is_finite()
+    let s = s0_sq.sqrt();
+    let similarity = c0.is_finite()
         && c1.is_finite()
         && t.is_finite()
-        && (c0.dot(c0) - 1.0).abs() <= 1e-9
-        && (c1.dot(c1) - 1.0).abs() <= 1e-9
-        && c0.dot(c1).abs() <= 1e-9
-        && (det - 1.0).abs() <= 1e-9;
-    if !rigid {
+        && s0_sq.is_finite()
+        && s1_sq.is_finite()
+        && s0_sq > 0.0
+        && s1_sq > 0.0
+        && s.is_finite()
+        && s > 0.0
+        && (s0_sq - s1_sq).abs() <= 1e-9 * s0_sq
+        && c0.dot(c1).abs() <= 1e-9 * s0_sq
+        && (det - s0_sq).abs() <= 1e-9 * s0_sq;
+    if !similarity {
         return Ok(());
     }
     if !solid.has_valid_recipe_references() {
@@ -722,6 +757,9 @@ pub(super) fn apply_rigid_2d_transform_solid(solid: &mut Solid3d, m: &cadcraft_g
 
     let angle = c0.y.atan2(c0.x);
     let mut candidate = solid.clone();
+    if (s - 1.0).abs() > 1e-15 && !candidate.scale(Vec3::ZERO, s) {
+        return Err(bad(cmd, "invalid scale parameters, coordinate overflow, or precision collapse"));
+    }
     if angle.abs() > 1e-15 && !candidate.rotate(Vec3::ZERO, Vec3::Z, angle) {
         return Err(bad(cmd, "invalid rotation parameters or coordinate overflow"));
     }
@@ -777,6 +815,46 @@ fn run_rotate_solid(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+fn run_scale_solid(s: &mut Session, p: &Value) -> Result<Value> {
+    let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.scale", "`handle` is required"))?;
+    let origin = match p.get("origin") {
+        Some(v) => parse_vec3(v).ok_or_else(|| bad("solid.scale", "`origin` must be [x, y, z] with finite numbers"))?,
+        None => Vec3::ZERO,
+    };
+    let factor = p
+        .get("factor")
+        .and_then(Value::as_f64)
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .ok_or_else(|| bad("solid.scale", "`factor` (strictly positive finite number) is required"))?;
+
+    let mut candidate = {
+        let doc = s.doc()?;
+        let ent = doc.entity(handle).ok_or_else(|| bad("solid.scale", format!("entity {} not found", handle.hex())))?;
+        if doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+            return Err(bad("solid.scale", "entity is on a locked layer"));
+        }
+        let EntityKind::Solid3d(solid) = &ent.kind else {
+            return Err(bad("solid.scale", format!("entity {} is not a 3D Solid", handle.hex())));
+        };
+        solid.clone()
+    };
+
+    scale_solid_3d(&mut candidate, origin, factor, "solid.scale")?;
+    let new_bbox = candidate.bbox;
+
+    s.doc_mut()?.modify_entity(handle, |e| {
+        if let EntityKind::Solid3d(solid) = &mut e.kind {
+            *solid = candidate.clone();
+        }
+    })?;
+
+    Ok(json!({
+        "status": "ok",
+        "handle": handle.hex(),
+        "bbox": bbox_to_json(&new_bbox)
+    }))
+}
+
 fn run_query_solid(s: &mut Session, p: &Value) -> Result<Value> {
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("query.solid", "`handle` is required"))?;
 
@@ -817,6 +895,7 @@ fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
     let evaluated = BrepSolid::evaluate_recipe(&solid.recipe).map_err(|e| bad("query.metrics", format!("failed to evaluate solid: {e}")))?;
 
     let volume = evaluated.volume().map_err(|e| bad("query.metrics", format!("failed volume calculation: {e}")))?;
+    let surface_area = evaluated.surface_area().map_err(|e| bad("query.metrics", format!("failed surface area calculation: {e}")))?;
     let bbox = evaluated.bounding_box();
     let boundaries = evaluated.boundaries_count();
 
@@ -824,6 +903,7 @@ fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
         "status": "ok",
         "handle": handle.hex(),
         "volume": volume,
+        "surface_area": surface_area,
         "bbox": bbox_to_json(&bbox),
         "boundaries": boundaries
     }))
@@ -1226,6 +1306,13 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
                     .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
                 FeatureOp::Rotation { target_id: mapped_target, origin: *origin, axis: *axis, angle: *angle }
             }
+            FeatureOp::Scale { target_id, origin, factor } => {
+                let mapped_target = target_map
+                    .get(target_id)
+                    .copied()
+                    .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Scale { target_id: mapped_target, origin: *origin, factor: *factor }
+            }
             FeatureOp::Boolean { kind, target_id, tool_id, oversized } => {
                 let mapped_target = target_map
                     .get(target_id)
@@ -1264,6 +1351,11 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
                 let mapped_target =
                     tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
                 FeatureOp::Rotation { target_id: mapped_target, origin: *origin, axis: *axis, angle: *angle }
+            }
+            FeatureOp::Scale { target_id, origin, factor } => {
+                let mapped_target =
+                    tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Scale { target_id: mapped_target, origin: *origin, factor: *factor }
             }
             FeatureOp::Boolean { kind, target_id, tool_id, oversized } => {
                 let mapped_target =

@@ -311,6 +311,27 @@ impl BrepSolid {
         }
     }
 
+    /// Uniformly scale the solid about `origin` by a strictly positive finite factor
+    /// (`q = origin + factor * (p - origin)`), without topology reconstruction.
+    pub fn scale(&self, origin: Vec3, factor: f64) -> Result<BrepSolid, BrepError> {
+        if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
+            return Err(BrepError::InvalidGeometry("scale origin must be finite and scale factor must be strictly positive and finite".into()));
+        }
+        if (factor - 1.0).abs() <= 1e-15 {
+            return Ok(BrepSolid { inner: self.inner.clone() });
+        }
+
+        let self_clone = self.inner.clone();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            builder::scaled(&self_clone, Point3::new(origin.x, origin.y, origin.z), Vector3::new(factor, factor, factor))
+        }));
+
+        match res {
+            Ok(solid) => Ok(BrepSolid { inner: solid }),
+            Err(_) => Err(BrepError::KernelPanic("panic during uniform scaling".into())),
+        }
+    }
+
     /// Number of connected shell boundaries in the B-Rep solid.
     pub fn boundaries_count(&self) -> usize {
         self.inner.boundaries().len()
@@ -333,6 +354,12 @@ impl BrepSolid {
     pub fn volume(&self) -> Result<f64, BrepError> {
         let mesh = self.triangulate(0.02).or_else(|_| self.triangulate(0.1)).or_else(|_| self.triangulate(0.25))?;
         Ok(mesh.signed_volume().abs())
+    }
+
+    /// Compute total surface area by summing triangle areas of a fine tessellation.
+    pub fn surface_area(&self) -> Result<f64, BrepError> {
+        let mesh = self.triangulate(0.02).or_else(|_| self.triangulate(0.1)).or_else(|_| self.triangulate(0.25))?;
+        Ok(mesh.surface_area())
     }
 
     /// Generate a 3DFACE triangulated mesh approximation for standard DXF export.
