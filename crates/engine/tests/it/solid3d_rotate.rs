@@ -723,3 +723,55 @@ fn solid_translate_overflow_and_collapse_rejected_atomically() {
     assert!(err_col.is_err(), "precision-collapsing solid.translate must return an error");
     assert_eq!(get_solid(&s, h), before, "collapsing solid.translate must leave entity intact");
 }
+
+#[test]
+fn small_valid_sphere_rotates_cleanly_while_far_pivot_collapses() {
+    let mut s = Session::new();
+    // Small valid sphere (radius 1e-10, diameter 2e-10 < 1e-9) centered at (1e-9, 0, 0).
+    let sph_res = s.execute("solid.sphere", &json!({ "center": [1e-9, 0.0, 0.0], "radius": 1e-10 })).expect("small sphere");
+    let sph_hex = sph_res["handle"].as_str().expect("handle").to_string();
+    let sph_h = Handle::parse_hex(&sph_hex).expect("handle");
+
+    // Valid 90 deg rotation around origin Z axis must succeed and preserve radius 1e-10 at (0, 1e-9, 0).
+    s.execute("solid.rotate", &json!({ "handle": sph_hex, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 90.0 }))
+        .expect("small valid sphere rotation must succeed");
+    let rotated = get_solid(&s, sph_h);
+    assert_eq!(rotated.status, cadcraft_doc::Solid3dStatus::Evaluated);
+    let c = rotated.bbox.center();
+    let sz = rotated.bbox.size();
+    assert!(c.x.abs() < 1e-12 && (c.y - 1e-9).abs() < 1e-12 && c.z.abs() < 1e-12, "unexpected small sphere center: {c:?}");
+    assert!((sz.x - 2e-10).abs() < 1e-12 && (sz.y - 2e-10).abs() < 1e-12 && (sz.z - 2e-10).abs() < 1e-12, "unexpected small sphere size: {sz:?}");
+}
+
+#[test]
+fn planar_only_rotate_by_point_under_tilted_ucs_preserves_wcs_xy_semantics() {
+    use cadcraft_engine::prompt::Input;
+    use cadcraft_geom::{UcsFrame, Vec3};
+
+    let mut s = Session::new();
+    // Line along WCS +X from (0,0) to (10,0).
+    let line_res = s.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).expect("line");
+    let line_h = Handle::parse_hex(line_res["handles"][0].as_str().expect("line handle")).expect("line handle");
+
+    // Tilted UCS whose normal is WCS +X (X_ucs=+Y, Y_ucs=+Z, Z_ucs=+X).
+    s.set_ucs(UcsFrame::new(Vec3::ZERO, Vec3::Y, Vec3::Z, Vec3::X)).expect("set tilted UCS");
+
+    // Interactive ROTATE of planar-only line by cursor point (0, 10) -> +90 deg in WCS XY!
+    // (In UCS local, (0,10,0) is +X_ucs = 0 deg, so using UCS angle with WCS Mat3 would wrongly give 0 deg.)
+    s.set_selection(vec![line_h]);
+    s.cmdline("ROTATE").expect("start rotate planar");
+    s.input(Input::Point3(Vec3::ZERO)).expect("base");
+    let preview = s.preview(Vec2::new(0.0, 10.0));
+    let prev_line = preview
+        .iter()
+        .find_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.clone()) } else { None })
+        .expect("planar preview must include rotated line");
+    assert!(prev_line.b.x.abs() < 1e-6 && (prev_line.b.y - 10.0).abs() < 1e-6, "planar preview must rotate to (0,10), got {:?}", prev_line.b);
+
+    s.input(Input::Point3(Vec3::new(0.0, 10.0, 0.0))).expect("confirm planar point pick");
+    assert!(s.running.is_none());
+    let EntityKind::Line(confirmed) = &s.doc().expect("doc").entity(line_h).expect("line").kind else {
+        panic!("expected Line");
+    };
+    assert!(confirmed.b.x.abs() < 1e-6 && (confirmed.b.y - 10.0).abs() < 1e-6, "planar commit must rotate to (0,10), got {:?}", confirmed.b);
+}

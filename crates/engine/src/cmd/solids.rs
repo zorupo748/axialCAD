@@ -624,7 +624,7 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
         let eval = BrepSolid::evaluate_recipe(&candidate.recipe).map_err(|e| bad(cmd, format!("re-evaluation failed after transform: {e}")))?;
         let eval_bbox = eval.bounding_box();
         let eval_span = eval_bbox.size();
-        if !eval_bbox.is_finite() || !eval_span.is_finite() || eval_span.x <= 1e-9 || eval_span.y <= 1e-9 || eval_span.z <= 1e-9 {
+        if !eval_bbox.is_finite() || !eval_span.is_finite() || eval_span.x <= 0.0 || eval_span.y <= 0.0 || eval_span.z <= 0.0 {
             return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
         }
         let faces = eval.to_face3d_mesh(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
@@ -641,7 +641,7 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
             }
         }
         let face_span = face_bbox.size();
-        if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 1e-9 || face_span.y <= 1e-9 || face_span.z <= 1e-9 {
+        if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 0.0 || face_span.y <= 0.0 || face_span.z <= 0.0 {
             return Err(bad(cmd, "transformed solid mesh has invalid or degenerate bounds"));
         }
         candidate.bbox = face_bbox;
@@ -664,7 +664,7 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
             }
         }
         let face_span = face_bbox.size();
-        if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 1e-9 || face_span.y <= 1e-9 || face_span.z <= 1e-9 {
+        if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 0.0 || face_span.y <= 0.0 || face_span.z <= 0.0 {
             return Err(bad(cmd, "transformed sphere has invalid or degenerate bounds"));
         }
         candidate.bbox = face_bbox;

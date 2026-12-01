@@ -196,6 +196,13 @@ fn is_wcs_z_axis(axis: Vec3) -> bool {
     len.is_finite() && len > 1e-12 && (axis * (1.0 / len)).near(Vec3::Z, 1e-9)
 }
 
+fn selection_has_solid(doc: &cadcraft_doc::Drawing, hs: &[Handle], copy: bool) -> bool {
+    hs.iter().any(|&h| {
+        doc.entity(h)
+            .is_some_and(|ent| (copy || !doc.layer(&ent.common.layer).is_some_and(|l| l.locked)) && matches!(ent.kind, EntityKind::Solid3d(_)))
+    })
+}
+
 fn has_mixed_solid_and_planar(doc: &cadcraft_doc::Drawing, hs: &[Handle], copy: bool) -> bool {
     let mut has_solid = false;
     let mut has_non_solid = false;
@@ -2564,7 +2571,8 @@ impl SelectThen {
     fn rotate_reference(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let Some(base3) = self.pts.first().copied() else { return Ok(Step::Done) };
         let ucs = s.ucs();
-        let proj = |p: Vec3| ucs.to_local(p).xy();
+        let use_ucs_plane = s.doc().is_ok_and(|d| selection_has_solid(d, &self.objs, self.copy_mode));
+        let proj = |p: Vec3| if use_ucs_plane { ucs.to_local(p).xy() } else { p.xy() };
         let base_local = proj(base3);
         let i = match i {
             Input::Point(p) => Input::Point3(p.to3(0.0)),
@@ -2604,7 +2612,8 @@ impl SelectThen {
             (true, Some(a), Input::Point3(p)) => two_points(a, p)?,
             _ => return Ok(Step::Continue),
         };
-        rotate_entities_3d(s, &self.objs, base3, ucs.z_axis, new - r, self.copy_mode)?;
+        let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
+        rotate_entities_3d(s, &self.objs, base3, axis, new - r, self.copy_mode)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -2631,10 +2640,12 @@ impl SelectThen {
         if !is_wcs_z_axis(ucs.z_axis) && has_mixed_solid_and_planar(d, &self.objs, self.copy_mode) {
             return Vec::new();
         }
+        let use_ucs_plane = selection_has_solid(d, &self.objs, self.copy_mode);
         match (self.ref_angle, self.ref_points, self.ref_from) {
             (Some(r), false, _) => {
                 let cursor3 = s.preview_point3(c, base);
-                let delta_angle = ucs.to_local(base).xy().angle_to(ucs.to_local(cursor3).xy()) - r;
+                let delta_angle =
+                    if use_ucs_plane { ucs.to_local(base).xy().angle_to(ucs.to_local(cursor3).xy()) - r } else { base.xy().angle_to(c) - r };
                 let m = Mat3::rotate_about(base.xy(), delta_angle);
                 let mut out: Vec<EntityKind> = self
                     .objs
@@ -2851,8 +2862,10 @@ impl Interactive for SelectThen {
             (Op::Rotate, 1, inp @ (Input::Point3(_) | Input::Text(_) | Input::Enter)) => {
                 let base3 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
                 let ucs = s.ucs();
+                let use_ucs_plane = s.doc().is_ok_and(|d| selection_has_solid(d, &self.objs, self.copy_mode));
                 let a = match inp {
-                    Input::Point3(p) => ucs.to_local(base3).xy().angle_to(ucs.to_local(p).xy()),
+                    Input::Point3(p) if use_ucs_plane => ucs.to_local(base3).xy().angle_to(ucs.to_local(p).xy()),
+                    Input::Point3(p) => base.angle_to(p.xy()),
                     Input::Text(t) => s
                         .angle_settings()
                         .rotation(&t)
@@ -2861,7 +2874,8 @@ impl Interactive for SelectThen {
                     _ => s.last_used.rotate_angle,
                 };
                 s.last_used.rotate_angle = a;
-                rotate_entities_3d(s, &self.objs, base3, ucs.z_axis, a, self.copy_mode)?;
+                let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
+                rotate_entities_3d(s, &self.objs, base3, axis, a, self.copy_mode)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
@@ -2906,7 +2920,9 @@ impl Interactive for SelectThen {
         if self.op == Op::Rotate && !is_wcs_z_axis(ucs.z_axis) && has_mixed_solid_and_planar(d, &self.objs, self.copy_mode) {
             return Vec::new();
         }
-        let rotate_angle = (self.op == Op::Rotate).then(|| ucs.to_local(base3).xy().angle_to(ucs.to_local(cursor3).xy()));
+        let use_ucs_plane = self.op == Op::Rotate && selection_has_solid(d, &self.objs, self.copy_mode);
+        let rotate_angle = (self.op == Op::Rotate)
+            .then(|| if use_ucs_plane { ucs.to_local(base3).xy().angle_to(ucs.to_local(cursor3).xy()) } else { base3.xy().angle_to(c) });
         let base = base3.xy();
         let m = match self.op {
             Op::Move | Op::Copy => Mat3::translate(c - base),

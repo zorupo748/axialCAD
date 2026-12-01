@@ -462,35 +462,55 @@ impl Solid3d {
     }
 }
 
-/// Verify that a rigid transform preserved every edge length of `orig` in `moved` without
-/// floating-point precision collapse (e.g. far pivot at 1e17 collapsing a small solid).
+/// Verify that a rigid transform preserved every non-degenerate edge length of `orig` in `moved`
+/// without floating-point precision collapse (e.g. far pivot at 1e17 collapsing a small solid),
+/// while remaining scale-invariant for valid tiny solids (e.g. radius 1e-10).
 fn face_edges_rigidly_preserved(orig: &crate::Face3d, moved: &crate::Face3d) -> bool {
     const PAIRS: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 3)];
+    let mut face_scale = 0.0_f64;
+    for (i, j) in PAIRS {
+        let d0 = (orig.corners[i] - orig.corners[j]).len();
+        if d0.is_finite() && d0 > face_scale {
+            face_scale = d0;
+        }
+    }
+    let min_edge = face_scale * 1e-9;
     for (i, j) in PAIRS {
         let d0 = (orig.corners[i] - orig.corners[j]).len();
         let d1 = (moved.corners[i] - moved.corners[j]).len();
         if !d1.is_finite() {
             return false;
         }
-        if d0 > 1e-9 && (d1 - d0).abs() > d0 * 1e-3 + 1e-6 {
+        if d0 > min_edge && (d1 - d0).abs() > d0 * 1e-3 {
             return false;
         }
     }
     true
 }
 
-/// Verify that a 3D solid with positive volume before a rigid transform did not collapse to a
-/// zero-thickness plane or point after the transform.
+/// Verify that a 3D solid with positive dimensions before a rigid transform did not collapse to a
+/// zero-thickness plane or point after the transform, remaining scale-invariant for valid tiny solids.
 fn bounds_non_collapsed(orig: &Bounds3, next: &Bounds3) -> bool {
     if orig.is_empty() {
         return next.is_finite();
     }
     let s0 = orig.size();
     let s1 = next.size();
+    if !s1.is_finite() {
+        return false;
+    }
     let orig_min_span = s0.x.min(s0.y).min(s0.z);
-    if orig_min_span > 1e-9 {
+    if orig_min_span > 0.0 {
         let next_min_span = s1.x.min(s1.y).min(s1.z);
-        if !next_min_span.is_finite() || next_min_span <= 1e-9 {
+        if !next_min_span.is_finite() || next_min_span <= 0.0 {
+            return false;
+        }
+    }
+    let orig_max_span = s0.x.max(s0.y).max(s0.z);
+    if orig_max_span > 0.0 {
+        let next_max_span = s1.x.max(s1.y).max(s1.z);
+        // Under any 3D rigid transform, AABB max extent is at least orig_max_span / sqrt(3) (~0.577).
+        if !next_max_span.is_finite() || next_max_span < orig_max_span * 0.25 {
             return false;
         }
     }
