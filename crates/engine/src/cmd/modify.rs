@@ -81,7 +81,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("mirror", "Mirror", run_mirror)
             .menu(&["Modify", "Mirror"])
             .alias(&["mi"])
-            .params("{handles?, p1, p2, erase?: bool}")
+            .params("{handles?, p1: [x,y] | [x,y,z], p2: [x,y] | [x,y,z], erase?: bool} (vertical WCS mirror plane through p1.xy->p2.xy; use solid.mirror for oblique 3D planes)")
             .interactive(|_| Ok(Box::new(SelectThen::new(Op::Mirror)))),
         CommandSpec::new("stretch", "Stretch", run_stretch)
             .menu(&["Modify", "Stretch"])
@@ -333,6 +333,84 @@ pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, fac
     Ok(out)
 }
 
+/// Compute the WCS unit normal `(-dy, dx, 0) / hypot(dx, dy)` of the vertical mirror plane passing
+/// through the XY mirror line `a -> b`. Returns `None` if either point is non-finite, `b - a`
+/// overflows, or the two points coincide within `1e-12`.
+fn mirror_line_vertical_normal(a: Vec2, b: Vec2) -> Option<Vec3> {
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let d = b - a;
+    if !d.is_finite() {
+        return None;
+    }
+    let len = d.x.hypot(d.y);
+    if !len.is_finite() || len <= 1e-12 {
+        return None;
+    }
+    cadcraft_doc::solid3d::normalize_mirror_normal(Vec3::new(-d.y, d.x, 0.0))
+}
+
+/// Mirror `hs` across the vertical WCS plane passing through `(a.x, a.y, 0)` with unit normal
+/// `normal` (perpendicular to `a -> b`), preparing and validating every solid and planar candidate
+/// atomically before mutating the drawing.
+pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec2, normal: Vec3, copy: bool) -> Result<Vec<Handle>> {
+    if !a.is_finite() || !b.is_finite() {
+        return Err(bad("mirror", "mirror line points must be finite"));
+    }
+    let Some(unit_normal) = cadcraft_doc::solid3d::normalize_mirror_normal(normal) else {
+        return Err(bad("mirror", "mirror line points coincide or overflow"));
+    };
+    let origin = Vec3::new(a.x, a.y, 0.0);
+    let m = Mat3::mirror(a, b);
+    let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
+    {
+        let doc = s.doc()?;
+        for &h in hs {
+            let Some(ent) = doc.entity(h) else { continue };
+            if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+                continue;
+            }
+            if let EntityKind::Solid3d(solid) = &ent.kind {
+                let mut candidate = solid.clone();
+                super::solids::mirror_solid_3d(&mut candidate, origin, unit_normal, "mirror")?;
+                prepared.insert(h, EntityKind::Solid3d(candidate));
+            } else {
+                let mut candidate = ent.kind.clone();
+                candidate.transform(&m);
+                if !crate::finite::is_finite(&candidate) {
+                    return Err(bad(
+                        "mirror",
+                        format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex()),
+                    ));
+                }
+                prepared.insert(h, candidate);
+            }
+        }
+    }
+
+    let d = s.doc_mut()?;
+    let mut out = Vec::new();
+    for &h in hs {
+        let Some(sp) = d.space_of(h) else { continue };
+        let Some(next_kind) = prepared.get(&h) else { continue };
+        if copy {
+            let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+            let nh = d.new_handle();
+            let ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
+            if let Some(st) = d.space_mut(&sp) {
+                st.push(ne);
+                out.push(nh);
+            }
+        } else {
+            let next_kind = next_kind.clone();
+            d.modify_entity(h, |e| e.kind = next_kind.clone())?;
+            out.push(h);
+        }
+    }
+    Ok(out)
+}
+
 /// Strictly parse a 2D `[x, y]` (default `z = 0.0`) or 3D `[x, y, z]` point parameter,
 /// rejecting malformed third coordinates (such as `[4, 2, "bad"]`) instead of silently coercing them.
 fn point3_opt_z_req(cmd: &str, p: &Value, key: &str) -> Result<Vec3> {
@@ -463,13 +541,13 @@ fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let a = point_req("mirror", p, "p1")?;
-    let b = point_req("mirror", p, "p2")?;
-    if a.near(b, 1e-12) {
-        return Err(bad("mirror", "mirror line points coincide"));
-    }
+    let a = point3_opt_z_req("mirror", p, "p1")?.xy();
+    let b = point3_opt_z_req("mirror", p, "p2")?.xy();
+    let Some(normal) = mirror_line_vertical_normal(a, b) else {
+        return Err(bad("mirror", "mirror line points coincide or overflow"));
+    };
     let erase_src = bool_or(p, "erase", false);
-    let r = transform_entities(s, &hs, &Mat3::mirror(a, b), !erase_src)?;
+    let r = mirror_entities_3d(s, &hs, a, b, normal, !erase_src)?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
@@ -2889,7 +2967,10 @@ impl Interactive for SelectThen {
             let yes = matches!(&i, Input::Keyword(k) if k == "Yes") || matches!(&i, Input::Text(t) if t.trim().to_ascii_lowercase().starts_with('y'));
             let Some(&a) = self.pts.first() else { return Ok(Step::Done) };
             let Some(&b) = self.pts.get(1) else { return Ok(Step::Done) };
-            transform_entities(s, &self.objs, &Mat3::mirror(a.xy(), b.xy()), !yes)?;
+            let Some(normal) = mirror_line_vertical_normal(a.xy(), b.xy()) else {
+                return Err(EngineError::Other("Mirror line points must differ.".into()));
+            };
+            mirror_entities_3d(s, &self.objs, a.xy(), b.xy(), normal, !yes)?;
             s.set_selection(Vec::new());
             return Ok(Step::Done);
         }
@@ -2984,7 +3065,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Done)
             }
             (Op::Mirror, 1, Input::Point3(p)) => {
-                if p.xy().near(base, 1e-12) {
+                if mirror_line_vertical_normal(base, p.xy()).is_none() {
                     return Err(EngineError::Other("Mirror line points must differ.".into()));
                 }
                 self.pts.push(p);
@@ -3029,17 +3110,39 @@ impl Interactive for SelectThen {
         } else {
             None
         };
+        let mirror_spec = if self.op == Op::Mirror {
+            let p2 = if self.ask_erase {
+                match self.pts.get(1) {
+                    Some(p) => p.xy(),
+                    None => return Vec::new(),
+                }
+            } else {
+                c
+            };
+            let Some(normal) = mirror_line_vertical_normal(base, p2) else {
+                return Vec::new();
+            };
+            Some((p2, normal))
+        } else {
+            None
+        };
         let m = match self.op {
             Op::Move | Op::Copy => Mat3::translate(c - base),
             Op::Rotate => Mat3::rotate_about(base, rotate_angle.unwrap_or(0.0)),
             Op::Scale => Mat3::scale_about(base, scale_factor.unwrap_or(1.0)),
-            Op::Mirror if !self.ask_erase => Mat3::mirror(base, c),
+            Op::Mirror => match mirror_spec {
+                Some((p2, _)) => Mat3::mirror(base, p2),
+                None => return Vec::new(),
+            },
             _ => return Vec::new(),
         };
         let spatial_move = if self.op == Op::Move { s.preview_spatial_end_override(c, base3).map(|p| p - base3) } else { None };
+        // MIRROR defaults to keeping the source ("Erase source objects? <No>"), so locked layers
+        // are copied and should appear in preview unless an edit-in-place operation excludes them.
+        let include_locked = self.copy_mode || self.op == Op::Mirror;
         let mut out: Vec<EntityKind> = Vec::new();
         for e in
-            self.objs.iter().take(500).filter_map(|h| d.entity(*h)).filter(|e| self.copy_mode || !d.layer(&e.common.layer).is_some_and(|l| l.locked))
+            self.objs.iter().take(500).filter_map(|h| d.entity(*h)).filter(|e| include_locked || !d.layer(&e.common.layer).is_some_and(|l| l.locked))
         {
             let mut k = e.kind.clone();
             if let Some(delta) = spatial_move {
@@ -3052,6 +3155,10 @@ impl Interactive for SelectThen {
                 if !sol.scale(base3, factor) {
                     return Vec::new();
                 }
+            } else if let (Some((_, normal)), EntityKind::Solid3d(sol)) = (mirror_spec, &mut k) {
+                if !sol.mirror(Vec3::new(base.x, base.y, 0.0), normal) {
+                    return Vec::new();
+                }
             } else {
                 k.transform(&m);
                 if !crate::finite::is_finite(&k) {
@@ -3060,7 +3167,8 @@ impl Interactive for SelectThen {
             }
             out.push(k);
         }
-        out.push(line3(base3, cursor3));
+        let rubber_end = if self.op == Op::Mirror && self.ask_erase { self.pts.get(1).copied().unwrap_or(cursor3) } else { cursor3 };
+        out.push(line3(base3, rubber_end));
         out
     }
     fn drag(&self, s: &Session, c: Vec2) -> Option<crate::prompt::Drag> {
@@ -3091,7 +3199,10 @@ impl Interactive for SelectThen {
             Op::Rotate => Mat3::rotate_about(base, base.angle_to(c)),
             Op::Scale if !self.reference => Mat3::scale_about(base, positive_length(Some(base.dist(c)))?),
             Op::Scale => Mat3::scale_about(base, self.ref_len.and_then(|r| positive_length(Some(base.dist(c) / r)))?),
-            Op::Mirror if !self.ask_erase => Mat3::mirror(base, c),
+            Op::Mirror if !self.ask_erase => {
+                mirror_line_vertical_normal(base, c)?;
+                Mat3::mirror(base, c)
+            }
             _ => return None,
         };
         let mut extra = vec![line3(base3, s.preview_point3(c, base3))];

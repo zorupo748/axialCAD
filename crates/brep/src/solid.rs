@@ -6,7 +6,7 @@ use std::path::Path;
 
 use cadcraft_geom::Vec3;
 use truck_meshalgo::prelude::*;
-use truck_modeling::cgmath::{Point3, Rad, Vector3};
+use truck_modeling::cgmath::{Matrix4, Point3, Rad, Vector3, Vector4};
 use truck_modeling::{Face, Wire, builder};
 use truck_stepio::out::{StepDesign, StepDisplay, StepHeaderDescriptor, StepModel};
 
@@ -335,6 +335,63 @@ impl BrepSolid {
         Ok(BrepSolid { inner: solid })
     }
 
+    /// Mirror (reflect) the solid across the 3D plane passing through `origin` with non-zero finite
+    /// normal `normal` (`p' = p - 2 * dot(p - origin, n) * n`), inverting face orientations once
+    /// after applying the Householder reflection (`det = -1`) so both surface normals and
+    /// triangulated winding point outward (`signed_volume > 0`).
+    pub fn mirror(&self, origin: Vec3, normal: Vec3) -> Result<BrepSolid, BrepError> {
+        if !origin.is_finite() {
+            return Err(BrepError::InvalidGeometry("mirror plane origin must be finite".into()));
+        }
+        let unit = cadcraft_doc::solid3d::normalize_mirror_normal(normal)
+            .ok_or_else(|| BrepError::InvalidGeometry("mirror plane normal must be finite and non-zero".into()))?;
+
+        // Householder reflection: H = I - 2 n n^T, translation t = (2 * dot(origin, n)) * n.
+        let d = origin.dot(unit);
+        let two_d = 2.0 * d;
+        let tx = two_d * unit.x;
+        let ty = two_d * unit.y;
+        let tz = two_d * unit.z;
+        if !tx.is_finite() || !ty.is_finite() || !tz.is_finite() {
+            return Err(BrepError::InvalidGeometry("mirror plane offset overflowed finite f64 range".into()));
+        }
+
+        let h00 = 1.0 - 2.0 * unit.x * unit.x;
+        let h01 = -2.0 * unit.x * unit.y;
+        let h02 = -2.0 * unit.x * unit.z;
+        let h11 = 1.0 - 2.0 * unit.y * unit.y;
+        let h12 = -2.0 * unit.y * unit.z;
+        let h22 = 1.0 - 2.0 * unit.z * unit.z;
+        let mat = Matrix4::from_cols(
+            Vector4::new(h00, h01, h02, 0.0),
+            Vector4::new(h01, h11, h12, 0.0),
+            Vector4::new(h02, h12, h22, 0.0),
+            Vector4::new(tx, ty, tz, 1.0),
+        );
+
+        let self_clone = self.inner.clone();
+        let transformed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder::transformed(&self_clone, mat))) {
+            Ok(solid) => solid,
+            Err(_) => return Err(BrepError::KernelPanic("panic during planar mirror reflection".into())),
+        };
+
+        validate_mirrored_brep_vertices(&self.inner, &transformed, origin, unit)?;
+
+        // A reflection has det = -1, which negates both parametric cross products and
+        // Processor::normal; inverting every face orientation once restores outward normals
+        // and positive triangle winding across planar, curved, and trimmed surfaces.
+        let solid = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let mut s = transformed;
+            s.not();
+            s
+        })) {
+            Ok(solid) => solid,
+            Err(_) => return Err(BrepError::KernelPanic("panic while restoring orientation after mirror reflection".into())),
+        };
+
+        Ok(BrepSolid { inner: solid })
+    }
+
     /// Number of connected shell boundaries in the B-Rep solid.
     pub fn boundaries_count(&self) -> usize {
         self.inner.boundaries().len()
@@ -554,6 +611,104 @@ fn validate_scaled_brep_vertices(orig: &truck_modeling::Solid, scaled: &truck_mo
             let expected = d0 * factor;
             if !d1.is_finite() || !expected.is_finite() || expected < f64::MIN_POSITIVE || (d1 - expected).abs() > expected * 1e-3 {
                 return Err(BrepError::InvalidGeometry("scaled B-Rep solid vertex distances collapsed or lost precision".into()));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Verify that `mirrored` preserved finite coordinates, exact rigid vertex reflections,
+/// non-collapsed bounds, ULP conditioning, and pairwise vertex distances relative to `orig`.
+fn validate_mirrored_brep_vertices(
+    orig: &truck_modeling::Solid,
+    mirrored: &truck_modeling::Solid,
+    origin: Vec3,
+    unit_normal: Vec3,
+) -> Result<(), BrepError> {
+    let mut orig_pts = Vec::new();
+    let mut orig_bb = Bounds3::EMPTY;
+    for v in orig.vertex_iter() {
+        let p = v.point();
+        let pt = Vec3::new(p.x, p.y, p.z);
+        if !pt.is_finite() {
+            return Err(BrepError::InvalidGeometry("source B-Rep solid contains non-finite vertices".into()));
+        }
+        orig_bb.add_point(pt);
+        orig_pts.push(pt);
+    }
+
+    let mut mirrored_pts = Vec::with_capacity(orig_pts.len());
+    let mut mirrored_bb = Bounds3::EMPTY;
+    for v in mirrored.vertex_iter() {
+        let p = v.point();
+        let pt = Vec3::new(p.x, p.y, p.z);
+        if !pt.is_finite() {
+            return Err(BrepError::InvalidGeometry("mirrored B-Rep solid overflowed to non-finite coordinates".into()));
+        }
+        mirrored_bb.add_point(pt);
+        mirrored_pts.push(pt);
+    }
+
+    if orig_pts.len() != mirrored_pts.len() {
+        return Err(BrepError::InvalidGeometry("mirrored B-Rep solid vertex count changed unexpectedly".into()));
+    }
+    if orig_pts.is_empty() {
+        return Ok(());
+    }
+
+    let s0 = orig_bb.size();
+    let s1 = mirrored_bb.size();
+    if !s1.is_finite() {
+        return Err(BrepError::InvalidGeometry("mirrored B-Rep solid bounding box overflowed".into()));
+    }
+    let orig_min_span = s0.x.min(s0.y).min(s0.z);
+    let orig_max_span = s0.x.max(s0.y).max(s0.z);
+    let max_coord_mag = mirrored_bb
+        .min
+        .x
+        .abs()
+        .max(mirrored_bb.min.y.abs())
+        .max(mirrored_bb.min.z.abs())
+        .max(mirrored_bb.max.x.abs())
+        .max(mirrored_bb.max.y.abs())
+        .max(mirrored_bb.max.z.abs());
+    if orig_min_span > 0.0 {
+        let next_min_span = s1.x.min(s1.y).min(s1.z);
+        if !next_min_span.is_finite() || next_min_span < f64::MIN_POSITIVE {
+            return Err(BrepError::InvalidGeometry("mirrored B-Rep solid collapsed to degenerate bounds".into()));
+        }
+        if !max_coord_mag.is_finite() || max_coord_mag * f64::EPSILON > orig_min_span * 1e-3 {
+            return Err(BrepError::InvalidGeometry("mirrored B-Rep solid lost floating-point precision".into()));
+        }
+    }
+    if orig_max_span > 0.0 {
+        let next_max_span = s1.x.max(s1.y).max(s1.z);
+        if !next_max_span.is_finite() || next_max_span < orig_max_span * 0.25 {
+            return Err(BrepError::InvalidGeometry("mirrored B-Rep solid extent collapsed unexpectedly".into()));
+        }
+    }
+    if s0.x > 0.0 && s0.y > 0.0 && s0.z > 0.0 {
+        let vol_proxy = s1.x * s1.y * s1.z;
+        if !vol_proxy.is_finite() || vol_proxy < f64::MIN_POSITIVE {
+            return Err(BrepError::InvalidGeometry("mirrored B-Rep solid volume proxy overflowed or underflowed".into()));
+        }
+    }
+
+    let ref0 = orig_pts[0];
+    let ref1 = mirrored_pts[0];
+    let min_dist = orig_max_span * 1e-9;
+    let pos_tol = (orig_max_span.max(max_coord_mag) * 1e-9).max(f64::MIN_POSITIVE);
+    for (&p0, &p1) in orig_pts.iter().zip(mirrored_pts.iter()) {
+        let expected = cadcraft_doc::solid3d::reflect_point_across_plane(p0, origin, unit_normal);
+        if !expected.is_finite() || (p1 - expected).len() > pos_tol {
+            return Err(BrepError::InvalidGeometry("mirrored B-Rep vertex deviated from plane reflection".into()));
+        }
+        let d0 = (p0 - ref0).len();
+        if d0 > min_dist {
+            let d1 = (p1 - ref1).len();
+            if !d1.is_finite() || (d1 - d0).abs() > d0 * 1e-3 {
+                return Err(BrepError::InvalidGeometry("mirrored B-Rep solid vertex distances collapsed or lost precision".into()));
             }
         }
     }
