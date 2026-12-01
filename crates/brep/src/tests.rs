@@ -603,3 +603,223 @@ fn test_rigid_rotation_rejects_invalid_inputs() {
     assert!((bbpi.max.y - 10.0).abs() < 0.15);
     assert!((rpi.volume().expect("volpi") - 1000.0).abs() < 1.0);
 }
+
+#[test]
+fn test_uniform_scale_planar_and_roundtrip_oracle() {
+    // G01, G02, G03: asymmetric box B from (2,4,6) to (10,10,10), size (8,6,4), A=208, V=192.
+    let b = BrepSolid::box_dimensions(Vec3::new(2.0, 4.0, 6.0), Vec3::new(8.0, 6.0, 4.0)).expect("box B");
+    let pivot = Vec3::new(4.0, 2.0, 10.0);
+
+    // G01: origin (0,0,0), s=2 -> (4,8,12) to (20,20,20), A=832, V=1536.
+    let g01 = b.scale(Vec3::ZERO, 2.0).expect("scale G01");
+    assert_eq!(g01.boundaries_count(), 1);
+    let m01 = g01.triangulate(0.02).expect("mesh G01");
+    let bb01 = m01.bounding_box();
+    assert!((bb01.min.x - 4.0).abs() < 1e-7 && (bb01.min.y - 8.0).abs() < 1e-7 && (bb01.min.z - 12.0).abs() < 1e-7);
+    assert!((bb01.max.x - 20.0).abs() < 1e-7 && (bb01.max.y - 20.0).abs() < 1e-7 && (bb01.max.z - 20.0).abs() < 1e-7);
+    assert!((m01.signed_volume() - 1536.0).abs() <= 1e-8 * 1536.0);
+    assert!((m01.surface_area() - 832.0).abs() <= 1e-8 * 832.0);
+    let rep01 = m01.validate_for_stl(1e-5).expect("STL G01");
+    assert_eq!(rep01.open_edges, 0);
+    assert_eq!(rep01.non_manifold_edges, 0);
+    assert!(rep01.consistent_orientation);
+
+    // G02: pivot P=(4,2,10), s=2 -> (0,6,2) to (16,18,10), z=10 stays fixed; then s=0.5 restores B.
+    let g02 = b.scale(pivot, 2.0).expect("scale G02");
+    let m02 = g02.triangulate(0.02).expect("mesh G02");
+    let bb02 = m02.bounding_box();
+    assert!((bb02.min.x - 0.0).abs() < 1e-7 && (bb02.min.y - 6.0).abs() < 1e-7 && (bb02.min.z - 2.0).abs() < 1e-7);
+    assert!((bb02.max.x - 16.0).abs() < 1e-7 && (bb02.max.y - 18.0).abs() < 1e-7 && (bb02.max.z - 10.0).abs() < 1e-7);
+    assert!((m02.signed_volume() - 1536.0).abs() <= 1e-8 * 1536.0);
+    assert!((m02.surface_area() - 832.0).abs() <= 1e-8 * 832.0);
+
+    let restored = g02.scale(pivot, 0.5).expect("restore G02");
+    let m_rest = restored.triangulate(0.02).expect("mesh restored");
+    let bb_rest = m_rest.bounding_box();
+    assert!((bb_rest.min.x - 2.0).abs() < 1e-7 && (bb_rest.min.y - 4.0).abs() < 1e-7 && (bb_rest.min.z - 6.0).abs() < 1e-7);
+    assert!((bb_rest.max.x - 10.0).abs() < 1e-7 && (bb_rest.max.y - 10.0).abs() < 1e-7 && (bb_rest.max.z - 10.0).abs() < 1e-7);
+    assert!((m_rest.signed_volume() - 192.0).abs() <= 1e-8 * 192.0);
+    assert!((m_rest.surface_area() - 208.0).abs() <= 1e-8 * 208.0);
+
+    // G03: identity s=1.0 preserves geometry identically.
+    let g03 = b.scale(pivot, 1.0).expect("identity scale");
+    let m03 = g03.triangulate(0.02).expect("mesh G03");
+    assert!((m03.signed_volume() - 192.0).abs() <= 1e-8 * 192.0);
+    assert!((m03.surface_area() - 208.0).abs() <= 1e-8 * 208.0);
+}
+
+#[test]
+fn test_uniform_scale_oblique_cylinder_and_chordal_budgets() {
+    // G04, G05: cylinder base (3,-2,5), r=10, h=17, axis u=(1,2,2)/3, pivot b=(2,1,7).
+    let base = Vec3::new(3.0, -2.0, 5.0);
+    let axis = Vec3::new(1.0, 2.0, 2.0);
+    let u = axis.normalized();
+    let pivot = Vec3::new(2.0, 1.0, 7.0);
+    let cyl = BrepSolid::cylinder(base, 10.0, 17.0, axis).expect("oblique cylinder");
+
+    for s in [2.5_f64, 0.4_f64] {
+        let mut r = Recipe::new();
+        r.add_feature(1, FeatureOp::Cylinder { center: base, radius: 10.0, height: 17.0, axis });
+        r.add_feature(2, FeatureOp::Scale { target_id: 1, origin: pivot, factor: s });
+        let scaled = BrepSolid::evaluate_recipe(&r).expect("evaluate scaled cylinder recipe");
+        let direct = cyl.scale(pivot, s).expect("direct scaled cylinder");
+
+        let tol = 0.02;
+        let mesh = scaled.triangulate(tol).expect("mesh scaled cyl");
+        let mesh_direct = direct.triangulate(tol).expect("mesh direct cyl");
+        assert!((mesh.signed_volume() - mesh_direct.signed_volume()).abs() < 1e-6);
+
+        let r_prime = 10.0 * s;
+        let h_prime = 17.0 * s;
+        let c_prime = pivot + (base - pivot) * s;
+        let end = c_prime + u * h_prime;
+        let radial = Vec3::new(r_prime * (1.0 - u.x * u.x).sqrt(), r_prime * (1.0 - u.y * u.y).sqrt(), r_prime * (1.0 - u.z * u.z).sqrt());
+        let exp_min = Vec3::new(c_prime.x.min(end.x), c_prime.y.min(end.y), c_prime.z.min(end.z)) - radial;
+        let exp_max = Vec3::new(c_prime.x.max(end.x), c_prime.y.max(end.y), c_prime.z.max(end.z)) + radial;
+        let bb = mesh.bounding_box();
+        assert!((bb.min.x - exp_min.x).abs() <= tol + 1e-6 && (bb.max.x - exp_max.x).abs() <= tol + 1e-6, "s={s} x bbox mismatch");
+        assert!((bb.min.y - exp_min.y).abs() <= tol + 1e-6 && (bb.max.y - exp_max.y).abs() <= tol + 1e-6, "s={s} y bbox mismatch");
+        assert!((bb.min.z - exp_min.z).abs() <= tol + 1e-6 && (bb.max.z - exp_max.z).abs() <= tol + 1e-6, "s={s} z bbox mismatch");
+
+        let exp_vol = std::f64::consts::PI * r_prime * r_prime * h_prime;
+        let vol_budget = exp_vol * (1.0 - (1.0 - tol / r_prime).powi(2)) + 1e-8 * exp_vol;
+        let vol = mesh.signed_volume();
+        assert!(vol > 0.0 && (vol - exp_vol).abs() <= vol_budget, "s={s} vol {vol} vs {exp_vol} (budget {vol_budget})");
+
+        let exp_area = 2.0 * std::f64::consts::PI * r_prime * (r_prime + h_prime);
+        let area_budget = (2.0 * tol / r_prime) * exp_area + 1e-7 * exp_area;
+        let area = mesh.surface_area();
+        assert!((area - exp_area).abs() <= area_budget, "s={s} area {area} vs {exp_area} (budget {area_budget})");
+
+        let stl = mesh.validate_for_stl(1e-5).expect("STL scaled cyl");
+        assert_eq!(stl.open_edges, 0);
+        assert_eq!(stl.non_manifold_edges, 0);
+        assert!(stl.consistent_orientation);
+    }
+}
+
+#[test]
+fn test_uniform_scale_rejects_invalid_inputs() {
+    // H01 direct Rust NaN/Inf/0/-1 checks.
+    let b = BrepSolid::box_dimensions(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).expect("box");
+    assert!(b.scale(Vec3::ZERO, 0.0).is_err());
+    assert!(b.scale(Vec3::ZERO, -1.0).is_err());
+    assert!(b.scale(Vec3::ZERO, f64::NAN).is_err());
+    assert!(b.scale(Vec3::ZERO, f64::INFINITY).is_err());
+    assert!(b.scale(Vec3::ZERO, f64::NEG_INFINITY).is_err());
+    assert!(b.scale(Vec3::new(f64::NAN, 0.0, 0.0), 2.0).is_err());
+    assert!(b.scale(Vec3::new(0.0, f64::INFINITY, 0.0), 2.0).is_err());
+}
+
+#[test]
+fn test_signed_volume_georeferenced_and_orientation() {
+    // Cube of side 2 located far from origin at (1e9, 1e9, 1e9): shifted divergence integral must
+    // stay exact (+8.0 outward, -8.0 inverted) without catastrophic cancellation.
+    let cube = BrepSolid::box_dimensions(Vec3::new(1e9, 1e9, 1e9), Vec3::new(2.0, 2.0, 2.0)).expect("georef cube");
+    let mesh = cube.triangulate(0.05).expect("mesh georef cube");
+    let v_pos = mesh.signed_volume();
+    assert!((v_pos - 8.0).abs() < 1e-6, "georeferenced signed_volume must be 8.0, got {v_pos}");
+
+    let mut inverted = mesh.clone();
+    for tri in &mut inverted.triangles {
+        tri.swap(1, 2);
+    }
+    let v_neg = inverted.signed_volume();
+    assert!((v_neg + 8.0).abs() < 1e-6, "inverted georeferenced signed_volume must be -8.0, got {v_neg}");
+
+    // I2: Closed georeferenced mesh passes validate_closed_manifold; removing one face leaves
+    // 10 triangles (>4) with positive signed_volume but open edges and MUST be rejected.
+    mesh.validate_closed_manifold().expect("closed georeferenced cube must pass closed-manifold check");
+    let mut open_mesh = mesh.clone();
+    open_mesh.triangles.truncate(10);
+    assert!(open_mesh.triangles.len() > 4);
+    assert!(open_mesh.signed_volume() > 0.0, "open mesh fixture must still have positive signed volume");
+    assert!(open_mesh.validate_closed_manifold().is_err(), "open mesh with >4 triangles and positive signed volume must be rejected");
+
+    // Degenerate extra triangle [0, 0, 0] with finite normal must be rejected even on an otherwise closed cube.
+    let mut degen_mesh = mesh.clone();
+    degen_mesh.triangles.push([0, 0, 0]);
+    degen_mesh.normals.push(Vec3::Z);
+    assert!(degen_mesh.validate_closed_manifold().is_err(), "closed mesh with extra degenerate triangle [0,0,0] must be rejected");
+
+    // Out-of-bounds triangle vertex index must also be rejected.
+    let mut oob_mesh = mesh.clone();
+    oob_mesh.triangles.push([0, 1, 999]);
+    oob_mesh.normals.push(Vec3::Z);
+    assert!(oob_mesh.validate_closed_manifold().is_err(), "mesh with out-of-bounds vertex index must be rejected");
+
+    // Well-conditioned large subdivided cube of side 1e15 ([-5e14..5e14]^3) must validate without i64 saturation.
+    let h = 5e14;
+    let mut big = BrepSolid::box_dimensions(Vec3::new(-h, -h, -h), Vec3::new(2.0 * h, 2.0 * h, 2.0 * h))
+        .expect("large cube")
+        .triangulate(1e12)
+        .expect("mesh large cube");
+    // Subdivide the first edge shared by two triangles at its exact midpoint so intermediate coordinates exist.
+    let tri0 = big.triangles[0];
+    let u = tri0[0];
+    let v = tri0[1];
+    let mid_idx = big.positions.len();
+    big.positions.push((big.positions[u] + big.positions[v]) * 0.5);
+    let mut new_tris = Vec::with_capacity(big.triangles.len() + 2);
+    let mut new_norms = Vec::with_capacity(big.normals.len() + 2);
+    for (idx, &t) in big.triangles.iter().enumerate() {
+        let n = big.normals.get(idx).copied().unwrap_or(Vec3::Z);
+        let p_u = big.positions[u];
+        let p_v = big.positions[v];
+        let mut split = false;
+        for e in 0..3 {
+            let a = t[e];
+            let b = t[(e + 1) % 3];
+            let c = t[(e + 2) % 3];
+            let matches_fwd = (big.positions[a] - p_u).len() < 1.0 && (big.positions[b] - p_v).len() < 1.0;
+            let matches_rev = (big.positions[a] - p_v).len() < 1.0 && (big.positions[b] - p_u).len() < 1.0;
+            if matches_fwd || matches_rev {
+                new_tris.push([a, mid_idx, c]);
+                new_tris.push([mid_idx, b, c]);
+                new_norms.push(n);
+                new_norms.push(n);
+                split = true;
+                break;
+            }
+        }
+        if !split {
+            new_tris.push(t);
+            new_norms.push(n);
+        }
+    }
+    big.triangles = new_tris;
+    big.normals = new_norms;
+    let big_rep = big.validate_closed_manifold().expect("large subdivided 1e15 cube must validate without i64 saturation");
+    assert_eq!(big_rep.degenerate_faces, 0);
+    assert!((big_rep.signed_volume - 1e45).abs() <= 1e-8 * 1e45);
+
+    // Thin high-aspect-ratio solid (1e6 × 100 × 0.01) must validate without fusing thin thickness faces.
+    let thin = BrepSolid::box_dimensions(Vec3::ZERO, Vec3::new(1e6, 100.0, 0.01)).expect("thin sheet").triangulate(0.05).expect("mesh thin sheet");
+    let thin_rep = thin.validate_closed_manifold().expect("thin 1e6 × 100 × 0.01 sheet must validate cleanly");
+    assert_eq!(thin_rep.degenerate_faces, 0);
+    assert_eq!(thin_rep.open_edges, 0);
+    assert!((thin_rep.signed_volume - 1e6).abs() <= 1e-6 * 1e6);
+}
+
+#[test]
+fn test_brep_scale_and_recipe_reject_overflow_underflow_and_collapse() {
+    // H02 / H03 + I1 (normal spans 1e-109 whose volume 1e-327 underflows to 0.0 in f64) directly on BrepSolid::scale and EvaluateRecipe.
+    let b = BrepSolid::box_dimensions(Vec3::new(2.0, 4.0, 6.0), Vec3::new(8.0, 6.0, 4.0)).expect("box B");
+    let cases = [
+        (Vec3::ZERO, 1e308),
+        (Vec3::new(1e308, 0.0, 0.0), 4.0),
+        (Vec3::new(1e308, 0.0, 0.0), 2.0),
+        (Vec3::new(4.0, 2.0, 10.0), 1e-308),
+        (Vec3::ZERO, 1e-110),
+        (Vec3::ZERO, 1e110),
+        (Vec3::new(1e17, 0.0, 0.0), 2.0),
+        (Vec3::new(1e17, 0.0, 0.0), 0.5),
+    ];
+    for (origin, factor) in cases {
+        assert!(b.scale(origin, factor).is_err(), "BrepSolid::scale({origin:?}, {factor}) must fail");
+        let mut r = Recipe::new();
+        r.add_feature(1, FeatureOp::Box { origin: Vec3::new(2.0, 4.0, 6.0), size: Vec3::new(8.0, 6.0, 4.0) });
+        r.add_feature(2, FeatureOp::Scale { target_id: 1, origin, factor });
+        assert!(BrepSolid::evaluate_recipe(&r).is_err(), "EvaluateRecipe scale({origin:?}, {factor}) must fail");
+    }
+}

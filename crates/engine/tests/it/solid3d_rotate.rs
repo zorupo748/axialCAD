@@ -293,10 +293,12 @@ fn scale_and_mirror_do_not_silently_translate_solid3d() {
     let h = Handle::parse_hex(&hex).expect("handle");
     let orig = get_solid(&s, h);
 
-    // Direct EntityKind::transform with Scale or Mirror must not silently corrupt the solid by translating origin.
+    // Uniform positive Mat3::scale_about scales Solid3d cleanly about (50,50,0) instead of translating it;
+    // Mirror, shear, and non-uniform scale must leave Solid3d completely untouched.
     let mut k_scale = EntityKind::Solid3d(orig.clone());
     k_scale.transform(&Mat3::scale_about(Vec2::new(50.0, 50.0), 2.0));
-    assert_eq!(k_scale, EntityKind::Solid3d(orig.clone()));
+    let EntityKind::Solid3d(scaled_sol) = k_scale else { panic!("expected Solid3d") };
+    assert_bbox_near(scaled_sol.bbox, [-30.0, -30.0, 0.0], [10.0, -10.0, 10.0], 1e-6);
 
     let mut k_mirror = EntityKind::Solid3d(orig.clone());
     k_mirror.transform(&Mat3::mirror(Vec2::new(50.0, 0.0), Vec2::new(50.0, 100.0)));
