@@ -627,6 +627,30 @@ impl Solid3d {
             }
         }
 
+        // For mesh-only sphere solids, ensure the sphere center remains conditioned and repair any
+        // legacy inward-winding / degenerate-polar-quad cache into an outward-oriented mesh.
+        if let Some((orig_center, radius)) = self.evaluated_sphere_params() {
+            let new_center = reflect_point_across_plane(orig_center, origin, unit_normal);
+            if !sphere_params_conditioned(new_center, radius) {
+                return false;
+            }
+            if !faces_are_outward_sphere(&next_faces, new_center, radius) {
+                next_faces = sphere_faces(new_center, radius, 16, 32);
+                next_bbox = Bounds3::EMPTY;
+                for f in &next_faces {
+                    for c in &f.corners {
+                        if !c.is_finite() {
+                            return false;
+                        }
+                        next_bbox.add_point(*c);
+                    }
+                }
+                if !next_bbox.is_finite() || !bounds_rigid_conditioned(&self.bbox, &next_bbox) {
+                    return false;
+                }
+            }
+        }
+
         self.recipe.add_feature(next_id, FeatureOp::Mirror { target_id: last_id, origin, normal: unit_normal });
         self.faces = next_faces;
         if !next_bbox.is_empty() {
@@ -634,6 +658,112 @@ impl Solid3d {
         }
         true
     }
+
+    /// If this solid is a valid mesh-only sphere chain (`Sphere` followed strictly by
+    /// `Translation` / `Rotation` / `Scale` / `Mirror`), analytically evaluate its current
+    /// `(center, radius)` in WCS. Returns `None` for non-sphere recipes or on overflow/collapse.
+    pub fn evaluated_sphere_params(&self) -> Option<(Vec3, f64)> {
+        if !self.is_mesh_only_sphere() {
+            return None;
+        }
+        let FeatureOp::Sphere { mut center, mut radius } = self.recipe.features.first()?.op else {
+            return None;
+        };
+        if !sphere_params_conditioned(center, radius) {
+            return None;
+        }
+        for node in self.recipe.features.iter().skip(1) {
+            match node.op {
+                FeatureOp::Translation { delta, .. } => {
+                    if !delta.is_finite() {
+                        return None;
+                    }
+                    center = center + delta;
+                }
+                FeatureOp::Rotation { origin, axis, angle, .. } => {
+                    let axis_len = axis.len();
+                    if !origin.is_finite() || !axis.is_finite() || !angle.is_finite() || !axis_len.is_finite() || axis_len <= 1e-12 {
+                        return None;
+                    }
+                    let unit_axis = axis * (1.0 / axis_len);
+                    center = rotate_point_around_axis(center, origin, unit_axis, normalize_rotation_angle(angle));
+                }
+                FeatureOp::Scale { origin, factor, .. } => {
+                    if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
+                        return None;
+                    }
+                    center = scale_point_about(center, origin, factor);
+                    radius *= factor;
+                }
+                FeatureOp::Mirror { origin, normal, .. } => {
+                    let unit_normal = normalize_mirror_normal(normal)?;
+                    if !origin.is_finite() {
+                        return None;
+                    }
+                    center = reflect_point_across_plane(center, origin, unit_normal);
+                }
+                _ => return None,
+            }
+            if !sphere_params_conditioned(center, radius) {
+                return None;
+            }
+        }
+        Some((center, radius))
+    }
+}
+
+/// Whether sphere `(center, radius)` is finite, strictly positive, and retains sufficient `f64`
+/// ULP precision along every coordinate axis relative to the sphere's diameter `2 * radius`.
+pub fn sphere_params_conditioned(center: Vec3, radius: f64) -> bool {
+    if !center.is_finite() || !radius.is_finite() || radius < f64::MIN_POSITIVE {
+        return false;
+    }
+    let diameter = 2.0 * radius;
+    if !diameter.is_finite() || diameter < f64::MIN_POSITIVE {
+        return false;
+    }
+    for coord in [center.x, center.y, center.z] {
+        let max_mag = (coord.abs() + radius).max(coord.abs());
+        if !max_mag.is_finite() || max_mag * f64::EPSILON > diameter * 1e-3 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Verify that `faces` forms a valid, non-degenerate, outward-oriented sphere proxy around
+/// `(center, radius)` (rejecting legacy inward-winding caches and degenerate polar quads).
+pub fn faces_are_outward_sphere(faces: &[crate::Face3d], center: Vec3, radius: f64) -> bool {
+    if faces.len() < 4 || !sphere_params_conditioned(center, radius) {
+        return false;
+    }
+    let deg_edge = radius * 1e-9;
+    for f in faces {
+        let [p0, p1, p2, p3] = f.corners;
+        if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() || !p3.is_finite() {
+            return false;
+        }
+        if (p1 - p0).len() <= deg_edge || (p2 - p1).len() <= deg_edge || (p0 - p3).len() <= deg_edge {
+            return false;
+        }
+        let cross1 = (p1 - p0).cross(p2 - p0);
+        let c1 = (p0 + p1 + p2) * (1.0 / 3.0);
+        if !cross1.is_finite() || cross1.dot(c1 - center) <= 0.0 {
+            return false;
+        }
+        let is_triangle = p2 == p3 || (p3 - p2).len() <= deg_edge;
+        if !is_triangle {
+            if (p0 - p2).len() <= deg_edge {
+                return false;
+            }
+            let cross2 = (p2 - p0).cross(p3 - p0);
+            let c2 = (p0 + p2 + p3) * (1.0 / 3.0);
+            if !cross2.is_finite() || cross2.dot(c2 - center) <= 0.0 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Normalize a 3D mirror plane normal robustly across the full finite `f64` range (including very
@@ -715,8 +845,9 @@ pub fn reverse_face3d_winding(f: &mut crate::Face3d) {
     }
 }
 
-/// Reflect a `Face3d` across `(origin, unit_normal)`, verifying finiteness and rigid edge
-/// preservation before reversing its corner winding and remapping `hidden_edges`.
+/// Reflect a `Face3d` across `(origin, unit_normal)`, verifying finiteness, rigid edge
+/// preservation, and directional ULP conditioning before reversing its corner winding and
+/// remapping `hidden_edges`.
 pub fn reflect_face3d(orig: &crate::Face3d, origin: Vec3, unit_normal: Vec3) -> Option<crate::Face3d> {
     let mut reflected_same_order = orig.clone();
     for corner in &mut reflected_same_order.corners {
@@ -726,11 +857,59 @@ pub fn reflect_face3d(orig: &crate::Face3d, origin: Vec3, unit_normal: Vec3) -> 
         }
         *corner = q;
     }
-    if !face_edges_rigidly_preserved(orig, &reflected_same_order) {
+    if !face_edges_rigidly_preserved_conditioned(orig, &reflected_same_order) {
         return None;
     }
     reverse_face3d_winding(&mut reflected_same_order);
     Some(reflected_same_order)
+}
+
+/// Check that the directional `f64` ULP rounding error projected onto the edge `p -> q` does not
+/// exceed `expected_len * 1e-3`. Unlike a global cross-axis bound, this allows exact reflections
+/// of long thin plates (e.g. `1e12 × 100 × 0.01` across `x = 0`) while still rejecting reflections
+/// that mix large coordinates into a thin dimension or place an edge at a far plane (e.g. `1e17`).
+pub fn edge_ulp_conditioned(p: Vec3, q: Vec3, expected_len: f64) -> bool {
+    if !p.is_finite() || !q.is_finite() || !expected_len.is_finite() || expected_len < f64::MIN_POSITIVE {
+        return false;
+    }
+    let delta = q - p;
+    let len = delta.len();
+    if !len.is_finite() || len < f64::MIN_POSITIVE {
+        return false;
+    }
+    let ux = (delta.x / len).abs();
+    let uy = (delta.y / len).abs();
+    let uz = (delta.z / len).abs();
+    let mx = p.x.abs().max(q.x.abs());
+    let my = p.y.abs().max(q.y.abs());
+    let mz = p.z.abs().max(q.z.abs());
+    let dir_ulp = (ux * mx + uy * my + uz * mz) * f64::EPSILON;
+    dir_ulp.is_finite() && dir_ulp <= expected_len * 1e-3
+}
+
+/// Verify rigid edge preservation and per-edge directional ULP conditioning for a reflected face.
+fn face_edges_rigidly_preserved_conditioned(orig: &crate::Face3d, moved: &crate::Face3d) -> bool {
+    const PAIRS: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 3)];
+    let mut face_scale = 0.0_f64;
+    for (i, j) in PAIRS {
+        let d0 = (orig.corners[i] - orig.corners[j]).len();
+        if d0.is_finite() && d0 > face_scale {
+            face_scale = d0;
+        }
+    }
+    let min_edge = face_scale * 1e-15;
+    for (i, j) in PAIRS {
+        let d0 = (orig.corners[i] - orig.corners[j]).len();
+        let d1 = (moved.corners[i] - moved.corners[j]).len();
+        if !d1.is_finite() {
+            return false;
+        }
+        if d0 > min_edge && d0 >= f64::MIN_POSITIVE && ((d1 - d0).abs() > d0 * 1e-3 || !edge_ulp_conditioned(moved.corners[i], moved.corners[j], d0))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Uniformly scale point `p` about `origin` by strictly positive `factor`.
@@ -831,8 +1010,9 @@ fn bounds_non_collapsed(orig: &Bounds3, next: &Bounds3) -> bool {
     true
 }
 
-/// Verify that a rigid transform preserved non-collapsed bounds AND that the destination coordinate
-/// magnitude retains enough `f64` ULP resolution relative to the smallest original extent.
+/// Verify that a rigid transform preserved non-collapsed bounds AND that each positive output axis
+/// extent retains enough `f64` ULP resolution relative to its own destination coordinate magnitude
+/// (per-component conditioning so exact reflections of thin plates along an orthogonal axis pass).
 fn bounds_rigid_conditioned(orig: &Bounds3, next: &Bounds3) -> bool {
     if !bounds_non_collapsed(orig, next) {
         return false;
@@ -840,12 +1020,14 @@ fn bounds_rigid_conditioned(orig: &Bounds3, next: &Bounds3) -> bool {
     if orig.is_empty() {
         return true;
     }
-    let s0 = orig.size();
-    let orig_min_span = s0.x.min(s0.y).min(s0.z);
-    if orig_min_span > 0.0 {
-        let max_coord_mag =
-            next.min.x.abs().max(next.min.y.abs()).max(next.min.z.abs()).max(next.max.x.abs()).max(next.max.y.abs()).max(next.max.z.abs());
-        if !max_coord_mag.is_finite() || max_coord_mag * f64::EPSILON > orig_min_span * 1e-3 {
+    let s1 = next.size();
+    let per_axis = [
+        (s1.x, next.min.x.abs().max(next.max.x.abs())),
+        (s1.y, next.min.y.abs().max(next.max.y.abs())),
+        (s1.z, next.min.z.abs().max(next.max.z.abs())),
+    ];
+    for (span, max_mag) in per_axis {
+        if span > 0.0 && (!max_mag.is_finite() || max_mag * f64::EPSILON > span * 1e-3) {
             return false;
         }
     }

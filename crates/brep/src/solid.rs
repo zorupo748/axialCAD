@@ -664,21 +664,18 @@ fn validate_mirrored_brep_vertices(
     }
     let orig_min_span = s0.x.min(s0.y).min(s0.z);
     let orig_max_span = s0.x.max(s0.y).max(s0.z);
-    let max_coord_mag = mirrored_bb
-        .min
-        .x
-        .abs()
-        .max(mirrored_bb.min.y.abs())
-        .max(mirrored_bb.min.z.abs())
-        .max(mirrored_bb.max.x.abs())
-        .max(mirrored_bb.max.y.abs())
-        .max(mirrored_bb.max.z.abs());
+    let max_x = mirrored_bb.min.x.abs().max(mirrored_bb.max.x.abs());
+    let max_y = mirrored_bb.min.y.abs().max(mirrored_bb.max.y.abs());
+    let max_z = mirrored_bb.min.z.abs().max(mirrored_bb.max.z.abs());
+    let max_coord_mag = max_x.max(max_y).max(max_z);
     if orig_min_span > 0.0 {
         let next_min_span = s1.x.min(s1.y).min(s1.z);
         if !next_min_span.is_finite() || next_min_span < f64::MIN_POSITIVE {
             return Err(BrepError::InvalidGeometry("mirrored B-Rep solid collapsed to degenerate bounds".into()));
         }
-        if !max_coord_mag.is_finite() || max_coord_mag * f64::EPSILON > orig_min_span * 1e-3 {
+    }
+    for (span, max_mag) in [(s1.x, max_x), (s1.y, max_y), (s1.z, max_z)] {
+        if span > 0.0 && (!max_mag.is_finite() || max_mag * f64::EPSILON > span * 1e-3) {
             return Err(BrepError::InvalidGeometry("mirrored B-Rep solid lost floating-point precision".into()));
         }
     }
@@ -692,6 +689,26 @@ fn validate_mirrored_brep_vertices(
         let vol_proxy = s1.x * s1.y * s1.z;
         if !vol_proxy.is_finite() || vol_proxy < f64::MIN_POSITIVE {
             return Err(BrepError::InvalidGeometry("mirrored B-Rep solid volume proxy overflowed or underflowed".into()));
+        }
+    }
+
+    // Verify per-edge length preservation and directional ULP conditioning across every non-closed
+    // B-Rep edge (catches thin-dimension precision loss even when cross-axis bounds stay large).
+    for (e0, e1) in orig.edge_iter().zip(mirrored.edge_iter()) {
+        let a0 = e0.front().point();
+        let b0 = e0.back().point();
+        let p0_a = Vec3::new(a0.x, a0.y, a0.z);
+        let p0_b = Vec3::new(b0.x, b0.y, b0.z);
+        let d0 = (p0_b - p0_a).len();
+        if d0 >= f64::MIN_POSITIVE {
+            let a1 = e1.front().point();
+            let b1 = e1.back().point();
+            let p1_a = Vec3::new(a1.x, a1.y, a1.z);
+            let p1_b = Vec3::new(b1.x, b1.y, b1.z);
+            let d1 = (p1_b - p1_a).len();
+            if !d1.is_finite() || (d1 - d0).abs() > d0 * 1e-3 || !cadcraft_doc::solid3d::edge_ulp_conditioned(p1_a, p1_b, d0) {
+                return Err(BrepError::InvalidGeometry("mirrored B-Rep edge lost precision or collapsed".into()));
+            }
         }
     }
 

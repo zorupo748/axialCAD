@@ -449,7 +449,9 @@ fn mirror_sphere_ordinary_tiny_and_face3d_hidden_edges() {
     s.execute("solid.mirror", &json!({ "handle": tiny_hex, "origin": [2e-10, 0.0, 0.0], "normal": [1.0, 0.0, 0.0] })).expect("tiny involution");
     assert_bbox_near(get_solid(&s, tiny_h).bbox, [9e-10, -1e-10, -1e-10], [1.1e-9, 1e-10, 1e-10], 1e-18);
 
-    // Legacy sphere cache compatibility: quad-only faces [p00, p01, p11, p10] still mirror cleanly without error.
+    // Legacy sphere cache compatibility: old-style inward quad faces [p00, p01, p11, p10] with
+    // degenerate poles are repaired to outward winding + triangulated poles across MIRROR, solid.mirror,
+    // and DXF round-trip.
     let mut legacy_r = Recipe::new();
     legacy_r.add_feature(1, FeatureOp::Sphere { center: Vec3::new(2.0, 0.0, 0.0), radius: 1.0 });
     let mut legacy_faces = Vec::new();
@@ -463,9 +465,45 @@ fn mirror_sphere_ordinary_tiny_and_face3d_hidden_edges() {
             legacy_faces.push(Face3d { corners: [pt(t0, p0), pt(t0, p1), pt(t1, p1), pt(t1, p0)], hidden_edges: 0 });
         }
     }
-    let mut legacy_sol = Solid3d::with_faces(legacy_r, Bounds3::new(Vec3::new(1.0, -1.0, -1.0), Vec3::new(3.0, 1.0, 1.0)), legacy_faces);
-    assert!(legacy_sol.mirror(Vec3::new(5.0, 0.0, 0.0), Vec3::X), "legacy sphere cache must remain mirrorable");
-    assert_bbox_near(legacy_sol.bbox, [7.0, -1.0, -1.0], [9.0, 1.0, 1.0], 1e-7);
+    assert!(faces_signed_volume(&legacy_faces) < 0.0, "legacy fixture must start with inward winding");
+    let legacy_sol = Solid3d::with_faces(legacy_r, Bounds3::new(Vec3::new(1.0, -1.0, -1.0), Vec3::new(3.0, 1.0, 1.0)), legacy_faces);
+    let legacy_h = s.add_entity(EntityKind::Solid3d(legacy_sol)).unwrap();
+    s.execute("mirror", &json!({ "handles": [legacy_h.hex()], "p1": [5.0, 0.0], "p2": [5.0, 10.0], "erase": true }))
+        .expect("MIRROR on legacy sphere must succeed and repair winding");
+    let repaired = get_solid(&s, legacy_h);
+    let rep_center = Vec3::new(8.0, 0.0, 0.0);
+    assert_eq!(repaired.status, Solid3dStatus::Evaluated);
+    assert_bbox_near(repaired.bbox, [7.0, -1.0, -1.0], [9.0, 1.0, 1.0], 1e-7);
+    assert!(faces_signed_volume(&repaired.faces) > 0.0, "repaired legacy sphere must have positive signed volume");
+    assert!(
+        cadcraft_doc::solid3d::faces_are_outward_sphere(&repaired.faces, rep_center, 1.0),
+        "every face of repaired legacy sphere (including poles) must be non-degenerate and outward"
+    );
+    // DXF round-trip of repaired legacy sphere keeps positive signed volume & outward radial normals.
+    let leg_dxf = std::env::temp_dir().join(format!("b3_legacy_sphere_{}.dxf", std::process::id()));
+    s.execute("saveas", &json!({ "path": leg_dxf.to_str().unwrap() })).expect("save legacy sphere");
+    let mut s_leg = Session::new();
+    s_leg.execute("open", &json!({ "path": leg_dxf.to_str().unwrap() })).expect("open legacy sphere");
+    let _ = std::fs::remove_file(&leg_dxf);
+    let reopened_leg = s_leg
+        .doc()
+        .unwrap()
+        .space(&Space::Model)
+        .unwrap()
+        .iter()
+        .find_map(|e| {
+            if let EntityKind::Solid3d(sol) = &e.kind
+                && sol.bbox.min.x > 6.5
+                && sol.bbox.max.x < 9.5
+            {
+                Some(sol.clone())
+            } else {
+                None
+            }
+        })
+        .expect("reopened repaired legacy sphere");
+    assert!(faces_signed_volume(&reopened_leg.faces) > 0.0, "reopened legacy sphere must keep positive volume");
+    assert!(cadcraft_doc::solid3d::faces_are_outward_sphere(&reopened_leg.faces, rep_center, 1.0));
 
     // G07: Face3d triangle [a,b,c,c] and asymmetric quad [a,b,c,d] with distinct hidden_edges, preview, and DXF round-trip.
     let a = Vec3::new(1.0, 0.0, 2.0);
@@ -906,4 +944,66 @@ fn mirror_hostile_inputs_atomicity_and_b2_h04_control() {
     assert_eq!(sol_kind, sol_kind_orig, "EntityKind::transform must reject non-uniform scale on Solid3d");
     sol_kind.transform(&Mat3::translate(Vec2::new(5.0, 0.0)));
     assert_ne!(sol_kind, sol_kind_orig, "positive similarity translation still works on EntityKind::transform");
+
+    // Regression (Codex review finding 1): short mirror line p1=(0,0) -> p2=(0, 1e-10) and long line
+    // p1=(0,0) -> p2=(0, 1e100) must apply the EXACT SAME reflection to both Solid3d AND planar Line
+    // across copy, in-place (erase:true), and interactive preview!
+    for p2_y in [1e-10, 1e100] {
+        let mut sm = Session::new();
+        let (b_hex, b_h) = create_box_b(&mut sm); // X=[2..10]
+        let ln_hex = sm.execute("line", &json!({ "points": [[2.0, 1.0], [5.0, 1.0]] })).unwrap()["handles"][0].as_str().unwrap().to_string();
+        let ln_h = Handle::parse_hex(&ln_hex).unwrap();
+
+        // Preview reflects BOTH box and line identically.
+        sm.set_selection(vec![b_h, ln_h]);
+        sm.start("mirror").unwrap();
+        sm.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        let prev = sm.preview(Vec2::new(0.0, p2_y));
+        let prev_box = prev.iter().find_map(|e| if let EntityKind::Solid3d(sol) = &e.kind { Some(sol) } else { None }).expect("preview box");
+        let prev_line = prev
+            .iter()
+            .find_map(|e| {
+                if let EntityKind::Line(l) = &e.kind
+                    && (l.a.y - 1.0).abs() < 1e-6
+                {
+                    Some(l)
+                } else {
+                    None
+                }
+            })
+            .expect("preview line");
+        assert_bbox_near(prev_box.bbox, [-10.0, 4.0, 6.0], [-2.0, 10.0, 10.0], 1e-7);
+        assert!((prev_line.a.x + 2.0).abs() < 1e-7 && (prev_line.b.x + 5.0).abs() < 1e-7, "preview line must mirror to [-2,-5], got {prev_line:?}");
+        sm.cancel();
+
+        // Copy mode reflects BOTH box and line.
+        let r_copy = sm.execute("mirror", &json!({ "handles": [b_hex, ln_hex], "p1": [0.0, 0.0], "p2": [0.0, p2_y] })).expect("mixed copy");
+        let c_box_h = Handle::parse_hex(r_copy["handles"][0].as_str().unwrap()).unwrap();
+        let c_ln_h = Handle::parse_hex(r_copy["handles"][1].as_str().unwrap()).unwrap();
+        assert_bbox_near(get_solid(&sm, c_box_h).bbox, [-10.0, 4.0, 6.0], [-2.0, 10.0, 10.0], 1e-7);
+        let EntityKind::Line(cl) = &sm.doc().unwrap().entity(c_ln_h).unwrap().kind else { panic!("line") };
+        assert!((cl.a.x + 2.0).abs() < 1e-7 && (cl.b.x + 5.0).abs() < 1e-7, "copied line must mirror to [-2,-5], got {cl:?}");
+
+        // Erase:true (in-place) reflects BOTH box and line.
+        sm.execute("mirror", &json!({ "handles": [b_hex, ln_hex], "p1": [0.0, 0.0], "p2": [0.0, p2_y], "erase": true })).expect("mixed erase");
+        assert_bbox_near(get_solid(&sm, b_h).bbox, [-10.0, 4.0, 6.0], [-2.0, 10.0, 10.0], 1e-7);
+        let EntityKind::Line(el) = &sm.doc().unwrap().entity(ln_h).unwrap().kind else { panic!("line") };
+        assert!((el.a.x + 2.0).abs() < 1e-7 && (el.b.x + 5.0).abs() < 1e-7, "edited line must mirror to [-2,-5], got {el:?}");
+    }
+
+    // Regression (Codex review finding 3): long thin plate (1e12 × 100 × 0.01) mirrored across x = 0
+    // succeeds via both MIRROR and solid.mirror with Z=0.01 intact, while far plane z=1e14 fails atomically.
+    let mut sp = Session::new();
+    let plate_hex = sp.execute("solid.box", &json!({ "origin": [0.0, 0.0, 0.0], "size": [1e12, 100.0, 0.01] })).expect("create thin plate")["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let plate_h = Handle::parse_hex(&plate_hex).unwrap();
+    sp.execute("mirror", &json!({ "handles": [plate_hex], "p1": [0.0, 0.0], "p2": [0.0, 100.0], "erase": true }))
+        .expect("exact x=0 mirror of thin 1e12×100×0.01 plate must succeed");
+    let mirrored_plate = get_solid(&sp, plate_h);
+    assert_bbox_near(mirrored_plate.bbox, [-1e12, 0.0, 0.0], [0.0, 100.0, 0.01], 1e-3);
+    assert!((mirrored_plate.bbox.max.z - 0.01).abs() < 1e-12 && mirrored_plate.bbox.min.z.abs() < 1e-12);
+    assert!(sp.execute("solid.mirror", &json!({ "handle": plate_hex, "origin": [0.0, 0.0, 1e14], "normal": [0.0, 0.0, 1.0] })).is_err());
+    assert_eq!(get_solid(&sp, plate_h), mirrored_plate, "rejected far-Z mirror must leave plate untouched");
 }

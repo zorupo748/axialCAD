@@ -228,13 +228,15 @@ impl TriangleMesh {
             return Err(BrepError::InvalidGeometry("solid mesh has degenerate bounding box".into()));
         }
 
-        // Adapt vertex-merge tolerance to the smallest bounding extent so thin high-aspect-ratio
-        // solids (e.g. 1e6 × 100 × 0.01) do not fuse opposite faces, while flooring at
-        // `max_span * 1e-13` keeps quantized local coordinates within exact f64/i64 range (<= 2^52).
-        let merge_tol = (min_span * 1e-6).max(max_span * 1e-13).max(f64::MIN_POSITIVE);
+        // Quantize each axis relative to its own bounding extent so extreme high-aspect-ratio
+        // solids (e.g. 1e12 × 100 × 0.01) never fuse thin opposite faces while keeping every
+        // quantized local coordinate bounded by ~1e6 (well inside exact f64/i64 <= 2^52).
+        let tol_x = (span.x * 1e-6).max(f64::MIN_POSITIVE);
+        let tol_y = (span.y * 1e-6).max(f64::MIN_POSITIVE);
+        let tol_z = (span.z * 1e-6).max(f64::MIN_POSITIVE);
         const MAX_EXACT_INT: f64 = (1_i64 << 52) as f64;
-        let quantize_coord = |v: f64| -> Result<i64, BrepError> {
-            let q = (v / merge_tol).round();
+        let quantize_coord = |v: f64, tol: f64| -> Result<i64, BrepError> {
+            let q = (v / tol).round();
             if !q.is_finite() || q.abs() > MAX_EXACT_INT {
                 return Err(BrepError::InvalidGeometry("solid mesh vertex quantization exceeded representable integer range".into()));
             }
@@ -266,7 +268,7 @@ impl TriangleMesh {
             let mut idxs = [0usize; 3];
             for (k, p) in [p0, p1, p2].into_iter().enumerate() {
                 let local = p - origin_ref;
-                let key = (quantize_coord(local.x)?, quantize_coord(local.y)?, quantize_coord(local.z)?);
+                let key = (quantize_coord(local.x, tol_x)?, quantize_coord(local.y, tol_y)?, quantize_coord(local.z, tol_z)?);
                 let next_id = vertex_lut.len();
                 idxs[k] = *vertex_lut.entry(key).or_insert(next_id);
             }

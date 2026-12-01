@@ -658,6 +658,12 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
     }
 
     if candidate.is_mesh_only_sphere() {
+        let Some((center, radius)) = candidate.evaluated_sphere_params() else {
+            return Err(bad(cmd, "transformed sphere parameters overflowed or lost precision"));
+        };
+        if !cadcraft_doc::solid3d::faces_are_outward_sphere(&candidate.faces, center, radius) {
+            candidate.faces = cadcraft_doc::solid3d::sphere_faces(center, radius, 16, 32);
+        }
         if candidate.faces.is_empty() {
             return Err(bad(cmd, "sphere solid has no mesh faces"));
         }

@@ -351,6 +351,15 @@ fn mirror_line_vertical_normal(a: Vec2, b: Vec2) -> Option<Vec3> {
     cadcraft_doc::solid3d::normalize_mirror_normal(Vec3::new(-d.y, d.x, 0.0))
 }
 
+/// Build the exact 2D planar reflection `Mat3` from the same validated origin `a` and unit normal
+/// `(nx, ny)` used for 3D solids (`H = I - 2 n n^T`, `t = 2 * dot(a, n) * n`), ensuring mixed
+/// selections never diverge for short mirror lines (`1e-12 < |b - a| <= 1e-9`) or very long lines.
+fn mirror_mat3_from_plane(origin: Vec2, unit_normal: Vec3) -> Mat3 {
+    let (nx, ny) = (unit_normal.x, unit_normal.y);
+    let two_d = 2.0 * (origin.x * nx + origin.y * ny);
+    Mat3 { a: 1.0 - 2.0 * nx * nx, b: -2.0 * nx * ny, c: -2.0 * nx * ny, d: 1.0 - 2.0 * ny * ny, e: two_d * nx, f: two_d * ny }
+}
+
 /// Mirror `hs` across the vertical WCS plane passing through `(a.x, a.y, 0)` with unit normal
 /// `normal` (perpendicular to `a -> b`), preparing and validating every solid and planar candidate
 /// atomically before mutating the drawing.
@@ -362,7 +371,7 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
         return Err(bad("mirror", "mirror line points coincide or overflow"));
     };
     let origin = Vec3::new(a.x, a.y, 0.0);
-    let m = Mat3::mirror(a, b);
+    let m = mirror_mat3_from_plane(a, unit_normal);
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
@@ -3131,7 +3140,7 @@ impl Interactive for SelectThen {
             Op::Rotate => Mat3::rotate_about(base, rotate_angle.unwrap_or(0.0)),
             Op::Scale => Mat3::scale_about(base, scale_factor.unwrap_or(1.0)),
             Op::Mirror => match mirror_spec {
-                Some((p2, _)) => Mat3::mirror(base, p2),
+                Some((_, normal)) => mirror_mat3_from_plane(base, normal),
                 None => return Vec::new(),
             },
             _ => return Vec::new(),
@@ -3200,8 +3209,12 @@ impl Interactive for SelectThen {
             Op::Scale if !self.reference => Mat3::scale_about(base, positive_length(Some(base.dist(c)))?),
             Op::Scale => Mat3::scale_about(base, self.ref_len.and_then(|r| positive_length(Some(base.dist(c) / r)))?),
             Op::Mirror if !self.ask_erase => {
-                mirror_line_vertical_normal(base, c)?;
-                Mat3::mirror(base, c)
+                let normal = mirror_line_vertical_normal(base, c)?;
+                let m = mirror_mat3_from_plane(base, normal);
+                if !m.e.is_finite() || !m.f.is_finite() {
+                    return None;
+                }
+                m
             }
             _ => return None,
         };

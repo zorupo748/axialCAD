@@ -1239,4 +1239,21 @@ fn test_brep_mirror_b04_boolean_classification_and_hostiles() {
         mesh.validate_closed_manifold().expect("closed");
         assert!((mesh.signed_volume() - 720.0).abs() <= 1e-7 * 720.0);
     }
+
+    // Thin long plate (1e12 × 100 × 0.01) mirrored across x = 0 preserves thin Z exactly and validates cleanly.
+    let plate = BrepSolid::box_dimensions(Vec3::ZERO, Vec3::new(1e12, 100.0, 0.01)).expect("long thin plate");
+    let plate_m = plate.mirror(Vec3::ZERO, Vec3::X).expect("exact x=0 mirror of 1e12×100×0.01 plate must succeed");
+    let plate_mesh = plate_m.triangulate(0.05).expect("plate mesh");
+    let plate_rep = plate_mesh.validate_closed_manifold().expect("mirrored thin plate must pass validate_closed_manifold");
+    assert_eq!(plate_rep.open_edges, 0);
+    assert_eq!(plate_rep.non_manifold_edges, 0);
+    let pbb = plate_mesh.bounding_box();
+    assert!((pbb.min.x + 1e12).abs() <= 1e-3 && pbb.max.x.abs() <= 1e-3);
+    assert!(pbb.min.y.abs() <= 1e-9 && (pbb.max.y - 100.0).abs() <= 1e-9);
+    assert!(pbb.min.z.abs() <= 1e-12 && (pbb.max.z - 0.01).abs() <= 1e-12);
+    assert!((plate_mesh.signed_volume() - 1e12).abs() <= 1e-6 * 1e12);
+
+    // Hostile far-plane and precision-destroying oblique controls on the same thin plate MUST fail cleanly.
+    assert!(plate.mirror(Vec3::new(0.0, 0.0, 1e14), Vec3::Z).is_err(), "far Z plane 1e14 collapses 0.01 thickness");
+    assert!(plate.mirror(Vec3::ZERO, Vec3::new(0.6, 0.0, 0.8)).is_err(), "oblique mirror mixing 1e12 into 0.01 thickness must fail");
 }
