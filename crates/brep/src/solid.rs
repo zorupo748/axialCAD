@@ -294,14 +294,15 @@ impl BrepSolid {
         if !axis_len.is_finite() || axis_len <= 1e-12 {
             return Err(BrepError::InvalidGeometry("rotation axis must be non-zero".into()));
         }
-        if angle_rad.abs() <= 1e-15 {
+        let eff_angle = cadcraft_doc::solid3d::normalize_rotation_angle(angle_rad);
+        if eff_angle.abs() <= 1e-15 {
             return Ok(BrepSolid { inner: self.inner.clone() });
         }
 
         let u = axis * (1.0 / axis_len);
         let self_clone = self.inner.clone();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            builder::rotated(&self_clone, Point3::new(origin.x, origin.y, origin.z), Vector3::new(u.x, u.y, u.z), Rad(angle_rad))
+            builder::rotated(&self_clone, Point3::new(origin.x, origin.y, origin.z), Vector3::new(u.x, u.y, u.z), Rad(eff_angle))
         }));
 
         match res {

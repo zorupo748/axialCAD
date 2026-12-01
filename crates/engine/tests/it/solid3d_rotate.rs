@@ -300,5 +300,265 @@ fn scale_and_mirror_do_not_silently_translate_solid3d() {
 
     let mut k_mirror = EntityKind::Solid3d(orig.clone());
     k_mirror.transform(&Mat3::mirror(Vec2::new(50.0, 0.0), Vec2::new(50.0, 100.0)));
-    assert_eq!(k_mirror, EntityKind::Solid3d(orig));
+    assert_eq!(k_mirror, EntityKind::Solid3d(orig.clone()));
+
+    // Non-rigid matrices with det == +1 (shear and non-uniform diag(2, 0.5)) must also be rejected.
+    let shear = Mat3 { a: 1.0, b: 2.0, c: 0.0, d: 1.0, e: 15.0, f: -5.0 };
+    let mut k_shear = EntityKind::Solid3d(orig.clone());
+    k_shear.transform(&shear);
+    assert_eq!(k_shear, EntityKind::Solid3d(orig.clone()), "det=1 shear must not partially mutate Solid3d");
+
+    let non_uniform = Mat3 { a: 2.0, b: 0.0, c: 0.0, d: 0.5, e: 10.0, f: 20.0 };
+    let mut k_non_uniform = EntityKind::Solid3d(orig.clone());
+    k_non_uniform.transform(&non_uniform);
+    assert_eq!(k_non_uniform, EntityKind::Solid3d(orig), "det=1 non-uniform scale must not mutate Solid3d");
+}
+
+#[test]
+fn sphere_overflow_pivot_rejected_atomically() {
+    let mut s = Session::new();
+    let res = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": 5.0 })).expect("sphere");
+    let hex = res["handle"].as_str().expect("handle").to_string();
+    let h = Handle::parse_hex(&hex).expect("handle");
+    let orig = get_solid(&s, h);
+
+    let err = s.execute("solid.rotate", &json!({ "handle": hex, "origin": [1e308, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 180.0 }));
+    assert!(err.is_err(), "180-deg sphere rotation around 1e308 pivot overflows to inf and must be rejected");
+    let after = get_solid(&s, h);
+    assert_eq!(after, orig, "failed sphere rotation must leave original solid untouched");
+    assert!(after.bbox.is_finite());
+    assert!(after.faces.iter().all(|f| f.corners.iter().all(|c| c.is_finite())));
+}
+
+#[test]
+fn empty_and_dangling_recipes_rejected_atomically_in_multi_selection() {
+    use cadcraft_doc::solid3d::Recipe;
+
+    let mut s = Session::new();
+    let box_res = s.execute("solid.box", &json!({ "origin": [0.0, 0.0, 0.0], "size": [40.0, 20.0, 10.0] })).expect("box");
+    let box_hex = box_res["handle"].as_str().expect("box handle").to_string();
+    let box_h = Handle::parse_hex(&box_hex).expect("box handle");
+    let orig_box = get_solid(&s, box_h);
+
+    // Inject an empty-recipe solid and a dangling-target solid.
+    let empty_h = s.add_entity(EntityKind::Solid3d(Solid3d::new(Recipe::new()))).expect("add empty solid");
+    let mut dangling = Recipe::new();
+    dangling.add_feature(2, FeatureOp::Translation { target_id: 99, delta: cadcraft_geom::Vec3::new(1.0, 0.0, 0.0) });
+    let dangling_h = s.add_entity(EntityKind::Solid3d(Solid3d::new(dangling))).expect("add dangling solid");
+
+    // Multi-selection containing valid box + empty solid must fail atomically without rotating the box.
+    assert!(s.execute("rotate", &json!({ "handles": [box_hex, empty_h.hex()], "base": [0.0, 0.0], "angle": 90.0 })).is_err());
+    assert_eq!(get_solid(&s, box_h), orig_box, "atomic failure must not mutate valid solid in multi-selection");
+    assert!(get_solid(&s, empty_h).recipe.features.is_empty());
+
+    // Dangling recipe solid must also be rejected.
+    assert!(s.execute("solid.rotate", &json!({ "handle": dangling_h.hex(), "angle": 45.0 })).is_err());
+    assert_eq!(get_solid(&s, dangling_h).recipe.features.len(), 1);
+}
+
+#[test]
+fn locked_layer_blocks_in_place_rotate_but_allows_copy() {
+    let mut s = Session::new();
+    let res = s.execute("solid.box", &json!({ "origin": [0.0, 0.0, 0.0], "size": [60.0, 20.0, 10.0] })).expect("box");
+    let hex = res["handle"].as_str().expect("handle").to_string();
+    let h = Handle::parse_hex(&hex).expect("handle");
+    let orig = get_solid(&s, h);
+
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).expect("lock layer 0");
+
+    // solid.rotate rejects locked layer.
+    assert!(s.execute("solid.rotate", &json!({ "handle": hex, "angle": 90.0 })).is_err());
+    assert_eq!(get_solid(&s, h), orig);
+
+    // ROTATE in-place skips locked layer cleanly.
+    s.execute("rotate", &json!({ "handles": [hex], "base": [0.0, 0.0], "angle": 90.0 })).expect("rotate locked");
+    assert_eq!(get_solid(&s, h), orig);
+
+    // ROTATE with copy: true creates a rotated copy while leaving locked original untouched.
+    let copy_res = s.execute("rotate", &json!({ "handles": [hex], "base": [0.0, 0.0], "angle": 90.0, "copy": true })).expect("rotate copy locked");
+    let copy_h = Handle::parse_hex(copy_res["handles"][0].as_str().expect("copy handle")).expect("copy handle");
+    assert_eq!(get_solid(&s, h), orig);
+    assert_bbox_near(get_solid(&s, copy_h).bbox, [-20.0, 0.0, 0.0], [0.0, 60.0, 10.0], 0.15);
+}
+
+#[test]
+fn interactive_rotate_copy_and_reference_with_tilted_ucs() {
+    use cadcraft_geom::{UcsFrame, Vec3};
+
+    let mut s = Session::new();
+    let res = s.execute("solid.box", &json!({ "origin": [0.0, 0.0, 0.0], "size": [10.0, 40.0, 20.0] })).expect("box");
+    let h = Handle::parse_hex(res["handle"].as_str().expect("handle")).expect("handle");
+
+    // Tilted UCS whose normal (Z axis) is WCS +X (X_ucs = +Y, Y_ucs = +Z, Z_ucs = +X).
+    s.set_ucs(UcsFrame::new(Vec3::ZERO, Vec3::Y, Vec3::Z, Vec3::X)).expect("set tilted UCS");
+
+    // Interactive ROTATE with Copy by +90 deg around UCS normal (+X) at origin:
+    // +Y -> +Z, +Z -> -Y, so [0..10, 0..40, 0..20] becomes [0..10, -20..0, 0..40].
+    s.set_selection(vec![h]);
+    s.cmdline("ROTATE").expect("start rotate");
+    s.cmdline("0,0,0").expect("base");
+    s.cmdline("Copy").expect("copy kw");
+    s.cmdline("90").expect("angle 90");
+    assert!(s.running.is_none());
+
+    let doc = s.doc().expect("doc");
+    assert_eq!(doc.model.len(), 2, "Copy must create a second Solid3d");
+    let copy_h = doc.model.handles().into_iter().find(|&id| id != h).expect("copy handle");
+    assert_bbox_near(get_solid(&s, h).bbox, [0.0, 0.0, 0.0], [10.0, 40.0, 20.0], 0.15);
+    assert_bbox_near(get_solid(&s, copy_h).bbox, [0.0, -20.0, 0.0], [10.0, 0.0, 40.0], 0.15);
+
+    // Interactive ROTATE Reference (0 -> 90) on original under the same tilted UCS.
+    s.set_selection(vec![h]);
+    s.cmdline("ROTATE").expect("start rotate ref");
+    s.cmdline("0,0,0").expect("base");
+    s.cmdline("Reference").expect("ref kw");
+    s.cmdline("0").expect("ref angle");
+    s.cmdline("90").expect("new angle");
+    assert!(s.running.is_none());
+    assert_bbox_near(get_solid(&s, h).bbox, [0.0, -20.0, 0.0], [10.0, 0.0, 40.0], 0.15);
+    let eval = BrepSolid::evaluate_solid(&get_solid(&s, h)).expect("eval tilted rotated solid");
+    assert!((eval.volume().expect("vol") - 8000.0).abs() < 1.0);
+}
+
+#[test]
+fn mocoro_and_align_rotate_solid_through_unified_validated_path() {
+    let mut s = Session::new();
+    let res = s.execute("solid.box", &json!({ "origin": [0.0, 0.0, 0.0], "size": [40.0, 20.0, 10.0] })).expect("box");
+    let hex = res["handle"].as_str().expect("handle").to_string();
+    let h = Handle::parse_hex(&hex).expect("handle");
+
+    // ALIGN: translate (0,0)->(100,50) and rotate +90 deg so (40,0)->(100,90).
+    // Expected bbox: [80..100, 50..90, 0..10].
+    s.execute(
+        "align",
+        &json!({
+            "handles": [hex],
+            "s1": [0.0, 0.0],
+            "d1": [100.0, 50.0],
+            "s2": [40.0, 0.0],
+            "d2": [100.0, 90.0],
+            "scale": false
+        }),
+    )
+    .expect("align solid");
+
+    let aligned = get_solid(&s, h);
+    assert_bbox_near(aligned.bbox, [80.0, 50.0, 0.0], [100.0, 90.0, 10.0], 0.2);
+    let eval = BrepSolid::evaluate_solid(&aligned).expect("eval aligned solid");
+    assert_bbox_near(eval.bounding_box(), [80.0, 50.0, 0.0], [100.0, 90.0, 10.0], 0.2);
+    assert!((eval.volume().expect("vol") - 8000.0).abs() < 1.0);
+
+    // MOCORO: -90 deg rotation back to horizontal at [100..140, 50..70, 0..10].
+    s.execute(
+        "mocoro",
+        &json!({
+            "handles": [hex],
+            "base": [100.0, 50.0],
+            "ops": [{ "rotate": -90.0 }]
+        }),
+    )
+    .expect("mocoro rotate");
+    let mocoro_solid = get_solid(&s, h);
+    assert_bbox_near(mocoro_solid.bbox, [100.0, 50.0, 0.0], [140.0, 70.0, 10.0], 0.2);
+    let eval2 = BrepSolid::evaluate_solid(&mocoro_solid).expect("eval mocoro solid");
+    assert_bbox_near(eval2.bounding_box(), [100.0, 50.0, 0.0], [140.0, 70.0, 10.0], 0.2);
+
+    // MOCORO with far pivot and very small angle (5e-10 rad at distance 1e12 -> ~500 units shift in +Y):
+    // verifies tiny rotations are not dropped by a 1e-9 angle cutoff.
+    let small_deg = 5e-10_f64.to_degrees();
+    s.execute(
+        "mocoro",
+        &json!({
+            "handles": [hex],
+            "base": [-1e12, 50.0],
+            "ops": [{ "rotate": small_deg }]
+        }),
+    )
+    .expect("mocoro far-pivot small angle");
+    let shifted = get_solid(&s, h);
+    assert!(
+        (shifted.bbox.min.y - 550.0).abs() < 1.0 && (shifted.bbox.max.y - 570.0).abs() < 1.0,
+        "far-pivot 5e-10 rad rotation must shift Y by ~500, got bbox={:?}",
+        shifted.bbox
+    );
+}
+
+#[test]
+fn boolean_subtract_with_rotated_tool_preserves_volume_and_closed_mesh() {
+    let mut s = Session::new();
+    // 40 x 40 x 40 cube centered at origin: [-20..20]^3.
+    let cube_res = s.execute("solid.box", &json!({ "origin": [-20.0, -20.0, -20.0], "size": [40.0, 40.0, 40.0] })).expect("cube");
+    let cube_hex = cube_res["handle"].as_str().expect("cube handle").to_string();
+
+    // Vertical cylinder centered along Z from -30..30, r=6, then rotated 90 deg around Y -> aligned along X!
+    let cyl_res =
+        s.execute("solid.cylinder", &json!({ "center": [0.0, 0.0, -30.0], "radius": 6.0, "height": 60.0, "axis": [0.0, 0.0, 1.0] })).expect("cyl");
+    let cyl_hex = cyl_res["handle"].as_str().expect("cyl handle").to_string();
+    s.execute("solid.rotate", &json!({ "handle": cyl_hex, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0], "angle": 90.0 })).expect("rotate tool");
+
+    // Subtract the rotated tool from the unrotated cube (tests tool_map FeatureOp::Rotation remapping).
+    let sub_res = s.execute("solid.subtract", &json!({ "target": cube_hex, "tool": cyl_hex, "delete_operands": true })).expect("subtract");
+    let sub_h = Handle::parse_hex(sub_res["handle"].as_str().expect("sub handle")).expect("sub handle");
+    let solid = get_solid(&s, sub_h);
+    let eval = BrepSolid::evaluate_solid(&solid).expect("eval boolean with rotated tool");
+    let expected_vol = 40.0 * 40.0 * 40.0 - std::f64::consts::PI * 36.0 * 40.0;
+    let vol = eval.volume().expect("vol");
+    assert!((vol - expected_vol).abs() < 60.0, "expected vol ~{expected_vol}, got {vol}");
+
+    let mesh = eval.triangulate(0.05).expect("triangulate");
+    let stl_report = mesh.validate_for_stl(1e-5).expect("STL manifold validation");
+    assert_eq!(stl_report.open_edges, 0);
+    assert_eq!(stl_report.non_manifold_edges, 0);
+    assert!(stl_report.consistent_orientation);
+}
+
+#[test]
+fn oblique_rotated_cylinder_dxf_roundtrip_and_preview_coherence() {
+    init_io_hooks();
+    let mut s = Session::new();
+    let res =
+        s.execute("solid.cylinder", &json!({ "center": [0.0, 0.0, 0.0], "radius": 10.0, "height": 40.0, "axis": [0.0, 0.0, 1.0] })).expect("cyl");
+    let hex = res["handle"].as_str().expect("handle").to_string();
+    let h = Handle::parse_hex(&hex).expect("handle");
+
+    // Rotate 45 deg around Y axis -> oblique cylinder in XZ plane.
+    s.execute("solid.rotate", &json!({ "handle": hex, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0], "angle": 45.0 })).expect("rotate 45 Y");
+    let live = get_solid(&s, h);
+
+    // Save to DXF and reopen: unified face-derived bbox must match identically on reload.
+    let tmp_path = std::env::temp_dir().join(format!("cadcraft-b1-oblique-cyl-{}.dxf", std::process::id()));
+    s.execute("saveas", &json!({ "path": tmp_path.to_string_lossy() })).expect("saveas");
+    s.execute("close", &json!({})).expect("close");
+    s.execute("open", &json!({ "path": tmp_path.to_string_lossy() })).expect("open");
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let doc = s.doc().expect("doc");
+    assert_eq!(doc.model.len(), 1);
+    let reopened_h = doc.model.handles()[0];
+    let reopened = get_solid(&s, reopened_h);
+    assert_bbox_near(reopened.bbox, [live.bbox.min.x, live.bbox.min.y, live.bbox.min.z], [live.bbox.max.x, live.bbox.max.y, live.bbox.max.z], 1e-4);
+
+    // Verify interactive ROTATE preview matches confirmed rotation bounds and selection pick.
+    s.set_selection(vec![reopened_h]);
+    s.cmdline("ROTATE").expect("start rotate");
+    s.cmdline("0,0").expect("base");
+    let preview_entities = s.preview(Vec2::new(0.0, 100.0));
+    let preview_solid = preview_entities
+        .iter()
+        .find_map(|e| if let EntityKind::Solid3d(sol) = &e.kind { Some(sol) } else { None })
+        .expect("ROTATE preview must include rotated Solid3d");
+    let preview_bbox = preview_solid.bbox;
+    s.cmdline("90").expect("confirm 90 deg");
+    assert!(s.running.is_none());
+
+    let confirmed = get_solid(&s, reopened_h);
+    assert_bbox_near(
+        confirmed.bbox,
+        [preview_bbox.min.x, preview_bbox.min.y, preview_bbox.min.z],
+        [preview_bbox.max.x, preview_bbox.max.y, preview_bbox.max.z],
+        0.3,
+    );
+    let pick_pt = Vec2::new(confirmed.bbox.min.x, confirmed.bbox.center().y);
+    let doc = s.doc().expect("doc");
+    assert_eq!(cadcraft_engine::select::pick(doc, &Space::Model, pick_pt, 2.0), Some(reopened_h));
 }

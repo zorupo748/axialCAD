@@ -606,9 +606,71 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// Validate a candidate `Solid3d` after a rigid transform, re-evaluating B-Rep geometry and
+/// unifying its mesh faces and bounding box atomically.
+fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result<()> {
+    if !candidate.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
+    }
+
+    if candidate.uses_brep_evaluation() {
+        let eval = BrepSolid::evaluate_recipe(&candidate.recipe).map_err(|e| bad(cmd, format!("re-evaluation failed after transform: {e}")))?;
+        let eval_bbox = eval.bounding_box();
+        if !eval_bbox.is_finite() {
+            return Err(bad(cmd, "transformed solid evaluated to empty or non-finite bounds"));
+        }
+        let faces = eval.to_face3d_mesh(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
+        if faces.is_empty() {
+            return Err(bad(cmd, "transformed solid produced an empty mesh"));
+        }
+        let mut face_bbox = Bounds3::EMPTY;
+        for f in &faces {
+            for c in &f.corners {
+                if !c.is_finite() {
+                    return Err(bad(cmd, "transformed solid mesh contains non-finite coordinates"));
+                }
+                face_bbox.add_point(*c);
+            }
+        }
+        if !face_bbox.is_finite() {
+            return Err(bad(cmd, "transformed solid mesh has invalid bounds"));
+        }
+        candidate.bbox = face_bbox;
+        candidate.faces = faces;
+        candidate.status = Solid3dStatus::Evaluated;
+        return Ok(());
+    }
+
+    if candidate.is_mesh_only_sphere() {
+        if candidate.faces.is_empty() {
+            return Err(bad(cmd, "sphere solid has no mesh faces"));
+        }
+        let mut face_bbox = Bounds3::EMPTY;
+        for f in &candidate.faces {
+            for c in &f.corners {
+                if !c.is_finite() {
+                    return Err(bad(cmd, "transformed sphere contains non-finite coordinates"));
+                }
+                face_bbox.add_point(*c);
+            }
+        }
+        if !face_bbox.is_finite() {
+            return Err(bad(cmd, "transformed sphere has invalid bounds"));
+        }
+        candidate.bbox = face_bbox;
+        candidate.status = Solid3dStatus::Evaluated;
+        return Ok(());
+    }
+
+    Err(bad(cmd, "solid has an unsupported or invalid recipe"))
+}
+
 /// Rotate a `Solid3d` around `(origin, axis)` by `angle_rad` radians (right-hand rule),
 /// re-evaluating B-Rep geometry, bounding box, and visible mesh faces atomically before writing back.
 pub(super) fn rotate_solid_3d(solid: &mut Solid3d, origin: Vec3, axis: Vec3, angle_rad: f64, cmd: &'static str) -> Result<()> {
+    if !solid.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
+    }
     if !origin.is_finite() || !axis.is_finite() || !angle_rad.is_finite() {
         return Err(bad(cmd, "rotation origin, axis, and angle must be finite"));
     }
@@ -616,29 +678,51 @@ pub(super) fn rotate_solid_3d(solid: &mut Solid3d, origin: Vec3, axis: Vec3, ang
     if !axis_len.is_finite() || axis_len <= 1e-12 {
         return Err(bad(cmd, "rotation axis must be non-zero"));
     }
-    if angle_rad.abs() <= 1e-15 {
-        return Ok(());
-    }
 
     let mut candidate = solid.clone();
     if !candidate.rotate(origin, axis, angle_rad) {
-        return Err(bad(cmd, "invalid rotation parameters"));
+        return Err(bad(cmd, "invalid rotation parameters or coordinate overflow"));
+    }
+    validate_and_sync_solid(&mut candidate, cmd)?;
+    *solid = candidate;
+    Ok(())
+}
+
+/// Apply a proper-rigid 2D affine matrix (orthonormal linear part with det = +1, plus translation)
+/// to a `Solid3d` via the same validated atomic path as `ROTATE` (used by `MOCORO` and `ALIGN`).
+/// Non-rigid transforms (scale, shear, mirror) leave the solid untouched without corrupting it.
+pub(super) fn apply_rigid_2d_transform_solid(solid: &mut Solid3d, m: &cadcraft_geom::Mat3, cmd: &'static str) -> Result<()> {
+    let c0 = m.apply_vec(cadcraft_geom::Vec2::X);
+    let c1 = m.apply_vec(cadcraft_geom::Vec2::Y);
+    let t = m.apply(cadcraft_geom::Vec2::ZERO);
+    let det = c0.x * c1.y - c0.y * c1.x;
+    let rigid = c0.is_finite()
+        && c1.is_finite()
+        && t.is_finite()
+        && (c0.dot(c0) - 1.0).abs() <= 1e-9
+        && (c1.dot(c1) - 1.0).abs() <= 1e-9
+        && c0.dot(c1).abs() <= 1e-9
+        && (det - 1.0).abs() <= 1e-9;
+    if !rigid {
+        return Ok(());
+    }
+    if !solid.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
     }
 
-    if candidate.uses_brep_evaluation() {
-        let eval = BrepSolid::evaluate_recipe(&candidate.recipe).map_err(|e| bad(cmd, format!("re-evaluation failed after rotation: {e}")))?;
-        let bbox = eval.bounding_box();
-        if bbox.is_empty() {
-            return Err(bad(cmd, "rotated solid evaluated to empty bounds"));
-        }
-        let faces = eval.to_face3d_mesh(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after rotation: {e}")))?;
-        candidate.bbox = bbox;
-        if !faces.is_empty() {
-            candidate.faces = faces;
-        }
-        candidate.status = Solid3dStatus::Evaluated;
+    let angle = c0.y.atan2(c0.x);
+    let mut candidate = solid.clone();
+    if angle.abs() > 1e-15 && !candidate.rotate(Vec3::ZERO, Vec3::Z, angle) {
+        return Err(bad(cmd, "invalid rotation parameters or coordinate overflow"));
     }
-
+    if t.x != 0.0 || t.y != 0.0 {
+        let before_len = candidate.recipe.features.len();
+        candidate.translate(Vec3::new(t.x, t.y, 0.0));
+        if candidate.recipe.features.len() == before_len {
+            return Err(bad(cmd, "translation overflow or invalid solid recipe"));
+        }
+    }
+    validate_and_sync_solid(&mut candidate, cmd)?;
     *solid = candidate;
     Ok(())
 }

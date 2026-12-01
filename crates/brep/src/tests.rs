@@ -582,7 +582,24 @@ fn test_rigid_rotation_rejects_invalid_inputs() {
     assert!(b.rotate(Vec3::new(f64::NAN, 0.0, 0.0), Vec3::Z, 1.0).is_err(), "NaN origin must fail");
     assert!(b.rotate(Vec3::ZERO, Vec3::new(0.0, 0.0, f64::INFINITY), 1.0).is_err(), "Inf axis must fail");
     assert!(b.rotate(Vec3::ZERO, Vec3::Z, f64::NAN).is_err(), "NaN angle must fail");
-    // Zero angle is a clean identity no-op.
-    let id = b.rotate(Vec3::new(5.0, 5.0, 5.0), Vec3::Z, 0.0).expect("zero angle ok");
-    assert!((id.volume().expect("vol") - 1000.0).abs() < 1.0);
+    // Zero, pi, and direct 2*pi rotations with a far non-zero pivot.
+    let pivot = Vec3::new(1000.0, -500.0, 250.0);
+    let r0 = b.rotate(pivot, Vec3::Z, 0.0).expect("zero angle ok");
+    assert!((r0.volume().expect("vol0") - 1000.0).abs() < 1.0);
+    let r2pi = b.rotate(pivot, Vec3::Z, std::f64::consts::TAU).expect("2pi angle ok");
+    let bb0 = b.bounding_box();
+    let bb2pi = r2pi.bounding_box();
+    assert!((bb2pi.min.x - bb0.min.x).abs() < 1e-6);
+    assert!((bb2pi.max.x - bb0.max.x).abs() < 1e-6);
+    assert!((bb2pi.min.y - bb0.min.y).abs() < 1e-6);
+    assert!((bb2pi.max.y - bb0.max.y).abs() < 1e-6);
+    assert!((r2pi.volume().expect("vol2pi") - 1000.0).abs() < 1.0);
+
+    let rpi = b.rotate(Vec3::new(5.0, 5.0, 0.0), Vec3::Z, std::f64::consts::PI).expect("pi angle ok");
+    let bbpi = rpi.bounding_box();
+    assert!((bbpi.min.x - 0.0).abs() < 0.15);
+    assert!((bbpi.max.x - 10.0).abs() < 0.15);
+    assert!((bbpi.min.y - 0.0).abs() < 0.15);
+    assert!((bbpi.max.y - 10.0).abs() < 0.15);
+    assert!((rpi.volume().expect("volpi") - 1000.0).abs() < 1.0);
 }

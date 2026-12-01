@@ -71,7 +71,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("rotate", "Rotate", run_rotate)
             .menu(&["Modify", "Rotate"])
             .alias(&["ro"])
-            .params("{handles?, base: [x,y], angle (degrees), copy?: bool}")
+            .params("{handles?, base: [x,y] (WCS XY), angle (degrees around WCS Z), copy?: bool; interactive ROTATE uses active UCS plane/normal}")
             .interactive(|_| Ok(Box::new(SelectThen::new(Op::Rotate)))),
         CommandSpec::new("scale", "Scale", run_scale)
             .menu(&["Modify", "Scale"])
@@ -137,21 +137,9 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
-    edit_entities(s, hs, copy, |kind| kind.transform(m))
-}
-
-pub(super) fn translate_entities_3d(s: &mut Session, hs: &[Handle], delta: Vec3, copy: bool) -> Result<Vec<Handle>> {
-    edit_entities(s, hs, copy, |kind| kind.translate_3d(delta))
-}
-
-pub(super) fn rotate_entities(s: &mut Session, hs: &[Handle], base: Vec2, angle_rad: f64, copy: bool) -> Result<Vec<Handle>> {
-    if !base.is_finite() || !angle_rad.is_finite() {
-        return Err(bad("rotate", "base and angle must be finite"));
-    }
-    let mut rotated_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
+    let mut transformed_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
-        let pivot = Vec3::new(base.x, base.y, 0.0);
         for &h in hs {
             let Some(ent) = doc.entity(h) else { continue };
             if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
@@ -159,13 +147,71 @@ pub(super) fn rotate_entities(s: &mut Session, hs: &[Handle], base: Vec2, angle_
             }
             if let EntityKind::Solid3d(solid) = &ent.kind {
                 let mut candidate = solid.clone();
-                super::solids::rotate_solid_3d(&mut candidate, pivot, Vec3::Z, angle_rad, "rotate")?;
+                super::solids::apply_rigid_2d_transform_solid(&mut candidate, m, "transform")?;
+                transformed_solids.insert(h, candidate);
+            }
+        }
+    }
+
+    let d = s.doc_mut()?;
+    let mut out = Vec::new();
+    for &h in hs {
+        let Some(sp) = d.space_of(h) else { continue };
+        if copy {
+            let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+            let nh = d.new_handle();
+            let mut ne = Entity { handle: nh, ..e };
+            if let Some(solid) = transformed_solids.get(&h) {
+                ne.kind = EntityKind::Solid3d(solid.clone());
+            } else {
+                ne.kind.transform(m);
+            }
+            if let Some(st) = d.space_mut(&sp) {
+                st.push(ne);
+                out.push(nh);
+            }
+        } else {
+            let locked = d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
+            if locked {
+                continue;
+            }
+            if let Some(solid) = transformed_solids.get(&h) {
+                let solid = solid.clone();
+                d.modify_entity(h, |e| e.kind = EntityKind::Solid3d(solid.clone()))?;
+            } else {
+                d.modify_entity(h, |e| e.kind.transform(m))?;
+            }
+            out.push(h);
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn translate_entities_3d(s: &mut Session, hs: &[Handle], delta: Vec3, copy: bool) -> Result<Vec<Handle>> {
+    edit_entities(s, hs, copy, |kind| kind.translate_3d(delta))
+}
+
+pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, axis: Vec3, angle_rad: f64, copy: bool) -> Result<Vec<Handle>> {
+    if !pivot.is_finite() || !axis.is_finite() || !angle_rad.is_finite() || axis.len() <= 1e-12 {
+        return Err(bad("rotate", "pivot, axis, and angle must be finite with a non-zero axis"));
+    }
+    let mut rotated_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
+    {
+        let doc = s.doc()?;
+        for &h in hs {
+            let Some(ent) = doc.entity(h) else { continue };
+            if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+                continue;
+            }
+            if let EntityKind::Solid3d(solid) = &ent.kind {
+                let mut candidate = solid.clone();
+                super::solids::rotate_solid_3d(&mut candidate, pivot, axis, angle_rad, "rotate")?;
                 rotated_solids.insert(h, candidate);
             }
         }
     }
 
-    let m = Mat3::rotate_about(base, angle_rad);
+    let m = Mat3::rotate_about(pivot.xy(), angle_rad);
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     for &h in hs {
@@ -276,7 +322,7 @@ fn run_rotate(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let base = point_req("rotate", p, "base")?;
     let a = f64_req("rotate", p, "angle")?.to_radians();
-    let r = rotate_entities(s, &hs, base, a, bool_or(p, "copy", false))?;
+    let r = rotate_entities_3d(s, &hs, Vec3::new(base.x, base.y, 0.0), Vec3::Z, a, bool_or(p, "copy", false))?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
@@ -2488,15 +2534,19 @@ impl SelectThen {
     /// point measured from the base point, or two points after `Points`). The objects turn by the
     /// new angle minus the reference angle.
     fn rotate_reference(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        let Some(base) = self.pts.first().copied().map(Vec3::xy) else { return Ok(Step::Done) };
+        let Some(base3) = self.pts.first().copied() else { return Ok(Step::Done) };
+        let ucs = s.ucs();
+        let proj = |p: Vec3| ucs.to_local(p).xy();
+        let base_local = proj(base3);
         let i = match i {
             Input::Point(p) => Input::Point3(p.to3(0.0)),
             other => other,
         };
         let au = s.angle_settings();
         let angle = |t: &str| au.direction(t).filter(|a| a.is_finite()).ok_or_else(|| EngineError::Other("Requires an angle or point.".into()));
-        let two_points = |a: Vec2, p: Vec2| {
-            if a.near(p, 1e-12) { Err(EngineError::Other("The two points must differ.".into())) } else { Ok(a.angle_to(p)) }
+        let two_points = |a: Vec3, p: Vec3| {
+            let (al, pl) = (proj(a), proj(p));
+            if al.near(pl, 1e-12) { Err(EngineError::Other("The two points must differ.".into())) } else { Ok(al.angle_to(pl)) }
         };
         let Some(r) = self.ref_angle else {
             match (self.ref_from, i) {
@@ -2504,7 +2554,7 @@ impl SelectThen {
                 (None, Input::Text(t)) => self.ref_angle = Some(angle(&t)?),
                 (None, Input::Enter) => self.ref_angle = Some(0.0),
                 (Some(a), Input::Point3(p)) => {
-                    self.ref_angle = Some(two_points(a.xy(), p.xy())?);
+                    self.ref_angle = Some(two_points(a, p)?);
                     self.ref_from = None;
                 }
                 _ => {}
@@ -2516,17 +2566,17 @@ impl SelectThen {
                 self.ref_points = true;
                 return Ok(Step::Continue);
             }
-            (false, _, Input::Point3(p)) => base.angle_to(p.xy()),
+            (false, _, Input::Point3(p)) => base_local.angle_to(proj(p)),
             (false, _, Input::Text(t)) => angle(&t)?,
             (false, _, Input::Enter) => 0.0,
             (true, None, Input::Point3(p)) => {
                 self.ref_from = Some(p);
                 return Ok(Step::Continue);
             }
-            (true, Some(a), Input::Point3(p)) => two_points(a.xy(), p.xy())?,
+            (true, Some(a), Input::Point3(p)) => two_points(a, p)?,
             _ => return Ok(Step::Continue),
         };
-        rotate_entities(s, &self.objs, base, new - r, self.copy_mode)?;
+        rotate_entities_3d(s, &self.objs, base3, ucs.z_axis, new - r, self.copy_mode)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -2549,9 +2599,12 @@ impl SelectThen {
     /// once the reference angle is known, else the line from the first point.
     fn rotate_reference_preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let (Some(base), Ok(d)) = (self.pts.first().copied(), s.doc()) else { return Vec::new() };
+        let ucs = s.ucs();
         match (self.ref_angle, self.ref_points, self.ref_from) {
             (Some(r), false, _) => {
-                let m = Mat3::rotate_about(base.xy(), base.xy().angle_to(c) - r);
+                let cursor3 = s.preview_point3(c, base);
+                let delta_angle = ucs.to_local(base).xy().angle_to(ucs.to_local(cursor3).xy()) - r;
+                let m = Mat3::rotate_about(base.xy(), delta_angle);
                 let mut out: Vec<EntityKind> = self
                     .objs
                     .iter()
@@ -2559,11 +2612,15 @@ impl SelectThen {
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
                         let mut k = e.kind.clone();
-                        k.transform(&m);
+                        if let EntityKind::Solid3d(sol) = &mut k {
+                            let _ = sol.rotate(base, ucs.z_axis, delta_angle);
+                        } else {
+                            k.transform(&m);
+                        }
                         k
                     })
                     .collect();
-                out.push(line3(base, s.preview_point3(c, base)));
+                out.push(line3(base, cursor3));
                 out
             }
             (_, _, Some(a)) => vec![line3(a, s.preview_point3(c, a))],
@@ -2761,8 +2818,10 @@ impl Interactive for SelectThen {
                 Ok(Step::Done)
             }
             (Op::Rotate, 1, inp @ (Input::Point3(_) | Input::Text(_) | Input::Enter)) => {
+                let base3 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
+                let ucs = s.ucs();
                 let a = match inp {
-                    Input::Point3(p) => base.angle_to(p.xy()),
+                    Input::Point3(p) => ucs.to_local(base3).xy().angle_to(ucs.to_local(p).xy()),
                     Input::Text(t) => s
                         .angle_settings()
                         .rotation(&t)
@@ -2771,7 +2830,7 @@ impl Interactive for SelectThen {
                     _ => s.last_used.rotate_angle,
                 };
                 s.last_used.rotate_angle = a;
-                rotate_entities(s, &self.objs, base, a, self.copy_mode)?;
+                rotate_entities_3d(s, &self.objs, base3, ucs.z_axis, a, self.copy_mode)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
@@ -2825,6 +2884,9 @@ impl Interactive for SelectThen {
         };
         let Ok(d) = s.doc() else { return Vec::new() };
         let spatial_move = if self.op == Op::Move { s.preview_spatial_end_override(c, base3).map(|p| p - base3) } else { None };
+        let cursor3 = s.preview_point3(c, base3);
+        let ucs = s.ucs();
+        let solid_rotate_angle = (self.op == Op::Rotate).then(|| ucs.to_local(base3).xy().angle_to(ucs.to_local(cursor3).xy()));
         let mut out: Vec<EntityKind> = self
             .objs
             .iter()
@@ -2834,13 +2896,15 @@ impl Interactive for SelectThen {
                 let mut k = e.kind.clone();
                 if let Some(delta) = spatial_move {
                     k.translate_3d(delta);
+                } else if let (Some(angle), EntityKind::Solid3d(sol)) = (solid_rotate_angle, &mut k) {
+                    let _ = sol.rotate(base3, ucs.z_axis, angle);
                 } else {
                     k.transform(&m);
                 }
                 k
             })
             .collect();
-        out.push(line3(base3, s.preview_point3(c, base3)));
+        out.push(line3(base3, cursor3));
         out
     }
     fn drag(&self, s: &Session, c: Vec2) -> Option<crate::prompt::Drag> {

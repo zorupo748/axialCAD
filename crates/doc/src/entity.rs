@@ -1540,26 +1540,33 @@ impl EntityKind {
                 t.dir = Vec2::from_angle(cadcraft_geom::norm_angle(a)).to3(0.0);
             }
             EntityKind::Solid3d(sol) => {
-                // Only apply rigid 2D translation/rotation here; non-uniform/uniform scaling and
-                // mirroring are not silently emulated on B-Rep solids until explicitly supported.
-                if !mirror && (s - 1.0).abs() <= 1e-9 {
-                    let t = m.apply(Vec2::ZERO);
-                    if rot.abs() <= 1e-9 {
+                // Only apply true proper-rigid 2D transforms (orthonormal columns, det = +1);
+                // non-uniform/uniform scale, shear, and mirror are not silently emulated on B-Rep
+                // solids until explicitly supported.
+                let c0 = m.apply_vec(Vec2::X);
+                let c1 = m.apply_vec(Vec2::Y);
+                let t = m.apply(Vec2::ZERO);
+                let det = c0.x * c1.y - c0.y * c1.x;
+                let rigid = c0.is_finite()
+                    && c1.is_finite()
+                    && t.is_finite()
+                    && (c0.dot(c0) - 1.0).abs() <= 1e-9
+                    && (c1.dot(c1) - 1.0).abs() <= 1e-9
+                    && c0.dot(c1).abs() <= 1e-9
+                    && (det - 1.0).abs() <= 1e-9;
+                if rigid {
+                    let angle = c0.y.atan2(c0.x);
+                    let mut candidate = sol.clone();
+                    let rot_ok = if angle.abs() > 1e-15 { candidate.rotate(Vec3::ZERO, Vec3::Z, angle) } else { true };
+                    if rot_ok {
                         if t.x != 0.0 || t.y != 0.0 {
-                            sol.translate(Vec3::new(t.x, t.y, 0.0));
-                        }
-                    } else {
-                        let (sin_a, cos_a) = rot.sin_cos();
-                        let denom = 2.0 * (1.0 - cos_a);
-                        if denom > 1e-12 {
-                            let px = ((1.0 - cos_a) * t.x - sin_a * t.y) / denom;
-                            let py = (sin_a * t.x + (1.0 - cos_a) * t.y) / denom;
-                            let _ = sol.rotate(Vec3::new(px, py, 0.0), Vec3::Z, rot);
-                        } else {
-                            let _ = sol.rotate(Vec3::ZERO, Vec3::Z, rot);
-                            if t.x != 0.0 || t.y != 0.0 {
-                                sol.translate(Vec3::new(t.x, t.y, 0.0));
+                            let before_len = candidate.recipe.features.len();
+                            candidate.translate(Vec3::new(t.x, t.y, 0.0));
+                            if candidate.recipe.features.len() > before_len {
+                                *sol = candidate;
                             }
+                        } else {
+                            *sol = candidate;
                         }
                     }
                 }
