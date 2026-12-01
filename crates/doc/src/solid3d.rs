@@ -142,6 +142,11 @@ impl Recipe {
     pub fn next_id(&self) -> u64 {
         self.max_id().saturating_add(1)
     }
+
+    /// Allocates the next strictly greater feature ID, or `None` on `u64::MAX` overflow.
+    pub fn checked_next_id(&self) -> Option<u64> {
+        self.max_id().checked_add(1)
+    }
 }
 
 /// 3D axis-aligned bounding box.
@@ -278,45 +283,65 @@ impl Solid3d {
 
     /// Append a translation operation to the solid recipe and update the bounding box and faces.
     pub fn translate(&mut self, delta: Vec3) {
+        let _ = self.try_translate(delta);
+    }
+
+    /// Append a translation operation to the solid recipe and update the bounding box and faces
+    /// atomically. Returns `false` without mutating the solid if the recipe is invalid, `delta`
+    /// is non-finite, feature IDs overflow, or any face collapses/overflows in floating point.
+    pub fn try_translate(&mut self, delta: Vec3) -> bool {
         if !delta.is_finite() || !self.has_valid_recipe_references() {
-            return;
+            return false;
+        }
+        if delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 {
+            return true;
         }
         let Some(last_id) = self.recipe.features.last().map(|f| f.id) else {
-            return;
+            return false;
+        };
+        let Some(next_id) = self.recipe.checked_next_id() else {
+            return false;
         };
         let mut next_faces = self.faces.clone();
         let mut next_bbox = Bounds3::EMPTY;
         if !next_faces.is_empty() {
-            for f in &mut next_faces {
+            for (orig_f, f) in self.faces.iter().zip(next_faces.iter_mut()) {
                 for corner in &mut f.corners {
                     let moved = *corner + delta;
                     if !moved.is_finite() {
-                        return;
+                        return false;
                     }
                     *corner = moved;
                     next_bbox.add_point(moved);
                 }
+                if !face_edges_rigidly_preserved(orig_f, f) {
+                    return false;
+                }
             }
-            if !next_bbox.is_finite() {
-                return;
+            if !next_bbox.is_finite() || !bounds_non_collapsed(&self.bbox, &next_bbox) {
+                return false;
             }
         } else if !self.bbox.is_empty() {
             let min = self.bbox.min + delta;
             let max = self.bbox.max + delta;
             if !min.is_finite() || !max.is_finite() {
-                return;
+                return false;
             }
             next_bbox = Bounds3 { min, max };
+            if !bounds_non_collapsed(&self.bbox, &next_bbox) {
+                return false;
+            }
         }
-        let next_id = self.recipe.next_id();
         self.recipe.add_feature(next_id, FeatureOp::Translation { target_id: last_id, delta });
         self.faces = next_faces;
         if !next_bbox.is_empty() {
             self.bbox = next_bbox;
         }
+        true
     }
 
-    /// Whether the recipe is non-empty and every antecedent feature reference points to an earlier feature ID.
+    /// Whether the recipe is non-empty, has strictly unique feature IDs, and every antecedent
+    /// feature reference points to an earlier feature ID.
     pub fn has_valid_recipe_references(&self) -> bool {
         if self.recipe.features.is_empty() {
             return false;
@@ -328,17 +353,38 @@ impl Solid3d {
                 FeatureOp::Translation { target_id, .. } | FeatureOp::Rotation { target_id, .. } => seen.contains(target_id),
                 FeatureOp::Boolean { target_id, tool_id, .. } => seen.contains(target_id) && seen.contains(tool_id),
             };
-            if !valid {
+            if !valid || !seen.insert(node.id) {
                 return false;
             }
-            seen.insert(node.id);
         }
         true
     }
 
-    /// Whether this solid's recipe is a valid mesh-only sphere (not evaluated through the B-Rep kernel).
+    /// Whether this solid's recipe is a valid mesh-only sphere root followed strictly by a chain of
+    /// rigid transforms (`Translation` / `Rotation`) targeting the preceding feature.
     pub fn is_mesh_only_sphere(&self) -> bool {
-        self.has_valid_recipe_references() && self.recipe.features.iter().any(|f| matches!(f.op, FeatureOp::Sphere { .. }))
+        if !self.has_valid_recipe_references() {
+            return false;
+        }
+        let Some(first) = self.recipe.features.first() else {
+            return false;
+        };
+        let FeatureOp::Sphere { center, radius } = first.op else {
+            return false;
+        };
+        if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            return false;
+        }
+        let mut prev_id = first.id;
+        for node in self.recipe.features.iter().skip(1) {
+            match node.op {
+                FeatureOp::Translation { target_id, .. } | FeatureOp::Rotation { target_id, .. } if target_id == prev_id => {
+                    prev_id = node.id;
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Whether this solid's recipe is a valid B-Rep recipe evaluated through the kernel.
@@ -350,8 +396,8 @@ impl Solid3d {
     /// and update the cached mesh faces and bounding box atomically.
     ///
     /// Returns `false` without mutating the solid if the recipe is empty/invalid, if `origin`,
-    /// `axis`, or `angle` is non-finite, if `axis` is degenerate, or if any rotated coordinate
-    /// overflows to non-finite values.
+    /// `axis`, or `angle` is non-finite, if `axis` is degenerate, if feature IDs overflow, or if
+    /// any rotated coordinate overflows or collapses due to floating-point precision loss.
     pub fn rotate(&mut self, origin: Vec3, axis: Vec3, angle: f64) -> bool {
         if !self.has_valid_recipe_references() {
             return false;
@@ -370,12 +416,15 @@ impl Solid3d {
         let Some(last_id) = self.recipe.features.last().map(|f| f.id) else {
             return false;
         };
+        let Some(next_id) = self.recipe.checked_next_id() else {
+            return false;
+        };
         let unit_axis = axis * (1.0 / axis_len);
 
         let mut next_faces = self.faces.clone();
         let mut next_bbox = Bounds3::EMPTY;
         if !next_faces.is_empty() {
-            for f in &mut next_faces {
+            for (orig_f, f) in self.faces.iter().zip(next_faces.iter_mut()) {
                 for corner in &mut f.corners {
                     let rotated = rotate_point_around_axis(*corner, origin, unit_axis, eff_angle);
                     if !rotated.is_finite() {
@@ -384,8 +433,11 @@ impl Solid3d {
                     *corner = rotated;
                     next_bbox.add_point(rotated);
                 }
+                if !face_edges_rigidly_preserved(orig_f, f) {
+                    return false;
+                }
             }
-            if !next_bbox.is_finite() {
+            if !next_bbox.is_finite() || !bounds_non_collapsed(&self.bbox, &next_bbox) {
                 return false;
             }
         } else if !self.bbox.is_empty() {
@@ -396,12 +448,11 @@ impl Solid3d {
                 }
                 next_bbox.add_point(rotated);
             }
-            if !next_bbox.is_finite() {
+            if !next_bbox.is_finite() || !bounds_non_collapsed(&self.bbox, &next_bbox) {
                 return false;
             }
         }
 
-        let next_id = self.recipe.next_id();
         self.recipe.add_feature(next_id, FeatureOp::Rotation { target_id: last_id, origin, axis: unit_axis, angle: eff_angle });
         self.faces = next_faces;
         if !next_bbox.is_empty() {
@@ -409,6 +460,41 @@ impl Solid3d {
         }
         true
     }
+}
+
+/// Verify that a rigid transform preserved every edge length of `orig` in `moved` without
+/// floating-point precision collapse (e.g. far pivot at 1e17 collapsing a small solid).
+fn face_edges_rigidly_preserved(orig: &crate::Face3d, moved: &crate::Face3d) -> bool {
+    const PAIRS: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 3)];
+    for (i, j) in PAIRS {
+        let d0 = (orig.corners[i] - orig.corners[j]).len();
+        let d1 = (moved.corners[i] - moved.corners[j]).len();
+        if !d1.is_finite() {
+            return false;
+        }
+        if d0 > 1e-9 && (d1 - d0).abs() > d0 * 1e-3 + 1e-6 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Verify that a 3D solid with positive volume before a rigid transform did not collapse to a
+/// zero-thickness plane or point after the transform.
+fn bounds_non_collapsed(orig: &Bounds3, next: &Bounds3) -> bool {
+    if orig.is_empty() {
+        return next.is_finite();
+    }
+    let s0 = orig.size();
+    let s1 = next.size();
+    let orig_min_span = s0.x.min(s0.y).min(s0.z);
+    if orig_min_span > 1e-9 {
+        let next_min_span = s1.x.min(s1.y).min(s1.z);
+        if !next_min_span.is_finite() || next_min_span <= 1e-9 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Normalize a rotation angle (radians) modulo 2π into `(-π, π]`.

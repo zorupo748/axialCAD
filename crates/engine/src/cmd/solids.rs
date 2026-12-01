@@ -585,18 +585,25 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.translate", "`handle` is required"))?;
     let delta = p.get("delta").and_then(parse_vec3).ok_or_else(|| bad("solid.translate", "`delta` [dx, dy, dz] is required"))?;
 
-    let mut new_bbox = Bounds3::EMPTY;
-    s.doc_mut()?.modify_entity(handle, |e| {
-        let EntityKind::Solid3d(solid) = &mut e.kind else { return };
-        solid.translate(delta);
-        if let Ok(eval) = BrepSolid::evaluate_recipe(&solid.recipe) {
-            solid.bbox = eval.bounding_box();
-            solid.faces = eval.to_face3d_mesh(0.05).unwrap_or_default();
-            solid.status = Solid3dStatus::Evaluated;
-            new_bbox = solid.bbox;
-        } else {
-            solid.status = Solid3dStatus::Failed("re-evaluation failed after translation".into());
+    let mut candidate = {
+        let doc = s.doc()?;
+        let ent = doc.entity(handle).ok_or_else(|| bad("solid.translate", format!("entity {} not found", handle.hex())))?;
+        if doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+            return Err(bad("solid.translate", format!("entity {} is on a locked layer", handle.hex())));
         }
+        let EntityKind::Solid3d(solid) = &ent.kind else {
+            return Err(bad("solid.translate", format!("entity {} is not a 3D solid", handle.hex())));
+        };
+        solid.clone()
+    };
+
+    if !candidate.try_translate(delta) {
+        return Err(bad("solid.translate", "invalid translation parameters, coordinate overflow, or precision collapse"));
+    }
+    validate_and_sync_solid(&mut candidate, "solid.translate")?;
+    let new_bbox = candidate.bbox;
+    s.doc_mut()?.modify_entity(handle, |e| {
+        e.kind = EntityKind::Solid3d(candidate.clone());
     })?;
 
     Ok(json!({
@@ -616,8 +623,9 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
     if candidate.uses_brep_evaluation() {
         let eval = BrepSolid::evaluate_recipe(&candidate.recipe).map_err(|e| bad(cmd, format!("re-evaluation failed after transform: {e}")))?;
         let eval_bbox = eval.bounding_box();
-        if !eval_bbox.is_finite() {
-            return Err(bad(cmd, "transformed solid evaluated to empty or non-finite bounds"));
+        let eval_span = eval_bbox.size();
+        if !eval_bbox.is_finite() || !eval_span.is_finite() || eval_span.x <= 1e-9 || eval_span.y <= 1e-9 || eval_span.z <= 1e-9 {
+            return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
         }
         let faces = eval.to_face3d_mesh(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
         if faces.is_empty() {
@@ -632,8 +640,9 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
                 face_bbox.add_point(*c);
             }
         }
-        if !face_bbox.is_finite() {
-            return Err(bad(cmd, "transformed solid mesh has invalid bounds"));
+        let face_span = face_bbox.size();
+        if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 1e-9 || face_span.y <= 1e-9 || face_span.z <= 1e-9 {
+            return Err(bad(cmd, "transformed solid mesh has invalid or degenerate bounds"));
         }
         candidate.bbox = face_bbox;
         candidate.faces = faces;
@@ -654,8 +663,9 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
                 face_bbox.add_point(*c);
             }
         }
-        if !face_bbox.is_finite() {
-            return Err(bad(cmd, "transformed sphere has invalid bounds"));
+        let face_span = face_bbox.size();
+        if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 1e-9 || face_span.y <= 1e-9 || face_span.z <= 1e-9 {
+            return Err(bad(cmd, "transformed sphere has invalid or degenerate bounds"));
         }
         candidate.bbox = face_bbox;
         candidate.status = Solid3dStatus::Evaluated;
@@ -715,12 +725,8 @@ pub(super) fn apply_rigid_2d_transform_solid(solid: &mut Solid3d, m: &cadcraft_g
     if angle.abs() > 1e-15 && !candidate.rotate(Vec3::ZERO, Vec3::Z, angle) {
         return Err(bad(cmd, "invalid rotation parameters or coordinate overflow"));
     }
-    if t.x != 0.0 || t.y != 0.0 {
-        let before_len = candidate.recipe.features.len();
-        candidate.translate(Vec3::new(t.x, t.y, 0.0));
-        if candidate.recipe.features.len() == before_len {
-            return Err(bad(cmd, "translation overflow or invalid solid recipe"));
-        }
+    if (t.x != 0.0 || t.y != 0.0) && !candidate.try_translate(Vec3::new(t.x, t.y, 0.0)) {
+        return Err(bad(cmd, "translation overflow, precision collapse, or invalid solid recipe"));
     }
     validate_and_sync_solid(&mut candidate, cmd)?;
     *solid = candidate;

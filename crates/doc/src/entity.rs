@@ -1558,16 +1558,8 @@ impl EntityKind {
                     let angle = c0.y.atan2(c0.x);
                     let mut candidate = sol.clone();
                     let rot_ok = if angle.abs() > 1e-15 { candidate.rotate(Vec3::ZERO, Vec3::Z, angle) } else { true };
-                    if rot_ok {
-                        if t.x != 0.0 || t.y != 0.0 {
-                            let before_len = candidate.recipe.features.len();
-                            candidate.translate(Vec3::new(t.x, t.y, 0.0));
-                            if candidate.recipe.features.len() > before_len {
-                                *sol = candidate;
-                            }
-                        } else {
-                            *sol = candidate;
-                        }
+                    if rot_ok && candidate.try_translate(Vec3::new(t.x, t.y, 0.0)) {
+                        *sol = candidate;
                     }
                 }
             }

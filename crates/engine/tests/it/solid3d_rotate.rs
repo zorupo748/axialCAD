@@ -562,3 +562,164 @@ fn oblique_rotated_cylinder_dxf_roundtrip_and_preview_coherence() {
     let doc = s.doc().expect("doc");
     assert_eq!(cadcraft_engine::select::pick(doc, &Space::Model, pick_pt, 2.0), Some(reopened_h));
 }
+
+#[test]
+fn sphere_and_box_far_pivot_finite_collapse_rejected_atomically() {
+    let mut s = Session::new();
+    let sph_res = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": 5.0 })).expect("sphere");
+    let sph_hex = sph_res["handle"].as_str().expect("handle").to_string();
+    let sph_h = Handle::parse_hex(&sph_hex).expect("handle");
+    let sph_before = get_solid(&s, sph_h);
+
+    // Pivot at [1e17, 0, 0], axis Z, 180 deg collapses radius-5 sphere corners in f64 to finite X=2e17.
+    let err = s.execute("solid.rotate", &json!({ "handle": sph_hex, "origin": [1e17, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 180.0 }));
+    assert!(err.is_err(), "1e17 pivot finite collapse on sphere must be rejected");
+    assert_eq!(get_solid(&s, sph_h), sph_before, "collapsed sphere rotation must leave entity intact");
+
+    // Same finite collapse check for a B-Rep box.
+    let box_res = s.execute("solid.box", &json!({ "origin": [0.0, 0.0, 0.0], "size": [10.0, 10.0, 10.0] })).expect("box");
+    let box_hex = box_res["handle"].as_str().expect("handle").to_string();
+    let box_h = Handle::parse_hex(&box_hex).expect("handle");
+    let box_before = get_solid(&s, box_h);
+
+    let err_box = s.execute("solid.rotate", &json!({ "handle": box_hex, "origin": [1e17, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 180.0 }));
+    assert!(err_box.is_err(), "1e17 pivot finite collapse on B-Rep box must be rejected");
+    assert_eq!(get_solid(&s, box_h), box_before, "collapsed B-Rep rotation must leave entity intact");
+}
+
+#[test]
+fn hybrid_sphere_recipe_duplicate_ids_and_max_id_rejected() {
+    use cadcraft_doc::{Bounds3, Entity, FeatureOp, Recipe, Solid3d};
+    use cadcraft_geom::Vec3;
+
+    let mut s = Session::new();
+
+    // 1. Invalid hybrid recipe: Sphere id 1 followed by Box id 2 (must NOT pass as mesh-only sphere).
+    let sph_seed = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": 5.0 })).expect("seed sphere");
+    let sph_seed_h = Handle::parse_hex(sph_seed["handle"].as_str().expect("handle")).expect("handle");
+    let sphere_faces = get_solid(&s, sph_seed_h).faces;
+    let mut hybrid_recipe = Recipe::new();
+    hybrid_recipe.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 5.0 });
+    hybrid_recipe.add_feature(2, FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(10.0, 10.0, 10.0) });
+    let hybrid_solid = Solid3d::with_faces(hybrid_recipe, Bounds3 { min: Vec3::new(-5.0, -5.0, -5.0), max: Vec3::new(5.0, 5.0, 5.0) }, sphere_faces);
+    assert!(!hybrid_solid.is_mesh_only_sphere(), "hybrid Sphere+Box must not be classified as mesh-only sphere");
+    let hybrid_h = {
+        let doc = s.doc_mut().expect("doc");
+        let h = doc.new_handle();
+        doc.model.push(Entity::new(h, EntityKind::Solid3d(hybrid_solid.clone())));
+        h
+    };
+    let res = s.execute("solid.rotate", &json!({ "handle": hybrid_h.hex(), "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 90.0 }));
+    assert!(res.is_err(), "hybrid Sphere+Box recipe must fail validation");
+    assert_eq!(get_solid(&s, hybrid_h), hybrid_solid);
+
+    // 2. Duplicate feature IDs must be rejected.
+    let mut dup_recipe = Recipe::new();
+    dup_recipe.add_feature(1, FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(10.0, 10.0, 10.0) });
+    dup_recipe.add_feature(1, FeatureOp::Translation { target_id: 1, delta: Vec3::new(5.0, 0.0, 0.0) });
+    let dup_solid = Solid3d::with_bbox(dup_recipe, Bounds3 { min: Vec3::ZERO, max: Vec3::new(10.0, 10.0, 10.0) });
+    assert!(!dup_solid.has_valid_recipe_references(), "duplicate feature IDs must be rejected");
+    let dup_h = {
+        let doc = s.doc_mut().expect("doc");
+        let h = doc.new_handle();
+        doc.model.push(Entity::new(h, EntityKind::Solid3d(dup_solid.clone())));
+        h
+    };
+    let res_dup = s.execute("solid.rotate", &json!({ "handle": dup_h.hex(), "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 90.0 }));
+    assert!(res_dup.is_err(), "duplicate feature IDs must fail solid.rotate");
+    assert_eq!(get_solid(&s, dup_h), dup_solid);
+
+    // 3. u64::MAX feature ID must not saturate into a duplicate ID.
+    let mut max_recipe = Recipe::new();
+    max_recipe.add_feature(u64::MAX, FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(10.0, 10.0, 10.0) });
+    let mut max_solid = Solid3d::with_bbox(max_recipe, Bounds3 { min: Vec3::ZERO, max: Vec3::new(10.0, 10.0, 10.0) });
+    assert!(!max_solid.rotate(Vec3::ZERO, Vec3::Z, std::f64::consts::FRAC_PI_2));
+    assert!(!max_solid.try_translate(Vec3::new(1.0, 0.0, 0.0)));
+    assert_eq!(max_solid.recipe.features.len(), 1);
+}
+
+#[test]
+fn tilted_ucs_mixed_selection_rejected_and_point_pick_preview_coherent() {
+    use cadcraft_engine::prompt::Input;
+    use cadcraft_geom::{UcsFrame, Vec3};
+
+    let mut s = Session::new();
+    // Box [10..20, 0..30, 0..10] and a coincident +Y line from (10,0,0) to (10,30,0).
+    let box_res = s.execute("solid.box", &json!({ "origin": [10.0, 0.0, 0.0], "size": [10.0, 30.0, 10.0] })).expect("box");
+    let box_h = Handle::parse_hex(box_res["handle"].as_str().expect("box handle")).expect("box handle");
+    let line_res = s.execute("line", &json!({ "points": [[10.0, 0.0], [10.0, 30.0]] })).expect("line");
+    let line_h = Handle::parse_hex(line_res["handles"][0].as_str().expect("line handle")).expect("line handle");
+
+    // Non-origin tilted UCS: origin=(10,0,0), X_ucs=+Y, Y_ucs=+Z, Z_ucs=+X.
+    let pivot = Vec3::new(10.0, 0.0, 0.0);
+    s.set_ucs(UcsFrame::new(pivot, Vec3::Y, Vec3::Z, Vec3::X)).expect("set tilted UCS");
+
+    let box_before = get_solid(&s, box_h);
+    let line_before = s.doc().expect("doc").entity(line_h).expect("line").kind.clone();
+
+    // 1. Mixed selection (Solid3d + Line) under tilted UCS: empty preview and atomic rejection on point pick.
+    s.set_selection(vec![box_h, line_h]);
+    s.cmdline("ROTATE").expect("start rotate mixed");
+    s.input(Input::Point3(pivot)).expect("base point");
+    let target3 = Vec3::new(10.0, 0.0, 20.0); // +Y_ucs -> +90 deg around +X
+    s.cursor = Vec2::new(10.0, 0.0);
+    s.cursor3 = target3;
+    s.cursor3_valid = true;
+    s.cursor3_base = Some(pivot);
+    assert!(s.preview(s.cursor).is_empty(), "tilted-UCS mixed selection must not render split-axis preview");
+    s.input(Input::Point3(target3)).expect("interactive feed reports error without panicking");
+    assert!(s.running.is_some(), "tilted-UCS mixed selection must not commit or finish ROTATE");
+    assert!(
+        s.log.last().is_some_and(|m| m.contains("cannot mix 3D solids")),
+        "expected mixed-selection rejection in command log, got {:?}",
+        s.log.last()
+    );
+    s.cancel();
+    assert_eq!(get_solid(&s, box_h), box_before, "solid must remain intact after mixed-selection rejection");
+    assert_eq!(s.doc().expect("doc").entity(line_h).expect("line").kind, line_before, "line must remain intact after mixed-selection rejection");
+
+    // 2. Pure Solid3d selection under non-origin tilted UCS: preview and point-pick confirmation agree.
+    s.set_selection(vec![box_h]);
+    s.cmdline("ROTATE").expect("start rotate pure solid");
+    s.input(Input::Point3(pivot)).expect("base point");
+    s.cursor = Vec2::new(10.0, 0.0);
+    s.cursor3 = target3;
+    s.cursor3_valid = true;
+    s.cursor3_base = Some(pivot);
+
+    let preview_entities = s.preview(s.cursor);
+    let preview_solid = preview_entities
+        .iter()
+        .find_map(|e| if let EntityKind::Solid3d(sol) = &e.kind { Some(sol) } else { None })
+        .expect("tilted-UCS ROTATE preview must contain Solid3d");
+    let preview_bbox = preview_solid.bbox;
+    assert_bbox_near(preview_bbox, [10.0, -10.0, 0.0], [20.0, 0.0, 30.0], 0.25);
+
+    s.input(Input::Point3(target3)).expect("confirm by point pick");
+    assert!(s.running.is_none());
+    let confirmed = get_solid(&s, box_h);
+    assert_bbox_near(confirmed.bbox, [10.0, -10.0, 0.0], [20.0, 0.0, 30.0], 0.15);
+    assert_bbox_near(
+        confirmed.bbox,
+        [preview_bbox.min.x, preview_bbox.min.y, preview_bbox.min.z],
+        [preview_bbox.max.x, preview_bbox.max.y, preview_bbox.max.z],
+        0.3,
+    );
+}
+
+#[test]
+fn solid_translate_overflow_and_collapse_rejected_atomically() {
+    let mut s = Session::new();
+    let res = s.execute("solid.box", &json!({ "origin": [0.0, 0.0, 0.0], "size": [10.0, 10.0, 10.0] })).expect("box");
+    let hex = res["handle"].as_str().expect("handle").to_string();
+    let h = Handle::parse_hex(&hex).expect("handle");
+    let before = get_solid(&s, h);
+
+    let err_ovf = s.execute("solid.translate", &json!({ "handle": hex, "delta": [1e308, 0.0, 0.0] }));
+    assert!(err_ovf.is_err(), "overflowing solid.translate must return an error");
+    assert_eq!(get_solid(&s, h), before, "overflowing solid.translate must leave entity intact");
+
+    let err_col = s.execute("solid.translate", &json!({ "handle": hex, "delta": [1e17, 0.0, 0.0] }));
+    assert!(err_col.is_err(), "precision-collapsing solid.translate must return an error");
+    assert_eq!(get_solid(&s, h), before, "collapsing solid.translate must leave entity intact");
+}
