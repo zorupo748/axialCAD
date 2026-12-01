@@ -792,6 +792,13 @@ fn test_signed_volume_georeferenced_and_orientation() {
     let big_rep = big.validate_closed_manifold().expect("large subdivided 1e15 cube must validate without i64 saturation");
     assert_eq!(big_rep.degenerate_faces, 0);
     assert!((big_rep.signed_volume - 1e45).abs() <= 1e-8 * 1e45);
+
+    // Thin high-aspect-ratio solid (1e6 × 100 × 0.01) must validate without fusing thin thickness faces.
+    let thin = BrepSolid::box_dimensions(Vec3::ZERO, Vec3::new(1e6, 100.0, 0.01)).expect("thin sheet").triangulate(0.05).expect("mesh thin sheet");
+    let thin_rep = thin.validate_closed_manifold().expect("thin 1e6 × 100 × 0.01 sheet must validate cleanly");
+    assert_eq!(thin_rep.degenerate_faces, 0);
+    assert_eq!(thin_rep.open_edges, 0);
+    assert!((thin_rep.signed_volume - 1e6).abs() <= 1e-6 * 1e6);
 }
 
 #[test]

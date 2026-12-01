@@ -222,14 +222,16 @@ impl TriangleMesh {
             return Err(BrepError::InvalidGeometry("solid mesh contains no vertices".into()));
         };
         let span = self.bounding_box().size();
-        let scale = span.x.max(span.y).max(span.z);
-        if !scale.is_finite() || scale <= 0.0 {
+        let min_span = span.x.min(span.y).min(span.z);
+        let max_span = span.x.max(span.y).max(span.z);
+        if !min_span.is_finite() || !max_span.is_finite() || min_span <= 0.0 || max_span <= 0.0 {
             return Err(BrepError::InvalidGeometry("solid mesh has degenerate bounding box".into()));
         }
 
-        // Scale-relative merge tolerance keeps quantized local coordinates within ~1e7
-        // (well inside exact f64/i64 integer precision <= 2^52) across both tiny and huge solids.
-        let merge_tol = (scale * 1e-7).max(f64::MIN_POSITIVE);
+        // Adapt vertex-merge tolerance to the smallest bounding extent so thin high-aspect-ratio
+        // solids (e.g. 1e6 × 100 × 0.01) do not fuse opposite faces, while flooring at
+        // `max_span * 1e-13` keeps quantized local coordinates within exact f64/i64 range (<= 2^52).
+        let merge_tol = (min_span * 1e-6).max(max_span * 1e-13).max(f64::MIN_POSITIVE);
         const MAX_EXACT_INT: f64 = (1_i64 << 52) as f64;
         let quantize_coord = |v: f64| -> Result<i64, BrepError> {
             let q = (v / merge_tol).round();
@@ -243,7 +245,7 @@ impl TriangleMesh {
         let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
         let mut directed_edges: HashMap<(usize, usize), usize> = HashMap::new();
         let mut orientation_ok = true;
-        let min_area = (scale * 1e-12) * (scale * 1e-12);
+        let min_area = (min_span * 1e-12) * (min_span * 1e-12);
 
         for tri in &self.triangles {
             let Some(&p0) = self.positions.get(tri[0]) else {
