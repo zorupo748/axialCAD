@@ -1501,7 +1501,12 @@ impl EntityKind {
                 h.origin = m.apply(h.origin);
             }
             EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(t3),
-            EntityKind::Face3d(f) => f.corners.iter_mut().for_each(t3),
+            EntityKind::Face3d(f) => {
+                f.corners.iter_mut().for_each(t3);
+                if mirror {
+                    crate::solid3d::reverse_face3d_winding(f);
+                }
+            }
             EntityKind::Region(r) => {
                 for v in r.loops.iter_mut().flat_map(|l| l.vertices.iter_mut()) {
                     v.p = m.apply(v.p);

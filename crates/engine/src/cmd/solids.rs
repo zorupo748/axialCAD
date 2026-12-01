@@ -48,6 +48,9 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{handle: string|u64, origin?: [x,y,z], axis?: [x,y,z], angle: f64 (degrees)}"),
         CommandSpec::new("solid.scale", "Scale Solid", run_scale_solid)
             .params("{handle: string|u64, origin?: [x,y,z], factor: f64 (positive uniform)}"),
+        CommandSpec::new("solid.mirror", "Mirror Solid", run_mirror_solid).params(
+            "{handle: string|u64, origin?: [x,y,z] (default [0,0,0]), normal: [nx,ny,nz]} | {handle: string|u64, p1: [x,y,z], p2: [x,y,z], p3: [x,y,z]} (edits in place; optional copy?: bool)",
+        ),
         CommandSpec::new("solid.union", "Union Solids", run_union)
             .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64], delete_operands?: bool}"),
         CommandSpec::new("solid.subtract", "Subtract Solids", run_subtract)
@@ -655,6 +658,12 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
     }
 
     if candidate.is_mesh_only_sphere() {
+        let Some((center, radius)) = candidate.evaluated_sphere_params() else {
+            return Err(bad(cmd, "transformed sphere parameters overflowed or lost precision"));
+        };
+        if !cadcraft_doc::solid3d::faces_are_outward_sphere(&candidate.faces, center, radius) {
+            candidate.faces = cadcraft_doc::solid3d::sphere_faces(center, radius, 16, 32);
+        }
         if candidate.faces.is_empty() {
             return Err(bad(cmd, "sphere solid has no mesh faces"));
         }
@@ -715,6 +724,29 @@ pub(super) fn scale_solid_3d(solid: &mut Solid3d, origin: Vec3, factor: f64, cmd
     let mut candidate = solid.clone();
     if !candidate.scale(origin, factor) {
         return Err(bad(cmd, "invalid scale parameters, coordinate overflow, or precision collapse"));
+    }
+    validate_and_sync_solid(&mut candidate, cmd)?;
+    *solid = candidate;
+    Ok(())
+}
+
+/// Mirror (reflect) a `Solid3d` across the 3D plane `(origin, normal)`, re-evaluating B-Rep
+/// geometry, outward orientation, bounding box, and visible mesh faces atomically before writing
+/// back.
+pub(super) fn mirror_solid_3d(solid: &mut Solid3d, origin: Vec3, normal: Vec3, cmd: &'static str) -> Result<()> {
+    if !solid.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
+    }
+    if !origin.is_finite() {
+        return Err(bad(cmd, "mirror plane origin must be finite"));
+    }
+    let Some(unit_normal) = cadcraft_doc::solid3d::normalize_mirror_normal(normal) else {
+        return Err(bad(cmd, "mirror plane normal must be finite and non-zero"));
+    };
+
+    let mut candidate = solid.clone();
+    if !candidate.mirror(origin, unit_normal) {
+        return Err(bad(cmd, "invalid mirror parameters, coordinate overflow, or precision collapse"));
     }
     validate_and_sync_solid(&mut candidate, cmd)?;
     *solid = candidate;
@@ -862,6 +894,90 @@ fn run_scale_solid(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({
         "status": "ok",
         "handle": handle.hex(),
+        "bbox": bbox_to_json(&new_bbox)
+    }))
+}
+
+fn parse_mirror_plane_params(p: &Value, cmd: &'static str) -> Result<(Vec3, Vec3)> {
+    let has_origin_normal = p.get("origin").is_some() || p.get("normal").is_some();
+    let has_three_points = p.get("p1").is_some() || p.get("p2").is_some() || p.get("p3").is_some();
+    if has_origin_normal && has_three_points {
+        return Err(bad(cmd, "specify either `{origin?, normal}` or `{p1, p2, p3}`, not both"));
+    }
+    if has_three_points {
+        let p1 = p.get("p1").and_then(parse_vec3_exact).ok_or_else(|| bad(cmd, "`p1` must be [x, y, z] with 3 finite numbers"))?;
+        let p2 = p.get("p2").and_then(parse_vec3_exact).ok_or_else(|| bad(cmd, "`p2` must be [x, y, z] with 3 finite numbers"))?;
+        let p3 = p.get("p3").and_then(parse_vec3_exact).ok_or_else(|| bad(cmd, "`p3` must be [x, y, z] with 3 finite numbers"))?;
+        let d1 = p2 - p1;
+        let d2 = p3 - p1;
+        let Some(u1) = cadcraft_doc::solid3d::normalize_mirror_normal(d1) else {
+            return Err(bad(cmd, "`p1` and `p2` must be distinct finite points"));
+        };
+        let Some(u2) = cadcraft_doc::solid3d::normalize_mirror_normal(d2) else {
+            return Err(bad(cmd, "`p1` and `p3` must be distinct finite points"));
+        };
+        let cross = u1.cross(u2);
+        if !cross.is_finite() || cross.len() <= 1e-12 {
+            return Err(bad(cmd, "three mirror plane points `p1`, `p2`, `p3` must be non-collinear"));
+        }
+        let unit = cadcraft_doc::solid3d::normalize_mirror_normal(cross)
+            .ok_or_else(|| bad(cmd, "three mirror plane points `p1`, `p2`, `p3` must be non-collinear"))?;
+        return Ok((p1, unit));
+    }
+
+    let origin = match p.get("origin") {
+        Some(v) => parse_vec3_exact(v).ok_or_else(|| bad(cmd, "`origin` must be [x, y, z] with 3 finite numbers"))?,
+        None => Vec3::ZERO,
+    };
+    let raw_normal = p.get("normal").and_then(parse_vec3_exact).ok_or_else(|| bad(cmd, "`normal` must be [nx, ny, nz] with 3 finite numbers"))?;
+    let unit = cadcraft_doc::solid3d::normalize_mirror_normal(raw_normal).ok_or_else(|| bad(cmd, "`normal` must be a finite non-zero 3D vector"))?;
+    Ok((origin, unit))
+}
+
+fn run_mirror_solid(s: &mut Session, p: &Value) -> Result<Value> {
+    let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.mirror", "`handle` is required"))?;
+    let (origin, normal) = parse_mirror_plane_params(p, "solid.mirror")?;
+    let copy = match p.get("copy") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("solid.mirror", "`copy` must be a boolean"))?,
+    };
+
+    let (mut candidate, source_entity) = {
+        let doc = s.doc()?;
+        let ent = doc.entity(handle).ok_or_else(|| bad("solid.mirror", format!("entity {} not found", handle.hex())))?;
+        if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+            return Err(bad("solid.mirror", "entity is on a locked layer"));
+        }
+        let EntityKind::Solid3d(solid) = &ent.kind else {
+            return Err(bad("solid.mirror", format!("entity {} is not a 3D Solid", handle.hex())));
+        };
+        (solid.clone(), (**ent).clone())
+    };
+
+    mirror_solid_3d(&mut candidate, origin, normal, "solid.mirror")?;
+    let new_bbox = candidate.bbox;
+
+    let out_handle = if copy {
+        let sp = s.doc()?.space_of(handle).ok_or_else(|| bad("solid.mirror", format!("entity {} has no space", handle.hex())))?;
+        let d = s.doc_mut()?;
+        let nh = d.new_handle();
+        let ne = cadcraft_doc::Entity { handle: nh, kind: EntityKind::Solid3d(candidate), ..source_entity };
+        if let Some(st) = d.space_mut(&sp) {
+            st.push(ne);
+        }
+        nh
+    } else {
+        s.doc_mut()?.modify_entity(handle, |e| {
+            if let EntityKind::Solid3d(solid) = &mut e.kind {
+                *solid = candidate.clone();
+            }
+        })?;
+        handle
+    };
+
+    Ok(json!({
+        "status": "ok",
+        "handle": out_handle.hex(),
         "bbox": bbox_to_json(&new_bbox)
     }))
 }
@@ -1324,6 +1440,13 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
                     .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
                 FeatureOp::Scale { target_id: mapped_target, origin: *origin, factor: *factor }
             }
+            FeatureOp::Mirror { target_id, origin, normal } => {
+                let mapped_target = target_map
+                    .get(target_id)
+                    .copied()
+                    .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Mirror { target_id: mapped_target, origin: *origin, normal: *normal }
+            }
             FeatureOp::Boolean { kind, target_id, tool_id, oversized } => {
                 let mapped_target = target_map
                     .get(target_id)
@@ -1367,6 +1490,11 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
                 let mapped_target =
                     tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
                 FeatureOp::Scale { target_id: mapped_target, origin: *origin, factor: *factor }
+            }
+            FeatureOp::Mirror { target_id, origin, normal } => {
+                let mapped_target =
+                    tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Mirror { target_id: mapped_target, origin: *origin, normal: *normal }
             }
             FeatureOp::Boolean { kind, target_id, tool_id, oversized } => {
                 let mapped_target =

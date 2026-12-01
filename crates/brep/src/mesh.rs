@@ -228,25 +228,11 @@ impl TriangleMesh {
             return Err(BrepError::InvalidGeometry("solid mesh has degenerate bounding box".into()));
         }
 
-        // Adapt vertex-merge tolerance to the smallest bounding extent so thin high-aspect-ratio
-        // solids (e.g. 1e6 × 100 × 0.01) do not fuse opposite faces, while flooring at
-        // `max_span * 1e-13` keeps quantized local coordinates within exact f64/i64 range (<= 2^52).
-        let merge_tol = (min_span * 1e-6).max(max_span * 1e-13).max(f64::MIN_POSITIVE);
-        const MAX_EXACT_INT: f64 = (1_i64 << 52) as f64;
-        let quantize_coord = |v: f64| -> Result<i64, BrepError> {
-            let q = (v / merge_tol).round();
-            if !q.is_finite() || q.abs() > MAX_EXACT_INT {
-                return Err(BrepError::InvalidGeometry("solid mesh vertex quantization exceeded representable integer range".into()));
-            }
-            Ok(q as i64)
-        };
-
-        let mut vertex_lut: HashMap<(i64, i64, i64), usize> = HashMap::new();
-        let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
-        let mut directed_edges: HashMap<(usize, usize), usize> = HashMap::new();
-        let mut orientation_ok = true;
+        // Pass 1: validate indices, positive areas, and compute shortest triangle edge length so
+        // approximate seam welding never collapses valid local subdivisions (e.g. an edge split at
+        // x = 1 on a 1e12 × 100 × 0.01 plate).
         let min_area = (min_span * 1e-12) * (min_span * 1e-12);
-
+        let mut min_edge_len = f64::INFINITY;
         for tri in &self.triangles {
             let Some(&p0) = self.positions.get(tri[0]) else {
                 return Err(BrepError::InvalidGeometry("solid mesh contains an out-of-bounds triangle vertex index".into()));
@@ -262,39 +248,110 @@ impl TriangleMesh {
             if !area.is_finite() || area <= min_area {
                 return Err(BrepError::InvalidGeometry("solid mesh contains a degenerate zero-area triangle".into()));
             }
-
-            let mut idxs = [0usize; 3];
-            for (k, p) in [p0, p1, p2].into_iter().enumerate() {
-                let local = p - origin_ref;
-                let key = (quantize_coord(local.x)?, quantize_coord(local.y)?, quantize_coord(local.z)?);
-                let next_id = vertex_lut.len();
-                idxs[k] = *vertex_lut.entry(key).or_insert(next_id);
-            }
-            let [a, b, c] = idxs;
-            if a == b || b == c || c == a {
-                return Err(BrepError::InvalidGeometry("solid mesh contains a degenerate collapsed triangle".into()));
-            }
-
-            for &(u, v) in &[(a, b), (b, c), (c, a)] {
-                let key = if u < v { (u, v) } else { (v, u) };
-                *edge_counts.entry(key).or_insert(0) += 1;
-                let dir_count = directed_edges.entry((u, v)).or_insert(0);
-                *dir_count += 1;
-                if *dir_count > 1 {
-                    orientation_ok = false;
+            for e_len in [(p1 - p0).len(), (p2 - p1).len(), (p0 - p2).len()] {
+                if !e_len.is_finite() || e_len < f64::MIN_POSITIVE {
+                    return Err(BrepError::InvalidGeometry("solid mesh contains a degenerate zero-length triangle edge".into()));
+                }
+                if e_len < min_edge_len {
+                    min_edge_len = e_len;
                 }
             }
         }
 
-        let mut open_edges = 0usize;
-        let mut non_manifold_edges = 0usize;
-        for &cnt in edge_counts.values() {
-            if cnt == 1 {
-                open_edges = open_edges.saturating_add(1);
-            } else if cnt > 2 {
-                non_manifold_edges = non_manifold_edges.saturating_add(1);
-            }
+        let vol = self.signed_volume();
+        if !vol.is_finite() || vol <= 0.0 {
+            return Err(BrepError::InvalidGeometry(format!("solid mesh has non-positive or non-finite signed volume ({vol})")));
         }
+
+        // Helper: run manifoldness + orientation check over a vertex-key mapping.
+        let check_with_keys = |key_of: &dyn Fn(Vec3) -> Result<(u64, u64, u64), BrepError>| -> Result<(usize, usize, usize, bool), BrepError> {
+            let mut vertex_lut: HashMap<(u64, u64, u64), usize> = HashMap::new();
+            let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
+            let mut directed_edges: HashMap<(usize, usize), usize> = HashMap::new();
+            let mut orientation_ok = true;
+
+            for tri in &self.triangles {
+                let (Some(&p0), Some(&p1), Some(&p2)) = (self.positions.get(tri[0]), self.positions.get(tri[1]), self.positions.get(tri[2])) else {
+                    return Err(BrepError::InvalidGeometry("solid mesh contains an out-of-bounds triangle vertex index".into()));
+                };
+                let mut idxs = [0usize; 3];
+                for (k, p) in [p0, p1, p2].into_iter().enumerate() {
+                    let key = key_of(p)?;
+                    let next_id = vertex_lut.len();
+                    idxs[k] = *vertex_lut.entry(key).or_insert(next_id);
+                }
+                let [a, b, c] = idxs;
+                if a == b || b == c || c == a {
+                    return Err(BrepError::InvalidGeometry("solid mesh contains a degenerate collapsed triangle".into()));
+                }
+                for &(u, v) in &[(a, b), (b, c), (c, a)] {
+                    let key = if u < v { (u, v) } else { (v, u) };
+                    *edge_counts.entry(key).or_insert(0) += 1;
+                    let dir_count = directed_edges.entry((u, v)).or_insert(0);
+                    *dir_count += 1;
+                    if *dir_count > 1 {
+                        orientation_ok = false;
+                    }
+                }
+            }
+
+            let mut open_edges = 0usize;
+            let mut non_manifold_edges = 0usize;
+            for &cnt in edge_counts.values() {
+                if cnt == 1 {
+                    open_edges = open_edges.saturating_add(1);
+                } else if cnt > 2 {
+                    non_manifold_edges = non_manifold_edges.saturating_add(1);
+                }
+            }
+            Ok((vertex_lut.len(), open_edges, non_manifold_edges, orientation_ok))
+        };
+
+        // Pass 2: exact bit-equality coincidence check first (zero tolerance, zero saturation,
+        // preserves arbitrarily fine local subdivisions on high-aspect-ratio solids).
+        let canon_bits = |v: f64| -> u64 { if v == 0.0 { 0.0_f64.to_bits() } else { v.to_bits() } };
+        let exact_key = |p: Vec3| -> Result<(u64, u64, u64), BrepError> { Ok((canon_bits(p.x), canon_bits(p.y), canon_bits(p.z))) };
+        let (exact_verts, exact_open, exact_non_manifold, exact_orient) = check_with_keys(&exact_key)?;
+        if exact_open == 0 {
+            if exact_non_manifold > 0 {
+                return Err(BrepError::InvalidGeometry(format!("solid mesh has {exact_non_manifold} non-manifold edge(s)")));
+            }
+            if !exact_orient {
+                return Err(BrepError::InvalidGeometry("solid mesh has inconsistent face orientation".into()));
+            }
+            return Ok(TopologyReport {
+                triangle_count: self.triangles.len(),
+                unique_vertex_count: exact_verts,
+                all_finite: true,
+                degenerate_faces: 0,
+                open_edges: 0,
+                non_manifold_edges: 0,
+                consistent_orientation: true,
+                signed_volume: vol,
+            });
+        }
+
+        // Pass 3: approximate seam welding for curved/trimmed B-Rep seams where adjacent face
+        // tessellations differ by kernel tolerance (~1e-6). Cap each axis step by local edge
+        // separation (`min_edge_len * 1e-3`) while flooring at `span_i * 1e-13` (keeps quantized
+        // coordinates <= 1e13 << 2^52 without i64 saturation).
+        let axis_tol = |s: f64| -> f64 { (min_edge_len * 1e-3).min(s * 1e-6).max(s * 1e-13).max(f64::MIN_POSITIVE) };
+        let tol_x = axis_tol(span.x);
+        let tol_y = axis_tol(span.y);
+        let tol_z = axis_tol(span.z);
+        const MAX_EXACT_INT: f64 = (1_i64 << 52) as f64;
+        let quantize_coord = |v: f64, tol: f64| -> Result<u64, BrepError> {
+            let q = (v / tol).round();
+            if !q.is_finite() || q.abs() > MAX_EXACT_INT {
+                return Err(BrepError::InvalidGeometry("solid mesh vertex quantization exceeded representable integer range".into()));
+            }
+            Ok((q as i64) as u64)
+        };
+        let welded_key = |p: Vec3| -> Result<(u64, u64, u64), BrepError> {
+            let local = p - origin_ref;
+            Ok((quantize_coord(local.x, tol_x)?, quantize_coord(local.y, tol_y)?, quantize_coord(local.z, tol_z)?))
+        };
+        let (unique_vertex_count, open_edges, non_manifold_edges, orientation_ok) = check_with_keys(&welded_key)?;
 
         if open_edges > 0 {
             return Err(BrepError::InvalidGeometry(format!("solid mesh is not closed ({open_edges} open boundary edge(s))")));
@@ -305,14 +362,10 @@ impl TriangleMesh {
         if !orientation_ok {
             return Err(BrepError::InvalidGeometry("solid mesh has inconsistent face orientation".into()));
         }
-        let vol = self.signed_volume();
-        if !vol.is_finite() || vol <= 0.0 {
-            return Err(BrepError::InvalidGeometry(format!("solid mesh has non-positive or non-finite signed volume ({vol})")));
-        }
 
         Ok(TopologyReport {
             triangle_count: self.triangles.len(),
-            unique_vertex_count: vertex_lut.len(),
+            unique_vertex_count,
             all_finite: true,
             degenerate_faces: 0,
             open_edges,

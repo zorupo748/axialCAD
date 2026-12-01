@@ -59,6 +59,11 @@ impl EvaluateRecipe for Recipe {
                         solids.get(target_id).ok_or_else(|| BrepError::InvalidGeometry(format!("scale target feature id {target_id} not found")))?;
                     target.scale(*origin, *factor)?
                 }
+                FeatureOp::Mirror { target_id, origin, normal } => {
+                    let target =
+                        solids.get(target_id).ok_or_else(|| BrepError::InvalidGeometry(format!("mirror target feature id {target_id} not found")))?;
+                    target.mirror(*origin, *normal)?
+                }
             };
             solids.insert(feature.id, solid);
             last_id = Some(feature.id);
