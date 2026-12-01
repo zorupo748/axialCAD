@@ -735,6 +735,63 @@ fn test_signed_volume_georeferenced_and_orientation() {
     assert!(open_mesh.triangles.len() > 4);
     assert!(open_mesh.signed_volume() > 0.0, "open mesh fixture must still have positive signed volume");
     assert!(open_mesh.validate_closed_manifold().is_err(), "open mesh with >4 triangles and positive signed volume must be rejected");
+
+    // Degenerate extra triangle [0, 0, 0] with finite normal must be rejected even on an otherwise closed cube.
+    let mut degen_mesh = mesh.clone();
+    degen_mesh.triangles.push([0, 0, 0]);
+    degen_mesh.normals.push(Vec3::Z);
+    assert!(degen_mesh.validate_closed_manifold().is_err(), "closed mesh with extra degenerate triangle [0,0,0] must be rejected");
+
+    // Out-of-bounds triangle vertex index must also be rejected.
+    let mut oob_mesh = mesh.clone();
+    oob_mesh.triangles.push([0, 1, 999]);
+    oob_mesh.normals.push(Vec3::Z);
+    assert!(oob_mesh.validate_closed_manifold().is_err(), "mesh with out-of-bounds vertex index must be rejected");
+
+    // Well-conditioned large subdivided cube of side 1e15 ([-5e14..5e14]^3) must validate without i64 saturation.
+    let h = 5e14;
+    let mut big = BrepSolid::box_dimensions(Vec3::new(-h, -h, -h), Vec3::new(2.0 * h, 2.0 * h, 2.0 * h))
+        .expect("large cube")
+        .triangulate(1e12)
+        .expect("mesh large cube");
+    // Subdivide the first edge shared by two triangles at its exact midpoint so intermediate coordinates exist.
+    let tri0 = big.triangles[0];
+    let u = tri0[0];
+    let v = tri0[1];
+    let mid_idx = big.positions.len();
+    big.positions.push((big.positions[u] + big.positions[v]) * 0.5);
+    let mut new_tris = Vec::with_capacity(big.triangles.len() + 2);
+    let mut new_norms = Vec::with_capacity(big.normals.len() + 2);
+    for (idx, &t) in big.triangles.iter().enumerate() {
+        let n = big.normals.get(idx).copied().unwrap_or(Vec3::Z);
+        let p_u = big.positions[u];
+        let p_v = big.positions[v];
+        let mut split = false;
+        for e in 0..3 {
+            let a = t[e];
+            let b = t[(e + 1) % 3];
+            let c = t[(e + 2) % 3];
+            let matches_fwd = (big.positions[a] - p_u).len() < 1.0 && (big.positions[b] - p_v).len() < 1.0;
+            let matches_rev = (big.positions[a] - p_v).len() < 1.0 && (big.positions[b] - p_u).len() < 1.0;
+            if matches_fwd || matches_rev {
+                new_tris.push([a, mid_idx, c]);
+                new_tris.push([mid_idx, b, c]);
+                new_norms.push(n);
+                new_norms.push(n);
+                split = true;
+                break;
+            }
+        }
+        if !split {
+            new_tris.push(t);
+            new_norms.push(n);
+        }
+    }
+    big.triangles = new_tris;
+    big.normals = new_norms;
+    let big_rep = big.validate_closed_manifold().expect("large subdivided 1e15 cube must validate without i64 saturation");
+    assert_eq!(big_rep.degenerate_faces, 0);
+    assert!((big_rep.signed_volume - 1e45).abs() <= 1e-8 * 1e45);
 }
 
 #[test]
