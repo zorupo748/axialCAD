@@ -44,6 +44,8 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(ExtrudeM::new("DMEXTRUDE")))),
         CommandSpec::new("solid.extrude", "Extrude Profile", run_extrude).params("{profile: string|u64, height?: f64, direction?: [dx,dy,dz]}"),
         CommandSpec::new("solid.translate", "Translate Solid", run_translate).params("{handle: string|u64, delta: [dx,dy,dz]}"),
+        CommandSpec::new("solid.rotate", "Rotate Solid", run_rotate_solid)
+            .params("{handle: string|u64, origin?: [x,y,z], axis?: [x,y,z], angle: f64 (degrees)}"),
         CommandSpec::new("solid.union", "Union Solids", run_union)
             .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64], delete_operands?: bool}"),
         CommandSpec::new("solid.subtract", "Subtract Solids", run_subtract)
@@ -604,6 +606,87 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// Rotate a `Solid3d` around `(origin, axis)` by `angle_rad` radians (right-hand rule),
+/// re-evaluating B-Rep geometry, bounding box, and visible mesh faces atomically before writing back.
+pub(super) fn rotate_solid_3d(solid: &mut Solid3d, origin: Vec3, axis: Vec3, angle_rad: f64, cmd: &'static str) -> Result<()> {
+    if !origin.is_finite() || !axis.is_finite() || !angle_rad.is_finite() {
+        return Err(bad(cmd, "rotation origin, axis, and angle must be finite"));
+    }
+    let axis_len = axis.len();
+    if !axis_len.is_finite() || axis_len <= 1e-12 {
+        return Err(bad(cmd, "rotation axis must be non-zero"));
+    }
+    if angle_rad.abs() <= 1e-15 {
+        return Ok(());
+    }
+
+    let mut candidate = solid.clone();
+    if !candidate.rotate(origin, axis, angle_rad) {
+        return Err(bad(cmd, "invalid rotation parameters"));
+    }
+
+    if candidate.uses_brep_evaluation() {
+        let eval = BrepSolid::evaluate_recipe(&candidate.recipe).map_err(|e| bad(cmd, format!("re-evaluation failed after rotation: {e}")))?;
+        let bbox = eval.bounding_box();
+        if bbox.is_empty() {
+            return Err(bad(cmd, "rotated solid evaluated to empty bounds"));
+        }
+        let faces = eval.to_face3d_mesh(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after rotation: {e}")))?;
+        candidate.bbox = bbox;
+        if !faces.is_empty() {
+            candidate.faces = faces;
+        }
+        candidate.status = Solid3dStatus::Evaluated;
+    }
+
+    *solid = candidate;
+    Ok(())
+}
+
+fn run_rotate_solid(s: &mut Session, p: &Value) -> Result<Value> {
+    let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.rotate", "`handle` is required"))?;
+    let origin = match p.get("origin") {
+        Some(v) => parse_vec3(v).ok_or_else(|| bad("solid.rotate", "`origin` must be [x, y, z] with finite numbers"))?,
+        None => Vec3::ZERO,
+    };
+    let axis = match p.get("axis") {
+        Some(v) => parse_vec3(v).ok_or_else(|| bad("solid.rotate", "`axis` must be [x, y, z] with finite numbers"))?,
+        None => Vec3::Z,
+    };
+    let angle_deg = p
+        .get("angle")
+        .and_then(Value::as_f64)
+        .filter(|a| a.is_finite())
+        .ok_or_else(|| bad("solid.rotate", "`angle` (finite degrees) is required"))?;
+
+    let mut candidate = {
+        let doc = s.doc()?;
+        let ent = doc.entity(handle).ok_or_else(|| bad("solid.rotate", format!("entity {} not found", handle.hex())))?;
+        if doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+            return Err(bad("solid.rotate", "entity is on a locked layer"));
+        }
+        let EntityKind::Solid3d(solid) = &ent.kind else {
+            return Err(bad("solid.rotate", format!("entity {} is not a 3D Solid", handle.hex())));
+        };
+        solid.clone()
+    };
+
+    rotate_solid_3d(&mut candidate, origin, axis, angle_deg.to_radians(), "solid.rotate")?;
+    let new_bbox = candidate.bbox;
+
+    s.doc_mut()?.modify_entity(handle, |e| {
+        if let EntityKind::Solid3d(solid) = &mut e.kind {
+            *solid = candidate.clone();
+        }
+    })?;
+
+    Ok(json!({
+        "status": "ok",
+        "handle": handle.hex(),
+        "bbox": bbox_to_json(&new_bbox)
+    }))
+}
+
 fn run_query_solid(s: &mut Session, p: &Value) -> Result<Value> {
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("query.solid", "`handle` is required"))?;
 
@@ -1046,6 +1129,13 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
                     .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
                 FeatureOp::Translation { target_id: mapped_target, delta: *delta }
             }
+            FeatureOp::Rotation { target_id, origin, axis, angle } => {
+                let mapped_target = target_map
+                    .get(target_id)
+                    .copied()
+                    .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Rotation { target_id: mapped_target, origin: *origin, axis: *axis, angle: *angle }
+            }
             FeatureOp::Boolean { kind, target_id, tool_id, oversized } => {
                 let mapped_target = target_map
                     .get(target_id)
@@ -1079,6 +1169,11 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
                 let mapped_target =
                     tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
                 FeatureOp::Translation { target_id: mapped_target, delta: *delta }
+            }
+            FeatureOp::Rotation { target_id, origin, axis, angle } => {
+                let mapped_target =
+                    tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Rotation { target_id: mapped_target, origin: *origin, axis: *axis, angle: *angle }
             }
             FeatureOp::Boolean { kind, target_id, tool_id, oversized } => {
                 let mapped_target =

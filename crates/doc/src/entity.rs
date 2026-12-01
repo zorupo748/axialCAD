@@ -1539,10 +1539,29 @@ impl EntityKind {
                 let a = if mirror { t.rotation() } else { t.rotation() + rot };
                 t.dir = Vec2::from_angle(cadcraft_geom::norm_angle(a)).to3(0.0);
             }
-            EntityKind::Solid3d(s) => {
-                let delta = m.apply(Vec2::ZERO);
-                if delta.x != 0.0 || delta.y != 0.0 {
-                    s.translate(Vec3::new(delta.x, delta.y, 0.0));
+            EntityKind::Solid3d(sol) => {
+                // Only apply rigid 2D translation/rotation here; non-uniform/uniform scaling and
+                // mirroring are not silently emulated on B-Rep solids until explicitly supported.
+                if !mirror && (s - 1.0).abs() <= 1e-9 {
+                    let t = m.apply(Vec2::ZERO);
+                    if rot.abs() <= 1e-9 {
+                        if t.x != 0.0 || t.y != 0.0 {
+                            sol.translate(Vec3::new(t.x, t.y, 0.0));
+                        }
+                    } else {
+                        let (sin_a, cos_a) = rot.sin_cos();
+                        let denom = 2.0 * (1.0 - cos_a);
+                        if denom > 1e-12 {
+                            let px = ((1.0 - cos_a) * t.x - sin_a * t.y) / denom;
+                            let py = (sin_a * t.x + (1.0 - cos_a) * t.y) / denom;
+                            let _ = sol.rotate(Vec3::new(px, py, 0.0), Vec3::Z, rot);
+                        } else {
+                            let _ = sol.rotate(Vec3::ZERO, Vec3::Z, rot);
+                            if t.x != 0.0 || t.y != 0.0 {
+                                sol.translate(Vec3::new(t.x, t.y, 0.0));
+                            }
+                        }
+                    }
                 }
             }
             EntityKind::Unknown(_) => {}

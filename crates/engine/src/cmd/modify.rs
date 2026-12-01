@@ -144,6 +144,62 @@ pub(super) fn translate_entities_3d(s: &mut Session, hs: &[Handle], delta: Vec3,
     edit_entities(s, hs, copy, |kind| kind.translate_3d(delta))
 }
 
+pub(super) fn rotate_entities(s: &mut Session, hs: &[Handle], base: Vec2, angle_rad: f64, copy: bool) -> Result<Vec<Handle>> {
+    if !base.is_finite() || !angle_rad.is_finite() {
+        return Err(bad("rotate", "base and angle must be finite"));
+    }
+    let mut rotated_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
+    {
+        let doc = s.doc()?;
+        let pivot = Vec3::new(base.x, base.y, 0.0);
+        for &h in hs {
+            let Some(ent) = doc.entity(h) else { continue };
+            if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+                continue;
+            }
+            if let EntityKind::Solid3d(solid) = &ent.kind {
+                let mut candidate = solid.clone();
+                super::solids::rotate_solid_3d(&mut candidate, pivot, Vec3::Z, angle_rad, "rotate")?;
+                rotated_solids.insert(h, candidate);
+            }
+        }
+    }
+
+    let m = Mat3::rotate_about(base, angle_rad);
+    let d = s.doc_mut()?;
+    let mut out = Vec::new();
+    for &h in hs {
+        let Some(sp) = d.space_of(h) else { continue };
+        if copy {
+            let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+            let nh = d.new_handle();
+            let mut ne = Entity { handle: nh, ..e };
+            if let Some(rotated) = rotated_solids.get(&h) {
+                ne.kind = EntityKind::Solid3d(rotated.clone());
+            } else {
+                ne.kind.transform(&m);
+            }
+            if let Some(st) = d.space_mut(&sp) {
+                st.push(ne);
+                out.push(nh);
+            }
+        } else {
+            let locked = d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
+            if locked {
+                continue;
+            }
+            if let Some(rotated) = rotated_solids.get(&h) {
+                let rotated = rotated.clone();
+                d.modify_entity(h, |e| e.kind = EntityKind::Solid3d(rotated.clone()))?;
+            } else {
+                d.modify_entity(h, |e| e.kind.transform(&m))?;
+            }
+            out.push(h);
+        }
+    }
+    Ok(out)
+}
+
 fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut EntityKind)) -> Result<Vec<Handle>> {
     let d = s.doc_mut()?;
     let mut out = Vec::new();
@@ -220,7 +276,7 @@ fn run_rotate(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let base = point_req("rotate", p, "base")?;
     let a = f64_req("rotate", p, "angle")?.to_radians();
-    let r = transform_entities(s, &hs, &Mat3::rotate_about(base, a), bool_or(p, "copy", false))?;
+    let r = rotate_entities(s, &hs, base, a, bool_or(p, "copy", false))?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
@@ -2470,7 +2526,7 @@ impl SelectThen {
             (true, Some(a), Input::Point3(p)) => two_points(a.xy(), p.xy())?,
             _ => return Ok(Step::Continue),
         };
-        transform_entities(s, &self.objs, &Mat3::rotate_about(base, new - r), self.copy_mode)?;
+        rotate_entities(s, &self.objs, base, new - r, self.copy_mode)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -2715,7 +2771,7 @@ impl Interactive for SelectThen {
                     _ => s.last_used.rotate_angle,
                 };
                 s.last_used.rotate_angle = a;
-                transform_entities(s, &self.objs, &Mat3::rotate_about(base, a), self.copy_mode)?;
+                rotate_entities(s, &self.objs, base, a, self.copy_mode)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }

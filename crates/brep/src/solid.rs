@@ -284,6 +284,32 @@ impl BrepSolid {
         }
     }
 
+    /// Rotate the solid rigidly around an arbitrary 3D axis passing through `origin` by `angle_rad`
+    /// radians (right-hand rule), without topology reconstruction.
+    pub fn rotate(&self, origin: Vec3, axis: Vec3, angle_rad: f64) -> Result<BrepSolid, BrepError> {
+        if !origin.is_finite() || !axis.is_finite() || !angle_rad.is_finite() {
+            return Err(BrepError::InvalidGeometry("rotation origin, axis, and angle must be finite".into()));
+        }
+        let axis_len = axis.len();
+        if !axis_len.is_finite() || axis_len <= 1e-12 {
+            return Err(BrepError::InvalidGeometry("rotation axis must be non-zero".into()));
+        }
+        if angle_rad.abs() <= 1e-15 {
+            return Ok(BrepSolid { inner: self.inner.clone() });
+        }
+
+        let u = axis * (1.0 / axis_len);
+        let self_clone = self.inner.clone();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            builder::rotated(&self_clone, Point3::new(origin.x, origin.y, origin.z), Vector3::new(u.x, u.y, u.z), Rad(angle_rad))
+        }));
+
+        match res {
+            Ok(solid) => Ok(BrepSolid { inner: solid }),
+            Err(_) => Err(BrepError::KernelPanic("panic during rigid rotation".into())),
+        }
+    }
+
     /// Number of connected shell boundaries in the B-Rep solid.
     pub fn boundaries_count(&self) -> usize {
         self.inner.boundaries().len()

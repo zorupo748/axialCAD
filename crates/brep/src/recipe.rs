@@ -48,6 +48,12 @@ impl EvaluateRecipe for Recipe {
                         .ok_or_else(|| BrepError::InvalidGeometry(format!("translation target feature id {target_id} not found")))?;
                     target.translate(*delta)?
                 }
+                FeatureOp::Rotation { target_id, origin, axis, angle } => {
+                    let target = solids
+                        .get(target_id)
+                        .ok_or_else(|| BrepError::InvalidGeometry(format!("rotation target feature id {target_id} not found")))?;
+                    target.rotate(*origin, *axis, *angle)?
+                }
             };
             solids.insert(feature.id, solid);
             last_id = Some(feature.id);

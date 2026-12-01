@@ -9,6 +9,7 @@
 //!   - `Extrusion { profile: Vec<Vec3>, direction: Vec3 }`: closed planar polygon swept linearly.
 //!   - `Boolean { kind: BooleanKind, target_id: u64, tool_id: u64, oversized: bool }`: boolean operation.
 //!   - `Translation { target_id: u64, delta: Vec3 }`: rigid translation of an antecedent solid.
+//!   - `Rotation { target_id: u64, origin: Vec3, axis: Vec3, angle: f64 }`: rigid rotation (radians) of an antecedent solid around an axis through `origin`.
 //! - **Cross-Operation References**:
 //!   Each feature node carries a monotonically assigned `id: u64`. Operations that transform or
 //!   combine features reference preceding features via `target_id` and `tool_id`.
@@ -91,6 +92,17 @@ pub enum FeatureOp {
         target_id: u64,
         /// Displacement vector.
         delta: Vec3,
+    },
+    /// Rigid body rotation of an antecedent feature around a 3D axis through `origin`.
+    Rotation {
+        /// Identifier of the target solid.
+        target_id: u64,
+        /// Pivot point on the rotation axis (WCS).
+        origin: Vec3,
+        /// Rotation axis direction vector (unit vector).
+        axis: Vec3,
+        /// Rotation angle in radians (right-hand rule around `axis`).
+        angle: f64,
     },
 }
 
@@ -276,6 +288,62 @@ impl Solid3d {
             }
         }
     }
+
+    /// Whether this solid's recipe is evaluated through the B-Rep kernel (as opposed to mesh-only spheres).
+    pub fn uses_brep_evaluation(&self) -> bool {
+        !self.recipe.features.is_empty() && !self.recipe.features.iter().any(|f| matches!(f.op, FeatureOp::Sphere { .. }))
+    }
+
+    /// Append a rigid rotation around `(origin, axis)` by `angle` radians (right-hand rule)
+    /// and update the cached mesh faces and bounding box.
+    ///
+    /// Returns `false` without mutating the solid if `origin`, `axis`, or `angle` is non-finite
+    /// or if `axis` is degenerate (zero length).
+    pub fn rotate(&mut self, origin: Vec3, axis: Vec3, angle: f64) -> bool {
+        if !origin.is_finite() || !axis.is_finite() || !angle.is_finite() {
+            return false;
+        }
+        let axis_len = axis.len();
+        if !axis_len.is_finite() || axis_len <= 1e-12 {
+            return false;
+        }
+        if angle.abs() <= 1e-15 {
+            return true;
+        }
+        let unit_axis = axis * (1.0 / axis_len);
+        let last_id = self.recipe.features.last().map(|f| f.id).unwrap_or(1);
+        let next_id = self.recipe.next_id();
+        self.recipe.add_feature(next_id, FeatureOp::Rotation { target_id: last_id, origin, axis: unit_axis, angle });
+
+        if !self.faces.is_empty() {
+            let mut new_bbox = Bounds3::EMPTY;
+            for f in &mut self.faces {
+                for corner in &mut f.corners {
+                    *corner = rotate_point_around_axis(*corner, origin, unit_axis, angle);
+                    new_bbox.add_point(*corner);
+                }
+            }
+            if !new_bbox.is_empty() {
+                self.bbox = new_bbox;
+            }
+        } else if !self.bbox.is_empty() {
+            let mut new_bbox = Bounds3::EMPTY;
+            for corner in self.bbox.corners() {
+                new_bbox.add_point(rotate_point_around_axis(corner, origin, unit_axis, angle));
+            }
+            self.bbox = new_bbox;
+        }
+        true
+    }
+}
+
+/// Rotate point `p` around a unit axis passing through `origin` by `angle` radians (Rodrigues' formula).
+pub fn rotate_point_around_axis(p: Vec3, origin: Vec3, unit_axis: Vec3, angle: f64) -> Vec3 {
+    let v = p - origin;
+    let (sin_a, cos_a) = angle.sin_cos();
+    let k_cross_v = unit_axis.cross(v);
+    let k_dot_v = unit_axis.dot(v);
+    origin + v * cos_a + k_cross_v * sin_a + unit_axis * (k_dot_v * (1.0 - cos_a))
 }
 
 /// Generates a discrete tessellated mesh of quad and triangle `Face3d`s representing a sphere.
