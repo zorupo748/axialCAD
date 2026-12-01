@@ -326,10 +326,13 @@ impl BrepSolid {
             builder::scaled(&self_clone, Point3::new(origin.x, origin.y, origin.z), Vector3::new(factor, factor, factor))
         }));
 
-        match res {
-            Ok(solid) => Ok(BrepSolid { inner: solid }),
-            Err(_) => Err(BrepError::KernelPanic("panic during uniform scaling".into())),
-        }
+        let solid = match res {
+            Ok(solid) => solid,
+            Err(_) => return Err(BrepError::KernelPanic("panic during uniform scaling".into())),
+        };
+
+        validate_scaled_brep_vertices(&self.inner, &solid, factor)?;
+        Ok(BrepSolid { inner: solid })
     }
 
     /// Number of connected shell boundaries in the B-Rep solid.
@@ -470,4 +473,83 @@ impl BrepSolid {
             serde_json::from_slice(&snapshot.payload).map_err(|e| BrepError::SerializationError(format!("JSON deserialization failed: {e}")))?;
         Ok(BrepSolid { inner })
     }
+}
+
+/// Verify that `scaled` preserved finite coordinates, positive representable spans, and proportional
+/// vertex-to-vertex distances relative to `orig` without overflow, subnormal underflow, or far-pivot
+/// floating-point precision collapse.
+fn validate_scaled_brep_vertices(orig: &truck_modeling::Solid, scaled: &truck_modeling::Solid, factor: f64) -> Result<(), BrepError> {
+    let mut orig_pts = Vec::new();
+    let mut orig_bb = Bounds3::EMPTY;
+    for v in orig.vertex_iter() {
+        let p = v.point();
+        let pt = Vec3::new(p.x, p.y, p.z);
+        if !pt.is_finite() {
+            return Err(BrepError::InvalidGeometry("source B-Rep solid contains non-finite vertices".into()));
+        }
+        orig_bb.add_point(pt);
+        orig_pts.push(pt);
+    }
+
+    let mut scaled_pts = Vec::with_capacity(orig_pts.len());
+    let mut scaled_bb = Bounds3::EMPTY;
+    for v in scaled.vertex_iter() {
+        let p = v.point();
+        let pt = Vec3::new(p.x, p.y, p.z);
+        if !pt.is_finite() {
+            return Err(BrepError::InvalidGeometry("scaled B-Rep solid overflowed to non-finite coordinates".into()));
+        }
+        scaled_bb.add_point(pt);
+        scaled_pts.push(pt);
+    }
+
+    if orig_pts.len() != scaled_pts.len() {
+        return Err(BrepError::InvalidGeometry("scaled B-Rep solid vertex count changed unexpectedly".into()));
+    }
+    if orig_pts.is_empty() {
+        return Ok(());
+    }
+
+    let s0 = orig_bb.size();
+    let s1 = scaled_bb.size();
+    if !s1.is_finite() {
+        return Err(BrepError::InvalidGeometry("scaled B-Rep solid bounding box overflowed".into()));
+    }
+    let max_coord_mag = scaled_bb
+        .min
+        .x
+        .abs()
+        .max(scaled_bb.min.y.abs())
+        .max(scaled_bb.min.z.abs())
+        .max(scaled_bb.max.x.abs())
+        .max(scaled_bb.max.y.abs())
+        .max(scaled_bb.max.z.abs());
+    for (a, b) in [(s0.x, s1.x), (s0.y, s1.y), (s0.z, s1.z)] {
+        if a > 0.0 {
+            let expected = a * factor;
+            if !expected.is_finite() || expected < f64::MIN_POSITIVE || !b.is_finite() || b < f64::MIN_POSITIVE {
+                return Err(BrepError::InvalidGeometry("scaled B-Rep solid underflowed or collapsed to degenerate bounds".into()));
+            }
+            if (b - expected).abs() > expected * 1e-2 || max_coord_mag * f64::EPSILON > expected * 1e-3 {
+                return Err(BrepError::InvalidGeometry("scaled B-Rep solid lost geometric precision".into()));
+            }
+        }
+    }
+
+    let ref0 = orig_pts[0];
+    let ref1 = scaled_pts[0];
+    let orig_scale = s0.x.max(s0.y).max(s0.z);
+    let min_dist = orig_scale * 1e-9;
+    for (&p0, &p1) in orig_pts.iter().zip(scaled_pts.iter()).skip(1) {
+        let d0 = (p0 - ref0).len();
+        if d0 > min_dist {
+            let d1 = (p1 - ref1).len();
+            let expected = d0 * factor;
+            if !d1.is_finite() || !expected.is_finite() || expected < f64::MIN_POSITIVE || (d1 - expected).abs() > expected * 1e-3 {
+                return Err(BrepError::InvalidGeometry("scaled B-Rep solid vertex distances collapsed or lost precision".into()));
+            }
+        }
+    }
+
+    Ok(())
 }

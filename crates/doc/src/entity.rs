@@ -1546,29 +1546,23 @@ impl EntityKind {
                 let c0 = m.apply_vec(Vec2::X);
                 let c1 = m.apply_vec(Vec2::Y);
                 let t = m.apply(Vec2::ZERO);
-                let s0_sq = c0.dot(c0);
-                let s1_sq = c1.dot(c1);
-                let det = c0.x * c1.y - c0.y * c1.x;
-                let s = s0_sq.sqrt();
-                let similarity = c0.is_finite()
-                    && c1.is_finite()
-                    && t.is_finite()
-                    && s0_sq.is_finite()
-                    && s1_sq.is_finite()
-                    && s0_sq > 0.0
-                    && s1_sq > 0.0
-                    && s.is_finite()
-                    && s > 0.0
-                    && (s0_sq - s1_sq).abs() <= 1e-9 * s0_sq
-                    && c0.dot(c1).abs() <= 1e-9 * s0_sq
-                    && (det - s0_sq).abs() <= 1e-9 * s0_sq;
-                if similarity {
-                    let angle = c0.y.atan2(c0.x);
-                    let mut candidate = sol.clone();
-                    let scale_ok = if (s - 1.0).abs() > 1e-15 { candidate.scale(Vec3::ZERO, s) } else { true };
-                    let rot_ok = if scale_ok && angle.abs() > 1e-15 { candidate.rotate(Vec3::ZERO, Vec3::Z, angle) } else { scale_ok };
-                    if rot_ok && candidate.try_translate(Vec3::new(t.x, t.y, 0.0)) {
-                        *sol = candidate;
+                if c0.is_finite() && c1.is_finite() && t.is_finite() {
+                    let s0 = c0.x.hypot(c0.y);
+                    let s1 = c1.x.hypot(c1.y);
+                    if s0.is_finite() && s1.is_finite() && s0 > 0.0 && s1 > 0.0 {
+                        let u0 = c0 * (1.0 / s0);
+                        let u1 = c1 * (1.0 / s1);
+                        let unit_det = u0.x * u1.y - u0.y * u1.x;
+                        let similarity = (s0 - s1).abs() <= 1e-9 * s0.max(s1) && u0.dot(u1).abs() <= 1e-9 && (unit_det - 1.0).abs() <= 1e-9;
+                        if similarity {
+                            let angle = u0.y.atan2(u0.x);
+                            let mut candidate = sol.clone();
+                            let scale_ok = if (s0 - 1.0).abs() > 1e-15 { candidate.scale(Vec3::ZERO, s0) } else { true };
+                            let rot_ok = if scale_ok && angle.abs() > 1e-15 { candidate.rotate(Vec3::ZERO, Vec3::Z, angle) } else { scale_ok };
+                            if rot_ok && candidate.try_translate(Vec3::new(t.x, t.y, 0.0)) {
+                                *sol = candidate;
+                            }
+                        }
                     }
                 }
             }

@@ -137,9 +137,10 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
-    let mut transformed_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
+    let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
+        let has_solid = selection_has_solid(doc, hs, copy);
         for &h in hs {
             let Some(ent) = doc.entity(h) else { continue };
             if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
@@ -148,7 +149,17 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
             if let EntityKind::Solid3d(solid) = &ent.kind {
                 let mut candidate = solid.clone();
                 super::solids::apply_similarity_2d_transform_solid(&mut candidate, m, "transform")?;
-                transformed_solids.insert(h, candidate);
+                prepared.insert(h, EntityKind::Solid3d(candidate));
+            } else {
+                let mut candidate = ent.kind.clone();
+                candidate.transform(m);
+                if has_solid && !crate::finite::is_finite(&candidate) {
+                    return Err(bad(
+                        "transform",
+                        format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex()),
+                    ));
+                }
+                prepared.insert(h, candidate);
             }
         }
     }
@@ -157,30 +168,18 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
     let mut out = Vec::new();
     for &h in hs {
         let Some(sp) = d.space_of(h) else { continue };
+        let Some(next_kind) = prepared.get(&h) else { continue };
         if copy {
             let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
-            let mut ne = Entity { handle: nh, ..e };
-            if let Some(solid) = transformed_solids.get(&h) {
-                ne.kind = EntityKind::Solid3d(solid.clone());
-            } else {
-                ne.kind.transform(m);
-            }
+            let ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
             }
         } else {
-            let locked = d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
-            if locked {
-                continue;
-            }
-            if let Some(solid) = transformed_solids.get(&h) {
-                let solid = solid.clone();
-                d.modify_entity(h, |e| e.kind = EntityKind::Solid3d(solid.clone()))?;
-            } else {
-                d.modify_entity(h, |e| e.kind.transform(m))?;
-            }
+            let next_kind = next_kind.clone();
+            d.modify_entity(h, |e| e.kind = next_kind.clone())?;
             out.push(h);
         }
     }
@@ -281,11 +280,12 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
     Ok(out)
 }
 
-pub(super) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, factor: f64, copy: bool) -> Result<Vec<Handle>> {
+pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, factor: f64, copy: bool) -> Result<Vec<Handle>> {
     if !base3.is_finite() || !factor.is_finite() || factor <= 0.0 {
         return Err(bad("scale", "base point must be finite and factor must be strictly positive and finite"));
     }
-    let mut scaled_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
+    let m = Mat3::scale_about(base3.xy(), factor);
+    let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
         for &h in hs {
@@ -296,40 +296,37 @@ pub(super) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, fac
             if let EntityKind::Solid3d(solid) = &ent.kind {
                 let mut candidate = solid.clone();
                 super::solids::scale_solid_3d(&mut candidate, base3, factor, "scale")?;
-                scaled_solids.insert(h, candidate);
+                prepared.insert(h, EntityKind::Solid3d(candidate));
+            } else {
+                let mut candidate = ent.kind.clone();
+                candidate.transform(&m);
+                if !crate::finite::is_finite(&candidate) {
+                    return Err(bad(
+                        "scale",
+                        format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex()),
+                    ));
+                }
+                prepared.insert(h, candidate);
             }
         }
     }
 
-    let m = Mat3::scale_about(base3.xy(), factor);
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     for &h in hs {
         let Some(sp) = d.space_of(h) else { continue };
+        let Some(next_kind) = prepared.get(&h) else { continue };
         if copy {
             let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
-            let mut ne = Entity { handle: nh, ..e };
-            if let Some(scaled) = scaled_solids.get(&h) {
-                ne.kind = EntityKind::Solid3d(scaled.clone());
-            } else {
-                ne.kind.transform(&m);
-            }
+            let ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
             }
         } else {
-            let locked = d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
-            if locked {
-                continue;
-            }
-            if let Some(scaled) = scaled_solids.get(&h) {
-                let scaled = scaled.clone();
-                d.modify_entity(h, |e| e.kind = EntityKind::Solid3d(scaled.clone()))?;
-            } else {
-                d.modify_entity(h, |e| e.kind.transform(&m))?;
-            }
+            let next_kind = next_kind.clone();
+            d.modify_entity(h, |e| e.kind = next_kind.clone())?;
             out.push(h);
         }
     }
@@ -3040,26 +3037,29 @@ impl Interactive for SelectThen {
             _ => return Vec::new(),
         };
         let spatial_move = if self.op == Op::Move { s.preview_spatial_end_override(c, base3).map(|p| p - base3) } else { None };
-        let mut out: Vec<EntityKind> = self
-            .objs
-            .iter()
-            .take(500)
-            .filter_map(|h| d.entity(*h))
-            .filter(|e| self.copy_mode || !d.layer(&e.common.layer).is_some_and(|l| l.locked))
-            .map(|e| {
-                let mut k = e.kind.clone();
-                if let Some(delta) = spatial_move {
-                    k.translate_3d(delta);
-                } else if let (Some(angle), EntityKind::Solid3d(sol)) = (rotate_angle, &mut k) {
-                    let _ = sol.rotate(base3, ucs.z_axis, angle);
-                } else if let (Some(factor), EntityKind::Solid3d(sol)) = (scale_factor, &mut k) {
-                    let _ = sol.scale(base3, factor);
-                } else {
-                    k.transform(&m);
+        let mut out: Vec<EntityKind> = Vec::new();
+        for e in
+            self.objs.iter().take(500).filter_map(|h| d.entity(*h)).filter(|e| self.copy_mode || !d.layer(&e.common.layer).is_some_and(|l| l.locked))
+        {
+            let mut k = e.kind.clone();
+            if let Some(delta) = spatial_move {
+                k.translate_3d(delta);
+            } else if let (Some(angle), EntityKind::Solid3d(sol)) = (rotate_angle, &mut k) {
+                if !sol.rotate(base3, ucs.z_axis, angle) {
+                    return Vec::new();
                 }
-                k
-            })
-            .collect();
+            } else if let (Some(factor), EntityKind::Solid3d(sol)) = (scale_factor, &mut k) {
+                if !sol.scale(base3, factor) {
+                    return Vec::new();
+                }
+            } else {
+                k.transform(&m);
+                if !crate::finite::is_finite(&k) {
+                    return Vec::new();
+                }
+            }
+            out.push(k);
+        }
         out.push(line3(base3, cursor3));
         out
     }

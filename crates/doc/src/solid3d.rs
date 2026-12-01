@@ -505,7 +505,11 @@ impl Solid3d {
         let mut next_faces = self.faces.clone();
         let mut next_bbox = Bounds3::EMPTY;
         if !next_faces.is_empty() {
+            let mut orig_face_bbox = Bounds3::EMPTY;
             for (orig_f, f) in self.faces.iter().zip(next_faces.iter_mut()) {
+                for orig_c in &orig_f.corners {
+                    orig_face_bbox.add_point(*orig_c);
+                }
                 for corner in &mut f.corners {
                     let scaled = scale_point_about(*corner, origin, factor);
                     if !scaled.is_finite() {
@@ -518,7 +522,7 @@ impl Solid3d {
                     return false;
                 }
             }
-            if !next_bbox.is_finite() || !bounds_scaled_non_collapsed(&self.bbox, &next_bbox, factor) {
+            if !next_bbox.is_finite() || !bounds_scaled_non_collapsed(&orig_face_bbox, &next_bbox, factor) {
                 return false;
             }
         } else if !self.bbox.is_empty() {
@@ -595,13 +599,15 @@ fn bounds_scaled_non_collapsed(orig: &Bounds3, next: &Bounds3, factor: f64) -> b
     if !s1.is_finite() {
         return false;
     }
+    let max_coord_mag =
+        next.min.x.abs().max(next.min.y.abs()).max(next.min.z.abs()).max(next.max.x.abs()).max(next.max.y.abs()).max(next.max.z.abs());
     for (a, b) in [(s0.x, s1.x), (s0.y, s1.y), (s0.z, s1.z)] {
         if a > 0.0 {
             let expected = a * factor;
-            if !expected.is_finite() || expected <= 0.0 || !b.is_finite() || b <= 0.0 {
+            if !expected.is_finite() || expected < f64::MIN_POSITIVE || !b.is_finite() || b < f64::MIN_POSITIVE {
                 return false;
             }
-            if (b - expected).abs() > expected * 1e-2 {
+            if (b - expected).abs() > expected * 1e-2 || max_coord_mag * f64::EPSILON > expected * 1e-3 {
                 return false;
             }
         }

@@ -71,22 +71,24 @@ impl TriangleMesh {
 
     /// Compute the signed volume using the divergence theorem over oriented planar triangles.
     ///
-    /// For a closed surface with outward-pointing normals, this returns the enclosed volume.
+    /// Coordinates are shifted relative to the first mesh vertex before integrating so that
+    /// georeferenced solids far from the world origin (e.g. near `1e9`) do not suffer catastrophic
+    /// cancellation. For a closed surface with outward-pointing normals, this returns the enclosed volume.
     pub fn signed_volume(&self) -> f64 {
+        let Some(&origin_ref) = self.positions.first() else {
+            return 0.0;
+        };
+        if !origin_ref.is_finite() {
+            return f64::NAN;
+        }
         let mut total = 0.0;
         for tri in &self.triangles {
-            let p0 = match self.positions.get(tri[0]) {
-                Some(p) => *p,
-                None => continue,
-            };
-            let p1 = match self.positions.get(tri[1]) {
-                Some(p) => *p,
-                None => continue,
-            };
-            let p2 = match self.positions.get(tri[2]) {
-                Some(p) => *p,
-                None => continue,
-            };
+            let Some(&raw0) = self.positions.get(tri[0]) else { continue };
+            let Some(&raw1) = self.positions.get(tri[1]) else { continue };
+            let Some(&raw2) = self.positions.get(tri[2]) else { continue };
+            let p0 = raw0 - origin_ref;
+            let p1 = raw1 - origin_ref;
+            let p2 = raw2 - origin_ref;
 
             // 1/6 * det([p0, p1, p2])
             let det = p0.x * (p1.y * p2.z - p1.z * p2.y) - p0.y * (p1.x * p2.z - p1.z * p2.x) + p0.z * (p1.x * p2.y - p1.y * p2.x);

@@ -710,3 +710,41 @@ fn test_uniform_scale_rejects_invalid_inputs() {
     assert!(b.scale(Vec3::new(f64::NAN, 0.0, 0.0), 2.0).is_err());
     assert!(b.scale(Vec3::new(0.0, f64::INFINITY, 0.0), 2.0).is_err());
 }
+
+#[test]
+fn test_signed_volume_georeferenced_and_orientation() {
+    // Cube of side 2 located far from origin at (1e9, 1e9, 1e9): shifted divergence integral must
+    // stay exact (+8.0 outward, -8.0 inverted) without catastrophic cancellation.
+    let cube = BrepSolid::box_dimensions(Vec3::new(1e9, 1e9, 1e9), Vec3::new(2.0, 2.0, 2.0)).expect("georef cube");
+    let mesh = cube.triangulate(0.05).expect("mesh georef cube");
+    let v_pos = mesh.signed_volume();
+    assert!((v_pos - 8.0).abs() < 1e-6, "georeferenced signed_volume must be 8.0, got {v_pos}");
+
+    let mut inverted = mesh.clone();
+    for tri in &mut inverted.triangles {
+        tri.swap(1, 2);
+    }
+    let v_neg = inverted.signed_volume();
+    assert!((v_neg + 8.0).abs() < 1e-6, "inverted georeferenced signed_volume must be -8.0, got {v_neg}");
+}
+
+#[test]
+fn test_brep_scale_and_recipe_reject_overflow_underflow_and_collapse() {
+    // H02 / H03 directly on BrepSolid::scale and EvaluateRecipe.
+    let b = BrepSolid::box_dimensions(Vec3::new(2.0, 4.0, 6.0), Vec3::new(8.0, 6.0, 4.0)).expect("box B");
+    let cases = [
+        (Vec3::ZERO, 1e308),
+        (Vec3::new(1e308, 0.0, 0.0), 4.0),
+        (Vec3::new(1e308, 0.0, 0.0), 2.0),
+        (Vec3::new(4.0, 2.0, 10.0), 1e-308),
+        (Vec3::new(1e17, 0.0, 0.0), 2.0),
+        (Vec3::new(1e17, 0.0, 0.0), 0.5),
+    ];
+    for (origin, factor) in cases {
+        assert!(b.scale(origin, factor).is_err(), "BrepSolid::scale({origin:?}, {factor}) must fail");
+        let mut r = Recipe::new();
+        r.add_feature(1, FeatureOp::Box { origin: Vec3::new(2.0, 4.0, 6.0), size: Vec3::new(8.0, 6.0, 4.0) });
+        r.add_feature(2, FeatureOp::Scale { target_id: 1, origin, factor });
+        assert!(BrepSolid::evaluate_recipe(&r).is_err(), "EvaluateRecipe scale({origin:?}, {factor}) must fail");
+    }
+}

@@ -630,6 +630,9 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
             return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
         }
         let mesh = eval.triangulate(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
+        if !mesh.is_finite() || mesh.triangles.len() < 4 {
+            return Err(bad(cmd, "transformed solid produced a non-finite or open/degenerate mesh"));
+        }
         let signed_vol = mesh.signed_volume();
         if !signed_vol.is_finite() || signed_vol <= 0.0 {
             return Err(bad(cmd, "transformed solid collapsed to non-positive or non-finite volume"));
@@ -732,22 +735,21 @@ pub(super) fn apply_similarity_2d_transform_solid(solid: &mut Solid3d, m: &cadcr
     let c0 = m.apply_vec(cadcraft_geom::Vec2::X);
     let c1 = m.apply_vec(cadcraft_geom::Vec2::Y);
     let t = m.apply(cadcraft_geom::Vec2::ZERO);
-    let s0_sq = c0.dot(c0);
-    let s1_sq = c1.dot(c1);
-    let det = c0.x * c1.y - c0.y * c1.x;
-    let s = s0_sq.sqrt();
-    let similarity = c0.is_finite()
-        && c1.is_finite()
-        && t.is_finite()
-        && s0_sq.is_finite()
-        && s1_sq.is_finite()
-        && s0_sq > 0.0
-        && s1_sq > 0.0
-        && s.is_finite()
-        && s > 0.0
-        && (s0_sq - s1_sq).abs() <= 1e-9 * s0_sq
-        && c0.dot(c1).abs() <= 1e-9 * s0_sq
-        && (det - s0_sq).abs() <= 1e-9 * s0_sq;
+    if !c0.is_finite() || !c1.is_finite() || !t.is_finite() {
+        return Err(bad(cmd, "transform matrix contains non-finite values"));
+    }
+    let s0 = c0.x.hypot(c0.y);
+    let s1 = c1.x.hypot(c1.y);
+    if !s0.is_finite() || !s1.is_finite() {
+        return Err(bad(cmd, "transform matrix scale overflowed"));
+    }
+    if s0 <= 0.0 || s1 <= 0.0 {
+        return Ok(());
+    }
+    let u0 = c0 * (1.0 / s0);
+    let u1 = c1 * (1.0 / s1);
+    let unit_det = u0.x * u1.y - u0.y * u1.x;
+    let similarity = (s0 - s1).abs() <= 1e-9 * s0.max(s1) && u0.dot(u1).abs() <= 1e-9 && (unit_det - 1.0).abs() <= 1e-9;
     if !similarity {
         return Ok(());
     }
@@ -755,9 +757,9 @@ pub(super) fn apply_similarity_2d_transform_solid(solid: &mut Solid3d, m: &cadcr
         return Err(bad(cmd, "solid has an empty or invalid recipe"));
     }
 
-    let angle = c0.y.atan2(c0.x);
+    let angle = u0.y.atan2(u0.x);
     let mut candidate = solid.clone();
-    if (s - 1.0).abs() > 1e-15 && !candidate.scale(Vec3::ZERO, s) {
+    if (s0 - 1.0).abs() > 1e-15 && !candidate.scale(Vec3::ZERO, s0) {
         return Err(bad(cmd, "invalid scale parameters, coordinate overflow, or precision collapse"));
     }
     if angle.abs() > 1e-15 && !candidate.rotate(Vec3::ZERO, Vec3::Z, angle) {
@@ -815,10 +817,25 @@ fn run_rotate_solid(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+fn parse_vec3_exact(v: &Value) -> Option<Vec3> {
+    if let Some(arr) = v.as_array() {
+        if arr.len() == 3 {
+            let x = arr.first()?.as_f64()?;
+            let y = arr.get(1)?.as_f64()?;
+            let z = arr.get(2)?.as_f64()?;
+            if x.is_finite() && y.is_finite() && z.is_finite() {
+                return Some(Vec3::new(x, y, z));
+            }
+        }
+        return None;
+    }
+    parse_vec3(v)
+}
+
 fn run_scale_solid(s: &mut Session, p: &Value) -> Result<Value> {
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.scale", "`handle` is required"))?;
     let origin = match p.get("origin") {
-        Some(v) => parse_vec3(v).ok_or_else(|| bad("solid.scale", "`origin` must be [x, y, z] with finite numbers"))?,
+        Some(v) => parse_vec3_exact(v).ok_or_else(|| bad("solid.scale", "`origin` must be [x, y, z] with 3 finite numbers"))?,
         None => Vec3::ZERO,
     };
     let factor = p

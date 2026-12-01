@@ -631,9 +631,74 @@ fn exploratory_small_cylinder_scale_is_atomic_and_valid() {
             let eval = BrepSolid::evaluate_solid(&scaled).expect("eval small cyl");
             let mesh = eval.triangulate(0.05).expect("mesh small cyl");
             assert!(mesh.signed_volume() > 0.0);
+            let stl = mesh.validate_for_stl(1e-5).expect("small cyl STL closedness");
+            assert_eq!(stl.open_edges, 0);
+            assert_eq!(stl.non_manifold_edges, 0);
+            assert!(stl.consistent_orientation);
         }
         Err(_) => {
             assert_eq!(get_solid(&s, h), before, "if kernel rejects r'=0.02, entity must remain intact");
         }
     }
+}
+
+#[test]
+fn mocoro_and_scale_hostile_1e308_mixed_selection_rejected_atomically() {
+    // Reproduces blocking finding: box + line (0,0)->(10,0) with MOCORO/SCALE factor 1e308 or
+    // far pivot 1e17 must return Err and leave BOTH box and line untouched (no infinite line).
+    let mut s = Session::new();
+    let (bhex, bh) = create_box_b(&mut s);
+    let lres = s.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).expect("line");
+    let lhex = lres["handles"][0].as_str().unwrap().to_string();
+    let lh = Handle::parse_hex(&lhex).unwrap();
+    let box_before = get_solid(&s, bh);
+    let line_before = s.doc().unwrap().entity(lh).unwrap().kind.clone();
+
+    let err_mocoro = s.execute("mocoro", &json!({ "handles": [bhex, lhex], "base": [0.0, 0.0], "ops": [{ "scale": 1e308 }] }));
+    assert!(err_mocoro.is_err(), "MOCORO with factor 1e308 on mixed selection must fail atomically");
+    assert_eq!(get_solid(&s, bh), box_before);
+    assert_eq!(s.doc().unwrap().entity(lh).unwrap().kind, line_before);
+
+    let err_mocoro_far = s.execute("mocoro", &json!({ "handles": [bhex, lhex], "base": [1e17, 0.0], "ops": [{ "scale": 2.0 }] }));
+    assert!(err_mocoro_far.is_err(), "MOCORO with far pivot 1e17 on mixed selection must fail atomically");
+    assert_eq!(get_solid(&s, bh), box_before);
+    assert_eq!(s.doc().unwrap().entity(lh).unwrap().kind, line_before);
+
+    let err_scale = s.execute("scale", &json!({ "handles": [lhex, bhex], "base": [0.0, 0.0], "factor": 1e308 }));
+    assert!(err_scale.is_err(), "SCALE with factor 1e308 on mixed selection must fail atomically");
+    assert_eq!(get_solid(&s, bh), box_before);
+    assert_eq!(s.doc().unwrap().entity(lh).unwrap().kind, line_before);
+}
+
+#[test]
+fn preview_returns_empty_on_invalid_recipe_or_extreme_pivot_and_strict_origin_len() {
+    // 1. Mixed selection with healthy line + invalid solid must NOT render partial preview.
+    let mut s = Session::new();
+    let lres = s.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).expect("line");
+    let lh = Handle::parse_hex(lres["handles"][0].as_str().unwrap()).unwrap();
+    let bad_h = {
+        let doc = s.doc_mut().unwrap();
+        let h = doc.new_handle();
+        doc.model.push(Entity::new(h, EntityKind::Solid3d(Solid3d::new(Recipe::new()))));
+        h
+    };
+    s.set_selection(vec![lh, bad_h]);
+    s.cmdline("SCALE").expect("start scale");
+    s.input(Input::Point3(Vec3::ZERO)).expect("base");
+    assert!(s.preview(Vec2::new(2.0, 0.0)).is_empty(), "preview must be empty when any selected Solid3d is invalid");
+    s.cancel();
+
+    // 2. Healthy solid + line with extreme 1e17 pivot must NOT render partial preview.
+    let (bhex, bh) = create_box_b(&mut s);
+    s.set_selection(vec![lh, bh]);
+    s.cmdline("SCALE").expect("start scale extreme");
+    s.input(Input::Point3(Vec3::new(1e17, 0.0, 0.0))).expect("extreme pivot");
+    assert!(s.preview(Vec2::new(1e17 + 2.0, 0.0)).is_empty(), "preview must be empty when Solid3d::scale rejects extreme pivot");
+    s.cancel();
+
+    // 3. solid.scale rejects origin arrays with >3 elements ([0, 0, 0, 99]).
+    assert!(
+        s.execute("solid.scale", &json!({ "handle": bhex, "origin": [0.0, 0.0, 0.0, 99.0], "factor": 2.0 })).is_err(),
+        "solid.scale must reject 4-element origin arrays"
+    );
 }
