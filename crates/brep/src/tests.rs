@@ -1253,6 +1253,88 @@ fn test_brep_mirror_b04_boolean_classification_and_hostiles() {
     assert!(pbb.min.z.abs() <= 1e-12 && (pbb.max.z - 0.01).abs() <= 1e-12);
     assert!((plate_mesh.signed_volume() - 1e12).abs() <= 1e-6 * 1e12);
 
+    // Regression (Codex ronda 2 finding 1): subdivide a longitudinal edge of the mirrored
+    // 1e12 × 100 × 0.01 plate off-midpoint at x = -1.0 (1 unit from x = 0), splitting both
+    // incident triangles with preserved outward winding. Must validate cleanly in BOTH exact pass
+    // and approximate seam-welding pass without collapsing x=0 into x=-1.0!
+    let mut sub_plate = plate_mesh.clone();
+    let (mut edge_u, mut edge_v) = (None, None);
+    for tri in &sub_plate.triangles {
+        for e in 0..3 {
+            let a = tri[e];
+            let b = tri[(e + 1) % 3];
+            let pa = sub_plate.positions[a];
+            let pb = sub_plate.positions[b];
+            if (pa.x - pb.x).abs() > 1e11 && (pa.y - pb.y).abs() < 1e-9 && (pa.z - pb.z).abs() < 1e-9 {
+                edge_u = Some(a);
+                edge_v = Some(b);
+                break;
+            }
+        }
+        if edge_u.is_some() {
+            break;
+        }
+    }
+    let (eu, ev) = (edge_u.expect("longitudinal edge u"), edge_v.expect("longitudinal edge v"));
+    let pu = sub_plate.positions[eu];
+    let pv = sub_plate.positions[ev];
+    let split_pt = Vec3::new(-1.0, pu.y, pu.z);
+    let split_idx = sub_plate.positions.len();
+    sub_plate.positions.push(split_pt);
+    let mut split_tris = Vec::with_capacity(sub_plate.triangles.len() + 2);
+    let mut split_norms = Vec::with_capacity(sub_plate.normals.len() + 2);
+    let mut split_count = 0usize;
+    for (idx, &t) in sub_plate.triangles.iter().enumerate() {
+        let n = sub_plate.normals[idx];
+        let mut matched = false;
+        for e in 0..3 {
+            let a = t[e];
+            let b = t[(e + 1) % 3];
+            let c = t[(e + 2) % 3];
+            let pa = sub_plate.positions[a];
+            let pb = sub_plate.positions[b];
+            if ((pa - pu).len() < 1e-6 && (pb - pv).len() < 1e-6) || ((pa - pv).len() < 1e-6 && (pb - pu).len() < 1e-6) {
+                split_tris.push([a, split_idx, c]);
+                split_tris.push([split_idx, b, c]);
+                split_norms.push(n);
+                split_norms.push(n);
+                split_count += 1;
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            split_tris.push(t);
+            split_norms.push(n);
+        }
+    }
+    assert_eq!(split_count, 2, "longitudinal edge must be shared by exactly 2 triangles");
+    sub_plate.triangles = split_tris;
+    sub_plate.normals = split_norms;
+    let sub_rep = sub_plate.validate_closed_manifold().expect("subdivided 1e12 plate at x=-1 must validate (exact pass)");
+    assert_eq!(sub_rep.open_edges, 0);
+    assert_eq!(sub_rep.non_manifold_edges, 0);
+    assert!((sub_rep.signed_volume - 1e12).abs() <= 1e-6 * 1e12);
+
+    // Also duplicate and slightly perturb one shared vertex by 1e-9 along Z so Pass 3 (approximate
+    // seam welding) executes and STILL distinguishes x = 0 from x = -1.0 without collapsing!
+    let mut seam_plate = sub_plate.clone();
+    let perturbed_idx = seam_plate.positions.len();
+    seam_plate.positions.push(split_pt + Vec3::new(0.0, 0.0, 1e-9));
+    for t in &mut seam_plate.triangles {
+        if t.contains(&split_idx) {
+            for slot in t.iter_mut() {
+                if *slot == split_idx {
+                    *slot = perturbed_idx;
+                }
+            }
+            break;
+        }
+    }
+    let seam_rep = seam_plate.validate_closed_manifold().expect("subdivided 1e12 plate with 1e-9 seam must validate (welded pass)");
+    assert_eq!(seam_rep.open_edges, 0);
+    assert_eq!(seam_rep.non_manifold_edges, 0);
+
     // Hostile far-plane and precision-destroying oblique controls on the same thin plate MUST fail cleanly.
     assert!(plate.mirror(Vec3::new(0.0, 0.0, 1e14), Vec3::Z).is_err(), "far Z plane 1e14 collapses 0.01 thickness");
     assert!(plate.mirror(Vec3::ZERO, Vec3::new(0.6, 0.0, 0.8)).is_err(), "oblique mirror mixing 1e12 into 0.01 thickness must fail");

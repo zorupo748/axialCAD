@@ -505,6 +505,40 @@ fn mirror_sphere_ordinary_tiny_and_face3d_hidden_edges() {
     assert!(faces_signed_volume(&reopened_leg.faces) > 0.0, "reopened legacy sphere must keep positive volume");
     assert!(cadcraft_doc::solid3d::faces_are_outward_sphere(&reopened_leg.faces, rep_center, 1.0));
 
+    // Regression (Codex ronda 2 finding 2a): sphere recipe radius 3 carrying a complete outward cache
+    // of mismatched radius 1 MUST be repaired to radius 3 instead of staying Evaluated at radius 1.
+    let mut mismatch_r = Recipe::new();
+    mismatch_r.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 3.0 });
+    let wrong_r1_faces = cadcraft_doc::solid3d::sphere_faces(Vec3::ZERO, 1.0, 16, 32);
+    let mismatch_sol = Solid3d::with_faces(mismatch_r, Bounds3::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)), wrong_r1_faces);
+    let mismatch_h = s.add_entity(EntityKind::Solid3d(mismatch_sol)).unwrap();
+    s.execute("mirror", &json!({ "handles": [mismatch_h.hex()], "p1": [0.0, 0.0], "p2": [0.0, 10.0], "erase": true }))
+        .expect("MIRROR on mismatched-radius sphere cache must repair to recipe radius 3");
+    let fixed_r3 = get_solid(&s, mismatch_h);
+    assert_eq!(fixed_r3.status, Solid3dStatus::Evaluated);
+    assert_bbox_near(fixed_r3.bbox, [-3.0, -3.0, -3.0], [3.0, 3.0, 3.0], 1e-7);
+    assert!(cadcraft_doc::solid3d::faces_are_outward_sphere(&fixed_r3.faces, Vec3::ZERO, 3.0));
+    let expected_r3_vol = (4.0 / 3.0) * std::f64::consts::PI * 27.0;
+    assert!(faces_signed_volume(&fixed_r3.faces) > expected_r3_vol * 0.9, "repaired sphere must match radius-3 volume");
+
+    // Regression (Codex ronda 2 finding 2b): incomplete 4-face outward sphere stub spanning all 3
+    // axes MUST be detected as non-closed and repaired to a complete closed radius-3 sphere proxy.
+    let mut stub_r = Recipe::new();
+    stub_r.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 3.0 });
+    let full_r3 = cadcraft_doc::solid3d::sphere_faces(Vec3::ZERO, 3.0, 16, 32);
+    // Pick 4 widely separated faces spanning +/- X, Y, Z so bbox has positive 3D extents yet mesh is open.
+    let stub_faces = vec![full_r3[0].clone(), full_r3[128].clone(), full_r3[256].clone(), full_r3[511].clone()];
+    assert!(!cadcraft_doc::solid3d::faces_are_outward_sphere(&stub_faces, Vec3::ZERO, 3.0), "4-face stub must fail outward sphere check");
+    let stub_sol = Solid3d::with_faces(stub_r, Bounds3::new(Vec3::new(-3.0, -3.0, -3.0), Vec3::new(3.0, 3.0, 3.0)), stub_faces);
+    let stub_h = s.add_entity(EntityKind::Solid3d(stub_sol)).unwrap();
+    s.execute("solid.mirror", &json!({ "handle": stub_h.hex(), "origin": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0] }))
+        .expect("solid.mirror on incomplete sphere stub must repair to complete closed proxy");
+    let fixed_stub = get_solid(&s, stub_h);
+    assert_eq!(fixed_stub.status, Solid3dStatus::Evaluated);
+    assert_bbox_near(fixed_stub.bbox, [-3.0, -3.0, -3.0], [3.0, 3.0, 3.0], 1e-7);
+    assert!(cadcraft_doc::solid3d::faces_are_outward_sphere(&fixed_stub.faces, Vec3::ZERO, 3.0));
+    assert!(faces_signed_volume(&fixed_stub.faces) > expected_r3_vol * 0.9);
+
     // G07: Face3d triangle [a,b,c,c] and asymmetric quad [a,b,c,d] with distinct hidden_edges, preview, and DXF round-trip.
     let a = Vec3::new(1.0, 0.0, 2.0);
     let b = Vec3::new(4.0, 0.0, 2.0);

@@ -595,6 +595,52 @@ impl Solid3d {
             return false;
         };
 
+        // For mesh-only sphere solids, evaluate the analytic recipe sphere parameters first so
+        // legacy inward caches, mismatched-radius caches, and incomplete face stubs are repaired
+        // cleanly without false rejection against stale cached bounds, while still enforcing
+        // coordinate ULP conditioning on the destination sphere.
+        if self.is_mesh_only_sphere() {
+            let Some((orig_center, radius)) = self.evaluated_sphere_params() else {
+                return false;
+            };
+            let new_center = reflect_point_across_plane(orig_center, origin, unit_normal);
+            if !sphere_params_conditioned(new_center, radius) {
+                return false;
+            }
+            let mut next_faces = Vec::with_capacity(self.faces.len());
+            let mut kept_cache = !self.faces.is_empty();
+            if kept_cache {
+                for orig_f in &self.faces {
+                    if let Some(reflected) = reflect_face3d(orig_f, origin, unit_normal) {
+                        next_faces.push(reflected);
+                    } else {
+                        kept_cache = false;
+                        break;
+                    }
+                }
+            }
+            if !kept_cache || !faces_are_outward_sphere(&next_faces, new_center, radius) {
+                next_faces = sphere_faces(new_center, radius, 16, 32);
+            }
+            let mut next_bbox = Bounds3::EMPTY;
+            for f in &next_faces {
+                for c in &f.corners {
+                    if !c.is_finite() {
+                        return false;
+                    }
+                    next_bbox.add_point(*c);
+                }
+            }
+            let span = next_bbox.size();
+            if !next_bbox.is_finite() || !span.is_finite() || span.x <= 0.0 || span.y <= 0.0 || span.z <= 0.0 {
+                return false;
+            }
+            self.recipe.add_feature(next_id, FeatureOp::Mirror { target_id: last_id, origin, normal: unit_normal });
+            self.faces = next_faces;
+            self.bbox = next_bbox;
+            return true;
+        }
+
         let mut next_faces = Vec::with_capacity(self.faces.len());
         let mut next_bbox = Bounds3::EMPTY;
         if !self.faces.is_empty() {
@@ -624,30 +670,6 @@ impl Solid3d {
             }
             if !next_bbox.is_finite() || !bounds_rigid_conditioned(&self.bbox, &next_bbox) {
                 return false;
-            }
-        }
-
-        // For mesh-only sphere solids, ensure the sphere center remains conditioned and repair any
-        // legacy inward-winding / degenerate-polar-quad cache into an outward-oriented mesh.
-        if let Some((orig_center, radius)) = self.evaluated_sphere_params() {
-            let new_center = reflect_point_across_plane(orig_center, origin, unit_normal);
-            if !sphere_params_conditioned(new_center, radius) {
-                return false;
-            }
-            if !faces_are_outward_sphere(&next_faces, new_center, radius) {
-                next_faces = sphere_faces(new_center, radius, 16, 32);
-                next_bbox = Bounds3::EMPTY;
-                for f in &next_faces {
-                    for c in &f.corners {
-                        if !c.is_finite() {
-                            return false;
-                        }
-                        next_bbox.add_point(*c);
-                    }
-                }
-                if !next_bbox.is_finite() || !bounds_rigid_conditioned(&self.bbox, &next_bbox) {
-                    return false;
-                }
             }
         }
 
@@ -731,39 +753,93 @@ pub fn sphere_params_conditioned(center: Vec3, radius: f64) -> bool {
     true
 }
 
-/// Verify that `faces` forms a valid, non-degenerate, outward-oriented sphere proxy around
-/// `(center, radius)` (rejecting legacy inward-winding caches and degenerate polar quads).
+/// Verify that `faces` forms a valid, closed, manifold, outward-oriented sphere proxy matching
+/// the exact recipe `(center, radius)` (rejecting legacy inward caches, degenerate polar quads,
+/// mismatched-radius caches, and incomplete face subsets). All checks run in scale-invariant
+/// normalized unit-sphere coordinates `(p - center) / radius` so tiny radii (e.g. `1e-10`) never
+/// underflow.
 pub fn faces_are_outward_sphere(faces: &[crate::Face3d], center: Vec3, radius: f64) -> bool {
     if faces.len() < 4 || !sphere_params_conditioned(center, radius) {
         return false;
     }
-    let deg_edge = radius * 1e-9;
+    let inv_r = 1.0 / radius;
+    if !inv_r.is_finite() {
+        return false;
+    }
+
+    let mut vertex_lut: std::collections::HashMap<(i64, i64, i64), usize> = std::collections::HashMap::new();
+    let mut edge_counts: std::collections::HashMap<(usize, usize), usize> = std::collections::HashMap::new();
+    let mut directed_edges: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let mut unit_vol = 0.0_f64;
+
+    let quant = |u: Vec3| -> (i64, i64, i64) { ((u.x * 1e6).round() as i64, (u.y * 1e6).round() as i64, (u.z * 1e6).round() as i64) };
+    let tri_signed_vol =
+        |a: Vec3, b: Vec3, c: Vec3| -> f64 { (a.x * (b.y * c.z - b.z * c.y) - a.y * (b.x * c.z - b.z * c.x) + a.z * (b.x * c.y - b.y * c.x)) / 6.0 };
+
     for f in faces {
-        let [p0, p1, p2, p3] = f.corners;
-        if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() || !p3.is_finite() {
-            return false;
-        }
-        if (p1 - p0).len() <= deg_edge || (p2 - p1).len() <= deg_edge || (p0 - p3).len() <= deg_edge {
-            return false;
-        }
-        let cross1 = (p1 - p0).cross(p2 - p0);
-        let c1 = (p0 + p1 + p2) * (1.0 / 3.0);
-        if !cross1.is_finite() || cross1.dot(c1 - center) <= 0.0 {
-            return false;
-        }
-        let is_triangle = p2 == p3 || (p3 - p2).len() <= deg_edge;
-        if !is_triangle {
-            if (p0 - p2).len() <= deg_edge {
+        let mut u = [Vec3::ZERO; 4];
+        for (k, &p) in f.corners.iter().enumerate() {
+            if !p.is_finite() {
                 return false;
             }
-            let cross2 = (p2 - p0).cross(p3 - p0);
-            let c2 = (p0 + p2 + p3) * (1.0 / 3.0);
-            if !cross2.is_finite() || cross2.dot(c2 - center) <= 0.0 {
+            let q = (p - center) * inv_r;
+            let r_norm = q.len();
+            if !q.is_finite() || !r_norm.is_finite() || (r_norm - 1.0).abs() > 1e-3 {
+                return false;
+            }
+            u[k] = q;
+        }
+        let [q0, q1, q2, q3] = u;
+        if (q1 - q0).len() <= 1e-6 || (q2 - q1).len() <= 1e-6 || (q0 - q3).len() <= 1e-6 {
+            return false;
+        }
+        let cross1 = (q1 - q0).cross(q2 - q0);
+        let c1 = (q0 + q1 + q2) * (1.0 / 3.0);
+        if !cross1.is_finite() || cross1.len() <= 1e-12 || cross1.dot(c1) <= 0.0 {
+            return false;
+        }
+        unit_vol += tri_signed_vol(q0, q1, q2);
+
+        let is_triangle = f.corners[2] == f.corners[3] || (q3 - q2).len() <= 1e-6;
+        if !is_triangle {
+            if (q0 - q2).len() <= 1e-6 {
+                return false;
+            }
+            let cross2 = (q2 - q0).cross(q3 - q0);
+            let c2 = (q0 + q2 + q3) * (1.0 / 3.0);
+            if !cross2.is_finite() || cross2.len() <= 1e-12 || cross2.dot(c2) <= 0.0 {
+                return false;
+            }
+            unit_vol += tri_signed_vol(q0, q2, q3);
+        }
+
+        let count = if is_triangle { 3 } else { 4 };
+        let mut ids = [0usize; 4];
+        for k in 0..count {
+            let key = quant(u[k]);
+            let next_id = vertex_lut.len();
+            ids[k] = *vertex_lut.entry(key).or_insert(next_id);
+        }
+        for k in 0..count {
+            let a = ids[k];
+            let b = ids[(k + 1) % count];
+            if a == b {
+                return false;
+            }
+            let canon = if a < b { (a, b) } else { (b, a) };
+            *edge_counts.entry(canon).or_insert(0) += 1;
+            if !directed_edges.insert((a, b)) {
                 return false;
             }
         }
     }
-    true
+
+    if edge_counts.is_empty() || edge_counts.values().any(|&cnt| cnt != 2) {
+        return false;
+    }
+
+    let unit_sphere_vol = (4.0 / 3.0) * std::f64::consts::PI;
+    unit_vol.is_finite() && unit_vol >= unit_sphere_vol * 0.5 && unit_vol <= unit_sphere_vol * 1.05
 }
 
 /// Normalize a 3D mirror plane normal robustly across the full finite `f64` range (including very
