@@ -20,7 +20,7 @@ usage: cargo xtask <command>
 commands:
   assets          check that every icon/image/font/asset is attributed in ATTRIBUTION.md
   bench [--reps N] [--warmup N] [--out PATH] [--no-build] [--cli PATH]
-                  run headless performance baseline
+                  run headless performance baseline (default: 1 warmup, 10 reps -> bench/baseline.json)
   layers          enforce the crate dependency layering (plan/architecture.md §3)
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates
   test            cargo nextest run (cargo test without nextest) plus the doctests
