@@ -172,10 +172,6 @@ struct BooleanMultiPlan {
 }
 
 impl BooleanMultiPlan {
-    fn has_cold_boolean(&self) -> bool {
-        self.recipes.iter().any(cadcraft_brep::BrepSolid::recipe_has_cold_boolean)
-    }
-
     fn into_job_spec(self, clear_selection: bool) -> crate::brep_async::BrepJobSpec {
         crate::brep_async::BrepJobSpec::BooleanMulti {
             cmd: self.cmd,
@@ -286,20 +282,23 @@ fn execute_boolean_multi_sync(s: &mut Session, plan: BooleanMultiPlan) -> Result
         })?;
         solids.push(solid);
     }
-    let doc_backup = s.doc()?.clone();
+    let (doc_backup, sel_backup) = {
+        let st = s.state()?;
+        (st.doc.clone(), st.selection.clone())
+    };
     let mut handles = Vec::with_capacity(solids.len());
     for solid in solids {
         match s.add_entity(EntityKind::Solid3d(solid)) {
             Ok(h) => handles.push(h.hex()),
             Err(e) => {
-                *s.doc_mut()? = doc_backup;
+                s.restore_exact_doc_snapshot(doc_backup, sel_backup);
                 return Err(e);
             }
         }
     }
     for h in &plan.delete_handles {
         if s.doc_mut()?.remove_entity(*h).is_none() {
-            *s.doc_mut()? = doc_backup;
+            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
             return Err(other("failed to remove operand entities cleanly; document restored"));
         }
     }
@@ -307,18 +306,14 @@ fn execute_boolean_multi_sync(s: &mut Session, plan: BooleanMultiPlan) -> Result
     if plan.multi_result { Ok(json!({ "handle": first, "handles": handles, "message": "" })) } else { Ok(json!({ "handle": first, "message": "" })) }
 }
 
-pub(crate) fn prepare_union_or_intersect_job(
-    s: &Session,
-    p: &Value,
-    kind: cadcraft_doc::BooleanKind,
-) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+pub(crate) fn prepare_union_or_intersect_job(s: &Session, p: &Value, kind: cadcraft_doc::BooleanKind) -> Result<crate::brep_async::PreparedCommand> {
     let hs = targets(s, p)?;
     let (reg_handles, sol_handles) = classify_operands(s, &hs)?;
     if !reg_handles.is_empty() && !sol_handles.is_empty() {
         return Err(other("Cannot combine solids with regions."));
     }
     if sol_handles.is_empty() {
-        return Ok(None);
+        return Ok(crate::brep_async::PreparedCommand::RunPinned(crate::brep_async::PinnedRecipes::default()));
     }
     let op = match kind {
         cadcraft_doc::BooleanKind::Union => Op::Union,
@@ -326,13 +321,13 @@ pub(crate) fn prepare_union_or_intersect_job(
         cadcraft_doc::BooleanKind::Intersection => Op::Intersect,
     };
     let plan = build_fold_solids_plan(s, &sol_handles, op)?;
-    if !plan.has_cold_boolean() {
-        return Ok(None);
+    if let Some(pinned) = cadcraft_brep::BrepSolid::try_pin_all_boolean_prefixes(&plan.recipes, false) {
+        return Ok(crate::brep_async::PreparedCommand::RunPinned(crate::brep_async::PinnedRecipes::new(pinned)));
     }
-    Ok(Some(plan.into_job_spec(false)))
+    Ok(crate::brep_async::PreparedCommand::Defer(plan.into_job_spec(false)))
 }
 
-pub(crate) fn prepare_subtract_job(s: &Session, p: &Value) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+pub(crate) fn prepare_subtract_job(s: &Session, p: &Value) -> Result<crate::brep_async::PreparedCommand> {
     let (from, remove) = (handles(p, "from")?, handles(p, "remove")?);
     let (from_reg, from_sol) = classify_operands(s, &from)?;
     let (rem_reg, rem_sol) = classify_operands(s, &remove)?;
@@ -340,20 +335,25 @@ pub(crate) fn prepare_subtract_job(s: &Session, p: &Value) -> Result<Option<crat
         return Err(other("Cannot combine solids with regions."));
     }
     if from_sol.is_empty() && rem_sol.is_empty() {
-        return Ok(None);
+        return Ok(crate::brep_async::PreparedCommand::RunPinned(crate::brep_async::PinnedRecipes::default()));
     }
     let plan = build_subtract_solids_plan(s, &from_sol, &rem_sol)?;
-    if !plan.has_cold_boolean() {
-        return Ok(None);
+    if let Some(pinned) = cadcraft_brep::BrepSolid::try_pin_all_boolean_prefixes(&plan.recipes, false) {
+        return Ok(crate::brep_async::PreparedCommand::RunPinned(crate::brep_async::PinnedRecipes::new(pinned)));
     }
-    Ok(Some(plan.into_job_spec(false)))
+    Ok(crate::brep_async::PreparedCommand::Defer(plan.into_job_spec(false)))
 }
 
 fn fold_solids(s: &mut Session, solids: &[Handle], op: Op) -> Result<Value> {
     let plan = build_fold_solids_plan(s, solids, op)?;
-    if s.should_defer_cold_brep() && plan.has_cold_boolean() {
-        s.pending_brep_job = Some(plan.into_job_spec(true));
-        return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
+    if s.should_defer_cold_brep() {
+        match cadcraft_brep::BrepSolid::try_pin_all_boolean_prefixes(&plan.recipes, false) {
+            Some(pinned) => return cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || execute_boolean_multi_sync(s, plan)),
+            None => {
+                s.pending_brep_job = Some(plan.into_job_spec(true));
+                return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
+            }
+        }
     }
     execute_boolean_multi_sync(s, plan)
 }
@@ -405,9 +405,14 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
 
     if !from_sol.is_empty() || !rem_sol.is_empty() {
         let plan = build_subtract_solids_plan(s, &from_sol, &rem_sol)?;
-        if s.should_defer_cold_brep() && plan.has_cold_boolean() {
-            s.pending_brep_job = Some(plan.into_job_spec(true));
-            return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
+        if s.should_defer_cold_brep() {
+            match cadcraft_brep::BrepSolid::try_pin_all_boolean_prefixes(&plan.recipes, false) {
+                Some(pinned) => return cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || execute_boolean_multi_sync(s, plan)),
+                None => {
+                    s.pending_brep_job = Some(plan.into_job_spec(true));
+                    return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
+                }
+            }
         }
         return execute_boolean_multi_sync(s, plan);
     }

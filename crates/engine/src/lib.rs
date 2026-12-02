@@ -126,6 +126,19 @@ pub struct Snapshot {
     pub selection: Vec<Handle>,
 }
 
+/// Complete undo/redo/marks backup for atomic rollback of compound commands.
+#[derive(Clone, Debug)]
+pub(crate) struct HistoryBackup {
+    pub uid: u64,
+    pub doc: Arc<Drawing>,
+    pub selection: Vec<Handle>,
+    pub undo: Vec<Snapshot>,
+    pub redo: Vec<Snapshot>,
+    pub undo_ctl: undoctl::UndoCtl,
+    pub revision: u64,
+    pub doc_mutation_gen: u64,
+}
+
 /// One open drawing.
 #[derive(Clone, Debug)]
 pub struct DocState {
@@ -1179,23 +1192,71 @@ impl Session {
         }
     }
 
-    /// Restore document, selection, undo stack length, and redo stack after an aborted compound
-    /// command or caught panic so late errors leave zero partial mutations and zero undo entries.
-    pub(crate) fn restore_doc_and_history(&mut self, uid: u64, doc: Arc<Drawing>, selection: Vec<Handle>, undo_len: usize, redo: Vec<Snapshot>) {
-        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
+    /// Restore the exact original `Arc<Drawing>` and selection in the active document on a late
+    /// command error so `Session::execute` sees `Arc::ptr_eq(&before, &st.doc)` and pushes zero
+    /// spurious undo steps (preserving `Control::One`, full-capacity undo stacks, marks, and redo
+    /// on both hot and deferred paths).
+    pub(crate) fn restore_exact_doc_snapshot(&mut self, doc: Arc<Drawing>, selection: Vec<Handle>) {
+        if let Ok(st) = self.state_mut() {
             st.doc = doc;
             st.selection = selection;
-            st.undo.truncate(undo_len);
-            st.redo = redo;
-            st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
         }
     }
 
-    /// Install an interactive prompt continuation after a deferred cold B-Rep step commits.
-    pub(crate) fn resume_interactive(&mut self, id: &str, machine: Box<dyn Interactive>) {
-        if let Ok(st) = self.state() {
-            self.running = Some(Running { id: id.to_string(), machine, before: st.doc.clone(), selection_before: st.selection.clone() });
+    /// Capture a complete snapshot of document, selection, undo stack, redo stack, undo control
+    /// metadata (marks/group/control), revision, and mutation counter before a compound execution.
+    pub(crate) fn capture_history_backup(&self) -> Result<HistoryBackup> {
+        let st = self.state()?;
+        Ok(HistoryBackup {
+            uid: st.uid,
+            doc: st.doc.clone(),
+            selection: st.selection.clone(),
+            undo: st.undo.clone(),
+            redo: st.redo.clone(),
+            undo_ctl: st.undo_ctl.clone(),
+            revision: st.revision,
+            doc_mutation_gen: st.doc_mutation_gen,
+        })
+    }
+
+    /// Restore the full document and undo/redo/marks state verbatim after an aborted compound
+    /// command or caught panic so late errors never lose prior undo entries, marks, or redo.
+    pub(crate) fn restore_full_history(&mut self, backup: HistoryBackup) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == backup.uid) {
+            st.doc = backup.doc;
+            st.selection = backup.selection;
+            st.undo = backup.undo;
+            st.redo = backup.redo;
+            st.undo_ctl = backup.undo_ctl;
+            st.revision = backup.revision;
+            st.doc_mutation_gen = backup.doc_mutation_gen;
         }
+    }
+
+    /// Validate a deferred interactive step that will continue in an active prompt (`COPY` /
+    /// `MOCORO`) without pushing an intermediate undo step: runs REFEDIT + finite guards, bumps
+    /// `revision` for immediate redraw, and installs `Running` with the original `before_doc` and
+    /// `before_sel` so the entire interactive command commits as one single undo transaction.
+    pub(crate) fn finish_continuation_step(
+        &mut self,
+        cmd_id: &str,
+        before_doc: Arc<Drawing>,
+        before_sel: Vec<Handle>,
+        uid: u64,
+        machine: Box<dyn Interactive>,
+    ) -> Result<()> {
+        if let Some(msg) = cmd::blocks::refedit::after_command(self, &before_doc, cmd_id) {
+            self.restore_doc_snapshot(uid, before_doc, before_sel);
+            return Err(EngineError::Other(msg));
+        }
+        self.refuse_non_finite(Some(uid), &before_doc, &before_sel, cmd_id)?;
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
+            && !Arc::ptr_eq(&before_doc, &st.doc)
+        {
+            st.revision += 1;
+        }
+        self.running = Some(Running { id: cmd_id.to_string(), machine, before: before_doc, selection_before: before_sel });
+        Ok(())
     }
 
     /// Finalize an atomic UI-thread commit (from a background B-Rep job) with post-command passes,
@@ -1437,16 +1498,24 @@ impl Session {
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
-        if self.should_defer_cold_brep()
-            && let Some(job) = brep_async::try_prepare_command(self, spec.id, params)?
-        {
-            self.pending_brep_job = Some(job);
-            return Ok(serde_json::json!({ "status": "pending", "deferred": true }));
-        }
+        let pinned = if self.should_defer_cold_brep() {
+            match brep_async::try_prepare_or_pin_command(self, spec.id, params)? {
+                brep_async::PreparedCommand::Defer(job) => {
+                    self.pending_brep_job = Some(job);
+                    return Ok(serde_json::json!({ "status": "pending", "deferred": true }));
+                }
+                brep_async::PreparedCommand::RunPinned(pinned) => Some(pinned),
+            }
+        } else {
+            None
+        };
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
         let run = spec.run;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self, params)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match pinned {
+            Some(p) => brep_async::with_pinned_recipes(p, || run(self, params)),
+            None => run(self, params),
+        }));
         let result = match result {
             Ok(r) => r,
             Err(p) => {

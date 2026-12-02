@@ -359,39 +359,122 @@ impl BrepSolid {
         evaluate_recipe_inner(recipe, Some(cancel), Some(pinned))
     }
 
-    /// Run `f` with `pinned` bound on the current thread so `evaluate_recipe` resolves any
-    /// precomputed boolean prefix or full recipe in O(1) without touching `truck_shapeops`,
-    /// regardless of global LRU capacity or concurrent eviction.
+    /// Run `f` with `pinned` bound on the current thread (merged on top of any outer pinned map)
+    /// so `evaluate_recipe` resolves any precomputed boolean prefix or full recipe in O(1) without
+    /// touching `truck_shapeops`, regardless of global LRU capacity or concurrent eviction.
     pub fn with_pinned_recipes<R>(pinned: HashMap<String, BrepSolid>, f: impl FnOnce() -> R) -> R {
-        let prev = PINNED_RECIPES.with(|cell| cell.borrow_mut().replace(pinned));
+        if pinned.is_empty() {
+            return f();
+        }
+        let prev = PINNED_RECIPES.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let prev = slot.take();
+            let mut merged = prev.clone().unwrap_or_default();
+            merged.extend(pinned);
+            *slot = Some(merged);
+            prev
+        });
         let _guard = PinnedGuard { prev };
         f()
     }
 
-    /// Snapshot all currently-cached boolean prefixes (and full keys) for `recipes` from the
-    /// thread-local pinned map and global LRU so a synchronous multi-solid transform cannot
-    /// self-evict operand B's cached prefix while inserting operand A's transformed key.
-    pub fn pin_cached_boolean_prefixes(recipes: &[Recipe]) -> HashMap<String, BrepSolid> {
+    /// Atomically verify under the global LRU mutex that every required boolean key for `recipes`
+    /// is currently cached (in the thread-local pinned map or the global LRU) and capture owned
+    /// clones into a single map.
+    ///
+    /// - When `for_append` is `false` (evaluating `recipes` as-is: booleans, `query.metrics`,
+    ///   `export.stl`), a recipe is warm if either its full key OR every boolean prefix is cached.
+    /// - When `for_append` is `true` (appending a transform onto `recipes`), every boolean prefix
+    ///   of every recipe must be cached (because appending a transform invalidates the full key).
+    ///
+    /// Returns `Some(pinned)` iff EVERY required key is captured atomically (closing the
+    /// check-then-acquire concurrent eviction window); returns `None` if ANY key is missing.
+    pub fn try_pin_all_boolean_prefixes(recipes: &[Recipe], for_append: bool) -> Option<HashMap<String, BrepSolid>> {
+        // Pre-serialize keys before acquiring the LRU mutex.
+        let mut plan: Vec<(Option<String>, Vec<String>)> = Vec::with_capacity(recipes.len());
+        for recipe in recipes {
+            let mut prefixes = Vec::new();
+            for (idx, feature) in recipe.features.iter().enumerate() {
+                if matches!(feature.op, FeatureOp::Boolean { .. }) {
+                    let pk = recipe.features.get(..=idx).and_then(|prefix| serde_json::to_string(prefix).ok())?;
+                    prefixes.push(pk);
+                }
+            }
+            if prefixes.is_empty() {
+                continue;
+            }
+            let full_key = if !for_append { Some(serde_json::to_string(&recipe.features).ok()?) } else { None };
+            plan.push((full_key, prefixes));
+        }
+        if plan.is_empty() {
+            return Some(HashMap::new());
+        }
+        let guard = recipe_cache().lock().ok()?;
         let mut out = HashMap::new();
+        let lookup = |k: &str| -> Option<BrepSolid> {
+            if let Some(s) = pinned_get(k) {
+                return Some(s);
+            }
+            guard.iter().find(|(ck, _)| ck == k).map(|(_, s)| s.clone())
+        };
+        for (full_key, prefixes) in plan {
+            if let Some(fk) = full_key
+                && let Some(solid) = lookup(&fk)
+            {
+                out.insert(fk, solid);
+                for pk in prefixes {
+                    if !out.contains_key(&pk)
+                        && let Some(ps) = lookup(&pk)
+                    {
+                        out.insert(pk, ps);
+                    }
+                }
+                continue;
+            }
+            for pk in prefixes {
+                if out.contains_key(&pk) {
+                    continue;
+                }
+                let solid = lookup(&pk)?;
+                out.insert(pk, solid);
+            }
+        }
+        Some(out)
+    }
+
+    /// Snapshot all currently-cached boolean prefixes (and full keys) for `recipes` from the
+    /// thread-local pinned map and global LRU under a single mutex acquisition so a synchronous
+    /// multi-solid transform cannot self-evict operand B's cached prefix while inserting operand A's
+    /// transformed key.
+    pub fn pin_cached_boolean_prefixes(recipes: &[Recipe]) -> HashMap<String, BrepSolid> {
+        let mut keys = Vec::new();
         for recipe in recipes {
             let mut has_boolean = false;
             for (idx, feature) in recipe.features.iter().enumerate() {
                 if matches!(feature.op, FeatureOp::Boolean { .. }) {
                     has_boolean = true;
-                    if let Some(pk) = recipe.features.get(..=idx).and_then(|prefix| serde_json::to_string(prefix).ok())
-                        && !out.contains_key(&pk)
-                        && let Some(solid) = cache_get(&pk)
-                    {
-                        out.insert(pk, solid);
+                    if let Some(pk) = recipe.features.get(..=idx).and_then(|prefix| serde_json::to_string(prefix).ok()) {
+                        keys.push(pk);
                     }
                 }
             }
-            if has_boolean
-                && let Ok(fk) = serde_json::to_string(&recipe.features)
-                && !out.contains_key(&fk)
-                && let Some(solid) = cache_get(&fk)
-            {
-                out.insert(fk, solid);
+            if has_boolean && let Ok(fk) = serde_json::to_string(&recipe.features) {
+                keys.push(fk);
+            }
+        }
+        if keys.is_empty() {
+            return HashMap::new();
+        }
+        let Ok(guard) = recipe_cache().lock() else {
+            return HashMap::new();
+        };
+        let mut out = HashMap::new();
+        for k in keys {
+            if out.contains_key(&k) {
+                continue;
+            }
+            if let Some(solid) = pinned_get(&k).or_else(|| guard.iter().find(|(ck, _)| ck == &k).map(|(_, s)| s.clone())) {
+                out.insert(k, solid);
             }
         }
         out
@@ -402,9 +485,8 @@ impl BrepSolid {
         if recipes.is_empty() {
             return f();
         }
-        let mut merged = PINNED_RECIPES.with(|cell| cell.borrow().clone()).unwrap_or_default();
-        merged.extend(Self::pin_cached_boolean_prefixes(recipes));
-        if merged.is_empty() { f() } else { Self::with_pinned_recipes(merged, f) }
+        let pinned = Self::pin_cached_boolean_prefixes(recipes);
+        if pinned.is_empty() { f() } else { Self::with_pinned_recipes(pinned, f) }
     }
 
     /// Returns `true` when evaluating `recipe` as-is requires at least one cold boolean kernel

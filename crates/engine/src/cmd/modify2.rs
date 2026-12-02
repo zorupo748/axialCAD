@@ -1062,21 +1062,25 @@ impl AlignM {
         let (Some(s1), Some(d1)) = (self.pts.first().copied(), self.pts.get(1).copied()) else { return Ok(Step::Cancel) };
         let pair2 = self.pts.get(2).copied().zip(self.pts.get(3).copied());
         let m = align_matrix(s1, d1, pair2, scale);
-        if s.should_defer_cold_brep() {
-            let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, false);
-            if !recipes.is_empty() {
-                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                    cmd: "align",
-                    label: "Align",
-                    recipes,
-                    transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
-                    continuation: None,
-                });
-                s.set_selection(Vec::new());
-                return Ok(Step::Done);
+        let pinned = if s.should_defer_cold_brep() {
+            match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.objs, false) {
+                Ok(p) => p,
+                Err(recipes) => {
+                    s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                        cmd: "align",
+                        label: "Align",
+                        recipes,
+                        transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
+                        continuation: None,
+                    });
+                    s.set_selection(Vec::new());
+                    return Ok(Step::Done);
+                }
             }
-        }
-        super::modify::transform_entities(s, &self.objs, &m, false)?;
+        } else {
+            std::collections::HashMap::new()
+        };
+        cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || super::modify::transform_entities(s, &self.objs, &m, false))?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -2103,32 +2107,41 @@ pub(crate) fn arraypath(
         }
         mats.push(m);
     }
-    if s.should_defer_cold_brep() && !mats.is_empty() {
-        let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &objs, true);
-        if !recipes.is_empty() {
-            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                cmd: "arraypath",
-                label: "Path Array",
-                recipes,
-                transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: objs, matrices: mats, copy: true },
-                continuation: None,
-            });
-            return Ok(Vec::new());
+    let pinned = if s.should_defer_cold_brep() && !mats.is_empty() {
+        match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &objs, true) {
+            Ok(p) => p,
+            Err(recipes) => {
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                    cmd: "arraypath",
+                    label: "Path Array",
+                    recipes,
+                    transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: objs, matrices: mats, copy: true },
+                    continuation: None,
+                });
+                return Ok(Vec::new());
+            }
         }
-    }
+    } else {
+        std::collections::HashMap::new()
+    };
     let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &objs, true);
-    let doc_backup = s.doc()?.clone();
-    let res: Result<Vec<Handle>> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
-        let mut out = Vec::new();
-        for m in &mats {
-            out.extend(super::modify::transform_entities(s, &objs, m, true)?);
-        }
-        Ok(out)
+    let (doc_backup, sel_backup) = {
+        let st = s.state()?;
+        (st.doc.clone(), st.selection.clone())
+    };
+    let res: Result<Vec<Handle>> = cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || {
+        cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
+            let mut out = Vec::new();
+            for m in &mats {
+                out.extend(super::modify::transform_entities(s, &objs, m, true)?);
+            }
+            Ok(out)
+        })
     });
     match res {
         Ok(out) => Ok(out),
         Err(e) => {
-            *s.doc_mut()? = doc_backup;
+            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
             Err(e)
         }
     }

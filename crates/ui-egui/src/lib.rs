@@ -509,20 +509,29 @@ impl CadApp {
             return r;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.session.defer_cold_brep && !self.session.in_script {
-            match cadcraft_engine::brep_async::try_prepare_command(&self.session, id, &params) {
-                Ok(Some(spec)) => {
+        let pinned = if self.session.defer_cold_brep && !self.session.in_script {
+            match cadcraft_engine::brep_async::try_prepare_or_pin_command(&self.session, id, &params) {
+                Ok(cadcraft_engine::brep_async::PreparedCommand::Defer(spec)) => {
                     let job_id = self.launch_brep_job(spec, None)?;
                     return Ok(json!({ "status": "pending", "deferred": true, "job_id": job_id }));
                 }
-                Ok(None) => {}
+                Ok(cadcraft_engine::brep_async::PreparedCommand::RunPinned(pinned)) => Some(pinned),
                 Err(e) => {
                     let msg = e.to_string();
                     self.session.echo(msg.clone());
                     return Err(msg);
                 }
             }
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let r = match pinned {
+            Some(p) => cadcraft_engine::brep_async::with_pinned_recipes(p, || self.session.execute(id, &params)),
+            None => self.session.execute(id, &params),
         }
+        .map_err(|e| e.to_string());
+        #[cfg(target_arch = "wasm32")]
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         if let Some(launch) = self.launch_pending_brep_job() {
             let job_id = launch?;

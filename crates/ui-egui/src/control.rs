@@ -299,23 +299,32 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             let params = p.get("params").cloned().unwrap_or(json!({}));
             let params = if params.is_null() { json!({}) } else { params };
             #[cfg(not(target_arch = "wasm32"))]
-            if app.session.defer_cold_brep && !app.session.in_script {
-                match cadcraft_engine::brep_async::try_prepare_command(&app.session, id, &params) {
-                    Ok(Some(spec)) => {
+            let pinned = if app.session.defer_cold_brep && !app.session.in_script {
+                match cadcraft_engine::brep_async::try_prepare_or_pin_command(&app.session, id, &params) {
+                    Ok(cadcraft_engine::brep_async::PreparedCommand::Defer(spec)) => {
                         return match app.launch_brep_job(spec, Some(req.reply.clone())) {
                             Ok(_) => Outcome::Deferred,
                             Err(e) => err(e),
                         };
                     }
-                    Ok(None) => {}
+                    Ok(cadcraft_engine::brep_async::PreparedCommand::RunPinned(pinned)) => Some(pinned),
                     Err(e) => {
                         let msg = e.to_string();
                         app.session.echo(msg.clone());
                         return err(msg);
                     }
                 }
-            }
-            wrap(app.run(id, params))
+            } else {
+                None
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let res = match pinned {
+                Some(p) => cadcraft_engine::brep_async::with_pinned_recipes(p, || app.run(id, params)),
+                None => app.run(id, params),
+            };
+            #[cfg(target_arch = "wasm32")]
+            let res = app.run(id, params);
+            wrap(res)
         }
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };

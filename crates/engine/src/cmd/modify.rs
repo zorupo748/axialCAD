@@ -531,7 +531,10 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let d = delta_of("copy", p)?;
     let n = p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 10_000);
     let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &hs, true);
-    let doc_backup = s.doc()?.clone();
+    let (doc_backup, sel_backup) = {
+        let st = s.state()?;
+        (st.doc.clone(), st.selection.clone())
+    };
     let res: Result<Vec<String>> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
         let mut out = Vec::new();
         for k in 1..=n {
@@ -542,7 +545,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     match res {
         Ok(out) => Ok(json!({ "handles": out })),
         Err(e) => {
-            *s.doc_mut()? = doc_backup;
+            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
             Err(e)
         }
     }
@@ -864,21 +867,25 @@ impl StretchM {
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
         let partial: Vec<Handle> = self.objs.iter().filter(|h| !self.whole.contains(h)).copied().collect();
-        if s.should_defer_cold_brep() {
-            let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &whole, false);
-            if !recipes.is_empty() {
-                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                    cmd: "stretch",
-                    label: "Stretch",
-                    recipes,
-                    transform: crate::brep_async::DeferredTransform::Stretch { whole, partial, windows: self.windows.clone(), delta: d },
-                    continuation: None,
-                });
-                s.set_selection(Vec::new());
-                return Ok(Step::Done);
+        let pinned = if s.should_defer_cold_brep() {
+            match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &whole, false) {
+                Ok(p) => p,
+                Err(recipes) => {
+                    s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                        cmd: "stretch",
+                        label: "Stretch",
+                        recipes,
+                        transform: crate::brep_async::DeferredTransform::Stretch { whole, partial, windows: self.windows.clone(), delta: d },
+                        continuation: None,
+                    });
+                    s.set_selection(Vec::new());
+                    return Ok(Step::Done);
+                }
             }
-        }
-        transform_entities(s, &whole, &Mat3::translate(d), false)?;
+        } else {
+            std::collections::HashMap::new()
+        };
+        cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || transform_entities(s, &whole, &Mat3::translate(d), false))?;
         let doc = s.doc_mut()?;
         for h in partial {
             let locked = doc.entity(h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
@@ -2820,31 +2827,35 @@ impl SelectThen {
             _ => return Ok(Step::Continue),
         };
         let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
-        if s.should_defer_cold_brep() {
+        let pinned = if s.should_defer_cold_brep() {
             let doc = s.doc()?;
             if !is_wcs_z_axis(axis) && has_mixed_solid_and_planar(doc, &self.objs, self.copy_mode) {
                 return Err(bad("rotate", "cannot mix 3D solids and planar entities when rotating around a non-WCS-Z UCS axis"));
             }
-            let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(doc, &self.objs, self.copy_mode);
-            if !recipes.is_empty() {
-                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                    cmd: "rotate",
-                    label: "Rotate",
-                    recipes,
-                    transform: crate::brep_async::DeferredTransform::Rotate3d {
-                        handles: self.objs.clone(),
-                        pivot: base3,
-                        axis,
-                        angle_rad: new - r,
-                        copy: self.copy_mode,
-                    },
-                    continuation: None,
-                });
-                s.set_selection(Vec::new());
-                return Ok(Step::Done);
+            match crate::brep_async::try_pin_or_collect_cold_for_append(doc, &self.objs, self.copy_mode) {
+                Ok(p) => p,
+                Err(recipes) => {
+                    s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                        cmd: "rotate",
+                        label: "Rotate",
+                        recipes,
+                        transform: crate::brep_async::DeferredTransform::Rotate3d {
+                            handles: self.objs.clone(),
+                            pivot: base3,
+                            axis,
+                            angle_rad: new - r,
+                            copy: self.copy_mode,
+                        },
+                        continuation: None,
+                    });
+                    s.set_selection(Vec::new());
+                    return Ok(Step::Done);
+                }
             }
-        }
-        rotate_entities_3d(s, &self.objs, base3, axis, new - r, self.copy_mode)?;
+        } else {
+            std::collections::HashMap::new()
+        };
+        cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || rotate_entities_3d(s, &self.objs, base3, axis, new - r, self.copy_mode))?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -2903,27 +2914,31 @@ impl SelectThen {
 
     fn scale_by(&mut self, s: &mut Session, base3: Vec3, f: f64) -> Result<Step> {
         let f = require_length(Some(f))?;
-        if s.should_defer_cold_brep() {
-            let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, self.copy_mode);
-            if !recipes.is_empty() {
-                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                    cmd: "scale",
-                    label: "Scale",
-                    recipes,
-                    transform: crate::brep_async::DeferredTransform::Scale3d {
-                        handles: self.objs.clone(),
-                        base: base3,
-                        factor: f,
-                        copy: self.copy_mode,
-                    },
-                    continuation: None,
-                });
-                s.last_used.scale_factor = f;
-                s.set_selection(Vec::new());
-                return Ok(Step::Done);
+        let pinned = if s.should_defer_cold_brep() {
+            match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.objs, self.copy_mode) {
+                Ok(p) => p,
+                Err(recipes) => {
+                    s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                        cmd: "scale",
+                        label: "Scale",
+                        recipes,
+                        transform: crate::brep_async::DeferredTransform::Scale3d {
+                            handles: self.objs.clone(),
+                            base: base3,
+                            factor: f,
+                            copy: self.copy_mode,
+                        },
+                        continuation: None,
+                    });
+                    s.last_used.scale_factor = f;
+                    s.set_selection(Vec::new());
+                    return Ok(Step::Done);
+                }
             }
-        }
-        scale_entities_3d(s, &self.objs, base3, f, self.copy_mode)?;
+        } else {
+            std::collections::HashMap::new()
+        };
+        cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || scale_entities_3d(s, &self.objs, base3, f, self.copy_mode))?;
         // The next SCALE offers this factor only once the edit succeeds.
         s.last_used.scale_factor = f;
         s.set_selection(Vec::new());
@@ -3053,27 +3068,31 @@ impl Interactive for SelectThen {
             let Some(normal) = mirror_line_vertical_normal(a.xy(), b.xy()) else {
                 return Err(EngineError::Other("Mirror line points must differ.".into()));
             };
-            if s.should_defer_cold_brep() {
-                let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, !yes);
-                if !recipes.is_empty() {
-                    s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                        cmd: "mirror",
-                        label: "Mirror",
-                        recipes,
-                        transform: crate::brep_async::DeferredTransform::Mirror3d {
-                            handles: self.objs.clone(),
-                            a: a.xy(),
-                            b: b.xy(),
-                            normal,
-                            copy: !yes,
-                        },
-                        continuation: None,
-                    });
-                    s.set_selection(Vec::new());
-                    return Ok(Step::Done);
+            let pinned = if s.should_defer_cold_brep() {
+                match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.objs, !yes) {
+                    Ok(p) => p,
+                    Err(recipes) => {
+                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                            cmd: "mirror",
+                            label: "Mirror",
+                            recipes,
+                            transform: crate::brep_async::DeferredTransform::Mirror3d {
+                                handles: self.objs.clone(),
+                                a: a.xy(),
+                                b: b.xy(),
+                                normal,
+                                copy: !yes,
+                            },
+                            continuation: None,
+                        });
+                        s.set_selection(Vec::new());
+                        return Ok(Step::Done);
+                    }
                 }
-            }
-            mirror_entities_3d(s, &self.objs, a.xy(), b.xy(), normal, !yes)?;
+            } else {
+                std::collections::HashMap::new()
+            };
+            cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || mirror_entities_3d(s, &self.objs, a.xy(), b.xy(), normal, !yes))?;
             s.set_selection(Vec::new());
             return Ok(Step::Done);
         }
@@ -3114,9 +3133,35 @@ impl Interactive for SelectThen {
                     translate_entities_3d(s, &self.objs, p - base, false)?;
                 } else {
                     let m = Mat3::translate(p.xy() - base);
-                    if s.should_defer_cold_brep() {
-                        let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, false);
-                        if !recipes.is_empty() {
+                    let pinned = if s.should_defer_cold_brep() {
+                        match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.objs, false) {
+                            Ok(p) => p,
+                            Err(recipes) => {
+                                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                                    cmd: "move",
+                                    label: "Move",
+                                    recipes,
+                                    transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
+                                    continuation: None,
+                                });
+                                s.set_selection(Vec::new());
+                                return Ok(Step::Done);
+                            }
+                        }
+                    } else {
+                        std::collections::HashMap::new()
+                    };
+                    cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || transform_entities(s, &self.objs, &m, false))?;
+                }
+                s.set_selection(Vec::new());
+                Ok(Step::Done)
+            }
+            (Op::Move, 1, Input::Enter) => {
+                let m = Mat3::translate(base);
+                let pinned = if s.should_defer_cold_brep() {
+                    match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.objs, false) {
+                        Ok(p) => p,
+                        Err(recipes) => {
                             s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
                                 cmd: "move",
                                 label: "Move",
@@ -3128,48 +3173,34 @@ impl Interactive for SelectThen {
                             return Ok(Step::Done);
                         }
                     }
-                    transform_entities(s, &self.objs, &m, false)?;
-                }
-                s.set_selection(Vec::new());
-                Ok(Step::Done)
-            }
-            (Op::Move, 1, Input::Enter) => {
-                let m = Mat3::translate(base);
-                if s.should_defer_cold_brep() {
-                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, false);
-                    if !recipes.is_empty() {
-                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                            cmd: "move",
-                            label: "Move",
-                            recipes,
-                            transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
-                            continuation: None,
-                        });
-                        s.set_selection(Vec::new());
-                        return Ok(Step::Done);
-                    }
-                }
-                transform_entities(s, &self.objs, &m, false)?;
+                } else {
+                    std::collections::HashMap::new()
+                };
+                cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || transform_entities(s, &self.objs, &m, false))?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
             (Op::Copy, _, Input::Point3(p)) => {
                 let m = Mat3::translate(p.xy() - base);
-                if s.should_defer_cold_brep() {
-                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, true);
-                    if !recipes.is_empty() {
-                        let base3 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
-                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                            cmd: "copy",
-                            label: "Copy",
-                            recipes,
-                            transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: true },
-                            continuation: Some(crate::brep_async::InteractiveContinuation::Copy { objs: self.objs.clone(), base: base3 }),
-                        });
-                        return Ok(Step::Done);
+                let pinned = if s.should_defer_cold_brep() {
+                    match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.objs, true) {
+                        Ok(p) => p,
+                        Err(recipes) => {
+                            let base3 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
+                            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                                cmd: "copy",
+                                label: "Copy",
+                                recipes,
+                                transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: true },
+                                continuation: Some(crate::brep_async::InteractiveContinuation::Copy { objs: self.objs.clone(), base: base3 }),
+                            });
+                            return Ok(Step::Done);
+                        }
                     }
-                }
-                transform_entities(s, &self.objs, &m, true)?;
+                } else {
+                    std::collections::HashMap::new()
+                };
+                cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || transform_entities(s, &self.objs, &m, true))?;
                 Ok(Step::Continue)
             }
             (Op::Copy, _, Input::Enter) => {
@@ -3192,31 +3223,35 @@ impl Interactive for SelectThen {
                 };
                 s.last_used.rotate_angle = a;
                 let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
-                if s.should_defer_cold_brep() {
+                let pinned = if s.should_defer_cold_brep() {
                     let doc = s.doc()?;
                     if !is_wcs_z_axis(axis) && has_mixed_solid_and_planar(doc, &self.objs, self.copy_mode) {
                         return Err(bad("rotate", "cannot mix 3D solids and planar entities when rotating around a non-WCS-Z UCS axis"));
                     }
-                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(doc, &self.objs, self.copy_mode);
-                    if !recipes.is_empty() {
-                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                            cmd: "rotate",
-                            label: "Rotate",
-                            recipes,
-                            transform: crate::brep_async::DeferredTransform::Rotate3d {
-                                handles: self.objs.clone(),
-                                pivot: base3,
-                                axis,
-                                angle_rad: a,
-                                copy: self.copy_mode,
-                            },
-                            continuation: None,
-                        });
-                        s.set_selection(Vec::new());
-                        return Ok(Step::Done);
+                    match crate::brep_async::try_pin_or_collect_cold_for_append(doc, &self.objs, self.copy_mode) {
+                        Ok(p) => p,
+                        Err(recipes) => {
+                            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                                cmd: "rotate",
+                                label: "Rotate",
+                                recipes,
+                                transform: crate::brep_async::DeferredTransform::Rotate3d {
+                                    handles: self.objs.clone(),
+                                    pivot: base3,
+                                    axis,
+                                    angle_rad: a,
+                                    copy: self.copy_mode,
+                                },
+                                continuation: None,
+                            });
+                            s.set_selection(Vec::new());
+                            return Ok(Step::Done);
+                        }
                     }
-                }
-                rotate_entities_3d(s, &self.objs, base3, axis, a, self.copy_mode)?;
+                } else {
+                    std::collections::HashMap::new()
+                };
+                cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || rotate_entities_3d(s, &self.objs, base3, axis, a, self.copy_mode))?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
@@ -3229,27 +3264,31 @@ impl Interactive for SelectThen {
                     }
                     _ => require_length(Some(s.last_used.scale_factor))?,
                 };
-                if s.should_defer_cold_brep() {
-                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, self.copy_mode);
-                    if !recipes.is_empty() {
-                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                            cmd: "scale",
-                            label: "Scale",
-                            recipes,
-                            transform: crate::brep_async::DeferredTransform::Scale3d {
-                                handles: self.objs.clone(),
-                                base: base3,
-                                factor: f,
-                                copy: self.copy_mode,
-                            },
-                            continuation: None,
-                        });
-                        s.last_used.scale_factor = f;
-                        s.set_selection(Vec::new());
-                        return Ok(Step::Done);
+                let pinned = if s.should_defer_cold_brep() {
+                    match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.objs, self.copy_mode) {
+                        Ok(p) => p,
+                        Err(recipes) => {
+                            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                                cmd: "scale",
+                                label: "Scale",
+                                recipes,
+                                transform: crate::brep_async::DeferredTransform::Scale3d {
+                                    handles: self.objs.clone(),
+                                    base: base3,
+                                    factor: f,
+                                    copy: self.copy_mode,
+                                },
+                                continuation: None,
+                            });
+                            s.last_used.scale_factor = f;
+                            s.set_selection(Vec::new());
+                            return Ok(Step::Done);
+                        }
                     }
-                }
-                scale_entities_3d(s, &self.objs, base3, f, self.copy_mode)?;
+                } else {
+                    std::collections::HashMap::new()
+                };
+                cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || scale_entities_3d(s, &self.objs, base3, f, self.copy_mode))?;
                 s.last_used.scale_factor = f;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
@@ -4224,21 +4263,25 @@ impl Interactive for DisplaceM {
             if d != Vec2::ZERO {
                 let copy = self.inner.op == Op::Copy;
                 let m = Mat3::translate(d);
-                if s.should_defer_cold_brep() {
-                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.inner.objs, copy);
-                    if !recipes.is_empty() {
-                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                            cmd: if copy { "copy" } else { "move" },
-                            label: if copy { "Copy" } else { "Move" },
-                            recipes,
-                            transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.inner.objs.clone(), matrix: m, copy },
-                            continuation: None,
-                        });
-                        s.set_selection(Vec::new());
-                        return Ok(Step::Done);
+                let pinned = if s.should_defer_cold_brep() {
+                    match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.inner.objs, copy) {
+                        Ok(p) => p,
+                        Err(recipes) => {
+                            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                                cmd: if copy { "copy" } else { "move" },
+                                label: if copy { "Copy" } else { "Move" },
+                                recipes,
+                                transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.inner.objs.clone(), matrix: m, copy },
+                                continuation: None,
+                            });
+                            s.set_selection(Vec::new());
+                            return Ok(Step::Done);
+                        }
                     }
-                }
-                transform_entities(s, &self.inner.objs, &m, copy)?;
+                } else {
+                    std::collections::HashMap::new()
+                };
+                cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || transform_entities(s, &self.inner.objs, &m, copy))?;
             }
             s.set_selection(Vec::new());
             return Ok(Step::Done);

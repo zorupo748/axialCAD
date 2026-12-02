@@ -242,32 +242,41 @@ fn max_count(s: &Session, others: u64, objs: usize) -> u64 {
 
 fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) -> Result<usize> {
     let matrices: Vec<Mat3> = mats.collect();
-    if s.should_defer_cold_brep() && !matrices.is_empty() {
-        let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, hs, true);
-        if !recipes.is_empty() {
-            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                cmd: "array",
-                label: "Array",
-                recipes,
-                transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: hs.to_vec(), matrices, copy: true },
-                continuation: None,
-            });
-            return Ok(0);
+    let pinned = if s.should_defer_cold_brep() && !matrices.is_empty() {
+        match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, hs, true) {
+            Ok(p) => p,
+            Err(recipes) => {
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                    cmd: "array",
+                    label: "Array",
+                    recipes,
+                    transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: hs.to_vec(), matrices, copy: true },
+                    continuation: None,
+                });
+                return Ok(0);
+            }
         }
-    }
+    } else {
+        std::collections::HashMap::new()
+    };
     let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, hs, true);
-    let doc_backup = s.doc()?.clone();
-    let res: Result<usize> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
-        let mut n = 0;
-        for m in &matrices {
-            n += transform_entities(s, hs, m, true)?.len();
-        }
-        Ok(n)
+    let (doc_backup, sel_backup) = {
+        let st = s.state()?;
+        (st.doc.clone(), st.selection.clone())
+    };
+    let res: Result<usize> = cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || {
+        cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
+            let mut n = 0;
+            for m in &matrices {
+                n += transform_entities(s, hs, m, true)?.len();
+            }
+            Ok(n)
+        })
     });
     match res {
         Ok(n) => Ok(n),
         Err(e) => {
-            *s.doc_mut()? = doc_backup;
+            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
             Err(e)
         }
     }

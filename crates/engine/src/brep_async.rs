@@ -295,12 +295,57 @@ pub(crate) fn collect_all_boolean_recipes(doc: &Drawing, handles: &[Handle], inc
     recipes
 }
 
-/// If AT LEAST ONE solid in `handles` has a cold boolean prefix when appending a transform,
-/// return ALL boolean-containing recipes in `handles` (both warm and cold) so the worker pins
-/// every operand's boolean prefixes and mixed warm+cold selections never fall back to GUI eval.
-pub(crate) fn collect_cold_boolean_recipes_for_append(doc: &Drawing, handles: &[Handle], include_locked: bool) -> Vec<Recipe> {
+/// Opaque set of pre-captured B-Rep solids pinned on the current thread so synchronous warm
+/// execution cannot lose a cached boolean prefix to concurrent background-worker LRU eviction.
+#[derive(Default, Debug)]
+pub struct PinnedRecipes(pub(crate) HashMap<String, BrepSolid>);
+
+impl PinnedRecipes {
+    pub(crate) fn new(map: HashMap<String, BrepSolid>) -> Self {
+        Self(map)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Execute `f` with `pinned` bound on the current thread so `evaluate_recipe` resolves any
+/// atomically captured boolean prefix or full key in O(1) without touching `truck_shapeops`.
+pub fn with_pinned_recipes<R>(pinned: PinnedRecipes, f: impl FnOnce() -> R) -> R {
+    BrepSolid::with_pinned_recipes(pinned.0, f)
+}
+
+/// Outcome of preflighting a programmatic command under the global B-Rep LRU mutex.
+#[derive(Debug)]
+pub enum PreparedCommand {
+    /// At least one required boolean key is cold: run this job off the GUI thread.
+    Defer(BrepJobSpec),
+    /// All required boolean keys were atomically verified and captured under the LRU mutex:
+    /// run synchronously inside [`with_pinned_recipes`].
+    RunPinned(PinnedRecipes),
+}
+
+/// Atomically verify and capture all boolean prefixes of `handles` under the global LRU mutex.
+///
+/// - `Ok(pinned)`: every boolean prefix is currently warm and captured in `pinned`; run the
+///   synchronous transform inside `BrepSolid::with_pinned_recipes(pinned, || ...)` with zero
+///   eviction window.
+/// - `Err(all_recipes)`: at least one prefix is cold; returns ALL boolean recipes of `handles`
+///   (both warm and cold) so the background worker pins the entire selection.
+pub(crate) fn try_pin_or_collect_cold_for_append(
+    doc: &Drawing,
+    handles: &[Handle],
+    include_locked: bool,
+) -> std::result::Result<HashMap<String, BrepSolid>, Vec<Recipe>> {
     let all = collect_all_boolean_recipes(doc, handles, include_locked);
-    if all.iter().any(BrepSolid::recipe_has_cold_boolean_for_append) { all } else { Vec::new() }
+    if all.is_empty() {
+        return Ok(HashMap::new());
+    }
+    match BrepSolid::try_pin_all_boolean_prefixes(&all, true) {
+        Some(pinned) => Ok(pinned),
+        None => Err(all),
+    }
 }
 
 /// Resolve an input command id or alias to its canonical command id.
@@ -309,11 +354,12 @@ fn canonical_command_id(id: &str) -> String {
     if cmd::find_command(&lower).is_some() { lower } else { cmd::resolve_alias(&lower) }
 }
 
-/// Inspect a programmatic command (`id`, `params`) and, if it requires a cold B-Rep boolean
-/// evaluation, return a validated `Send` [`BrepJobSpec`] to run off the GUI thread.
+/// Inspect a programmatic command (`id`, `params`) under the global B-Rep LRU mutex and either:
+/// - return [`PreparedCommand::Defer`] with a validated `Send` [`BrepJobSpec`] to run off-thread, or
+/// - return [`PreparedCommand::RunPinned`] with all required boolean prefixes atomically pinned.
 ///
 /// Wrapped in `catch_unwind` so a bug in preflight never crashes the application.
-pub fn try_prepare_command(session: &Session, id: &str, params: &Value) -> Result<Option<BrepJobSpec>> {
+pub fn try_prepare_or_pin_command(session: &Session, id: &str, params: &Value) -> Result<PreparedCommand> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_prepare_command_inner(session, id, params))) {
         Ok(res) => res,
         Err(payload) => {
@@ -327,10 +373,18 @@ pub fn try_prepare_command(session: &Session, id: &str, params: &Value) -> Resul
     }
 }
 
-fn try_prepare_command_inner(session: &Session, id: &str, params: &Value) -> Result<Option<BrepJobSpec>> {
+/// Convenience wrapper returning only the deferred [`BrepJobSpec`], if any.
+pub fn try_prepare_command(session: &Session, id: &str, params: &Value) -> Result<Option<BrepJobSpec>> {
+    match try_prepare_or_pin_command(session, id, params)? {
+        PreparedCommand::Defer(spec) => Ok(Some(spec)),
+        PreparedCommand::RunPinned(_) => Ok(None),
+    }
+}
+
+fn try_prepare_command_inner(session: &Session, id: &str, params: &Value) -> Result<PreparedCommand> {
     let real_id = canonical_command_id(id);
     let Some(spec) = cmd::find_command(&real_id) else {
-        return Ok(None);
+        return Ok(PreparedCommand::RunPinned(PinnedRecipes::default()));
     };
     // Let disabled/bedit-refused commands fail immediately on the synchronous path.
     (spec.enabled)(session).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
@@ -355,23 +409,27 @@ fn try_prepare_command_inner(session: &Session, id: &str, params: &Value) -> Res
                 None => path.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default(),
             };
             if format != "stl" {
-                return Ok(None);
+                return Ok(PreparedCommand::RunPinned(PinnedRecipes::default()));
             }
             cmd::solids::prepare_stl_job(session, params, "export", true, true)
         }
         "solid.translate" | "solid.rotate" | "solid.scale" | "solid.mirror" => {
             let Some(handle) = params.get("handle").and_then(cmd::solids::parse_handle) else {
-                return Ok(None);
+                return Ok(PreparedCommand::RunPinned(PinnedRecipes::default()));
             };
             let Ok(doc) = session.doc() else {
-                return Ok(None);
+                return Ok(PreparedCommand::RunPinned(PinnedRecipes::default()));
             };
             let copy = spec.id == "solid.mirror" && params.get("copy").and_then(Value::as_bool) == Some(true);
-            let recipes = collect_cold_boolean_recipes_for_append(doc, &[handle], copy);
-            if recipes.is_empty() {
-                return Ok(None);
+            match try_pin_or_collect_cold_for_append(doc, &[handle], copy) {
+                Ok(pinned) => Ok(PreparedCommand::RunPinned(PinnedRecipes::new(pinned))),
+                Err(recipes) => Ok(PreparedCommand::Defer(BrepJobSpec::PrewarmThenExecute {
+                    cmd: spec.id.to_string(),
+                    label: spec.label.to_string(),
+                    recipes,
+                    params: params.clone(),
+                })),
             }
-            Ok(Some(BrepJobSpec::PrewarmThenExecute { cmd: spec.id.to_string(), label: spec.label.to_string(), recipes, params: params.clone() }))
         }
         "move" | "copy" | "rotate" | "scale" | "mirror" | "align" | "mocoro" | "array" | "arrayrect" | "arraypolar" | "arraypath" => {
             // Reuse the exact `targets()` resolver so `handle`, `handles`, `handles: null`,
@@ -389,34 +447,44 @@ fn try_prepare_command_inner(session: &Session, id: &str, params: &Value) -> Res
                     .is_some_and(|ops| ops.iter().any(|op| op.as_object().is_some_and(|m| m.contains_key("copy")))),
                 _ => false,
             };
-            let recipes = collect_cold_boolean_recipes_for_append(doc, &handles, include_locked);
-            if recipes.is_empty() {
-                return Ok(None);
+            match try_pin_or_collect_cold_for_append(doc, &handles, include_locked) {
+                Ok(pinned) => Ok(PreparedCommand::RunPinned(PinnedRecipes::new(pinned))),
+                Err(recipes) => {
+                    // Freeze the resolved handle list into an object (even when input was `Value::Null`
+                    // or a scalar with implicit selection) and strip singular `handle` so changing
+                    // selection during computation cannot redirect the commit to other solids.
+                    let mut frozen_params = if params.is_object() { params.clone() } else { json!({}) };
+                    if let Some(obj) = frozen_params.as_object_mut() {
+                        obj.remove("handle");
+                        obj.insert("handles".into(), json!(handles.iter().map(|h| h.hex()).collect::<Vec<_>>()));
+                    }
+                    Ok(PreparedCommand::Defer(BrepJobSpec::PrewarmThenExecute {
+                        cmd: spec.id.to_string(),
+                        label: spec.label.to_string(),
+                        recipes,
+                        params: frozen_params,
+                    }))
+                }
             }
-            // Freeze the resolved handle list into an object (even when input was `Value::Null`
-            // or a scalar with implicit selection) and strip singular `handle` so changing
-            // selection during computation cannot redirect the commit to other solids.
-            let mut frozen_params = if params.is_object() { params.clone() } else { json!({}) };
-            if let Some(obj) = frozen_params.as_object_mut() {
-                obj.remove("handle");
-                obj.insert("handles".into(), json!(handles.iter().map(|h| h.hex()).collect::<Vec<_>>()));
-            }
-            Ok(Some(BrepJobSpec::PrewarmThenExecute { cmd: spec.id.to_string(), label: spec.label.to_string(), recipes, params: frozen_params }))
         }
         "stretch" => {
             // Only the `fence` branch of STRETCH moves solids whole via `transform_entities`
             // (`window` and `polygon` branches only move vertices via `stretch_entity`).
             let Some(handles) = cmd::modify::stretch_fence_handles(session, params)? else {
-                return Ok(None);
+                return Ok(PreparedCommand::RunPinned(PinnedRecipes::default()));
             };
             let doc = session.doc()?;
-            let recipes = collect_cold_boolean_recipes_for_append(doc, &handles, false);
-            if recipes.is_empty() {
-                return Ok(None);
+            match try_pin_or_collect_cold_for_append(doc, &handles, false) {
+                Ok(pinned) => Ok(PreparedCommand::RunPinned(PinnedRecipes::new(pinned))),
+                Err(recipes) => Ok(PreparedCommand::Defer(BrepJobSpec::PrewarmThenExecute {
+                    cmd: spec.id.to_string(),
+                    label: spec.label.to_string(),
+                    recipes,
+                    params: params.clone(),
+                })),
             }
-            Ok(Some(BrepJobSpec::PrewarmThenExecute { cmd: spec.id.to_string(), label: spec.label.to_string(), recipes, params: params.clone() }))
         }
-        _ => Ok(None),
+        _ => Ok(PreparedCommand::RunPinned(PinnedRecipes::default())),
     }
 }
 
@@ -633,12 +701,12 @@ impl Drop for CommitGuard<'_> {
 ///   B-Rep solids bound so no cold `truck_shapeops` evaluation can occur on the GUI thread.
 /// - Protected by `catch_unwind` restoring the origin drawing on any escaped panic.
 pub fn commit_job(session: &mut Session, origin: &OriginDoc, result: BrepJobResult) -> std::result::Result<Value, String> {
-    let before = session.state().ok().map(|st| (st.uid, st.doc.clone(), st.selection.clone(), st.undo.len(), st.redo.clone()));
+    let before = session.capture_history_backup().ok();
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| commit_job_inner(session, origin, result))) {
         Ok(res) => res,
         Err(payload) => {
-            if let Some((uid, doc, sel, undo_len, redo)) = before {
-                session.restore_doc_and_history(uid, doc, sel, undo_len, redo);
+            if let Some(backup) = before {
+                session.restore_full_history(backup);
             }
             let msg = payload
                 .downcast_ref::<&str>()
@@ -778,23 +846,25 @@ fn commit_job_inner(session: &mut Session, origin: &OriginDoc, result: BrepJobRe
             Ok(meta)
         }
         BrepJobOutcome::PrewarmThenExecute { cmd, params, pinned } => {
-            let (before_doc, before_sel, uid, undo_len, redo_before) = session
-                .state()
-                .map_err(|e| e.to_string())
-                .map(|st| (st.doc.clone(), st.selection.clone(), st.uid, st.undo.len(), st.redo.clone()))?;
+            let backup = session.capture_history_backup().map_err(|e| e.to_string())?;
             session.executing_deferred_commit = true;
             let guard = CommitGuard(session);
             let res = BrepSolid::with_pinned_recipes(pinned, || guard.0.execute(&cmd, &params));
             match res {
                 Ok(v) => Ok(v),
                 Err(e) => {
-                    // Roll back any partial mutations and undo entries produced before the late error.
-                    guard.0.restore_doc_and_history(uid, before_doc, before_sel, undo_len, redo_before);
+                    // Restore document, selection, undo stack, redo stack, and undo marks/group
+                    // verbatim so late errors never lose prior history (including Control::One
+                    // and full-capacity undo stacks).
+                    guard.0.restore_full_history(backup);
                     Err(e.to_string())
                 }
             }
         }
         BrepJobOutcome::PrewarmThenTransform { cmd, label, transform, pinned, continuation } => {
+            if continuation.is_some() && (session.running.is_some() || session.suspended.is_some()) {
+                return Err("another interactive command is active; discarded stale B-Rep continuation".into());
+            }
             let (before_doc, before_sel, uid) =
                 session.state().map_err(|e| e.to_string()).map(|st| (st.doc.clone(), st.selection.clone(), st.uid))?;
             session.executing_deferred_commit = true;
@@ -832,25 +902,25 @@ fn commit_job_inner(session: &mut Session, origin: &OriginDoc, result: BrepJobRe
                     return Err(e.to_string());
                 }
             };
-            let before_for_cont = before_doc.clone();
-            if continuation.is_none() {
-                guard.0.set_selection(Vec::new());
-            }
-            if let Err(e) = guard.0.finish_atomic_commit(cmd, label, before_doc, before_sel, uid) {
-                return Err(e.to_string());
-            }
             if let Some(cont) = continuation {
-                match cont {
-                    InteractiveContinuation::Copy { objs, base } => {
-                        guard.0.resume_interactive("copy", cmd::modify::resume_copy_machine(objs, base));
-                    }
+                let before_for_cont = before_doc.clone();
+                let (cont_id, machine) = match cont {
+                    InteractiveContinuation::Copy { objs, base } => ("copy", cmd::modify::resume_copy_machine(objs, base)),
                     InteractiveContinuation::Mocoro { objs, base_before, next_base, mut history } => {
                         if history.len() >= 1000 {
                             history.remove(0);
                         }
                         history.push((before_for_cont, base_before));
-                        guard.0.resume_interactive("mocoro", cmd::modify2::mocoro::resume_mocoro_machine(objs, next_base, history));
+                        ("mocoro", cmd::modify2::mocoro::resume_mocoro_machine(objs, next_base, history))
                     }
+                };
+                if let Err(e) = guard.0.finish_continuation_step(cont_id, before_doc, before_sel, uid, machine) {
+                    return Err(e.to_string());
+                }
+            } else {
+                guard.0.set_selection(Vec::new());
+                if let Err(e) = guard.0.finish_atomic_commit(cmd, label, before_doc, before_sel, uid) {
+                    return Err(e.to_string());
                 }
             }
             Ok(json!({ "status": "ok", "handles": out_handles.iter().map(|h| h.hex()).collect::<Vec<_>>() }))

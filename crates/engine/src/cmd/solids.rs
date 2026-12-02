@@ -547,7 +547,10 @@ fn extrude_handles_atomic(s: &mut Session, handles: &[Handle], spec: DirectionSp
         profiles.push((*h, extract_extrude_profile(s, *h, cmd)?));
     }
 
-    let doc_backup = s.doc()?.clone();
+    let (doc_backup, sel_backup) = {
+        let st = s.state()?;
+        (st.doc.clone(), st.selection.clone())
+    };
     let mut created = Vec::with_capacity(profiles.len());
     let mut first_bbox = Bounds3::EMPTY;
     for (src_h, profile) in profiles {
@@ -559,7 +562,7 @@ fn extrude_handles_atomic(s: &mut Session, handles: &[Handle], spec: DirectionSp
                 created.push((src_h, solid_h));
             }
             Err(e) => {
-                *s.doc_mut()? = doc_backup;
+                s.restore_exact_doc_snapshot(doc_backup, sel_backup);
                 return Err(e);
             }
         }
@@ -1070,17 +1073,17 @@ fn run_query_solid(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-pub(crate) fn prepare_query_metrics_job(s: &Session, p: &Value) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+pub(crate) fn prepare_query_metrics_job(s: &Session, p: &Value) -> Result<crate::brep_async::PreparedCommand> {
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("query.metrics", "`handle` is required"))?;
     let doc = s.doc()?;
     let ent = doc.entity(handle).ok_or_else(|| bad("query.metrics", format!("entity {handle:?} not found")))?;
     let EntityKind::Solid3d(solid) = &ent.kind else {
         return Err(bad("query.metrics", format!("entity {handle:?} is not a 3D Solid")));
     };
-    if !BrepSolid::recipe_has_cold_boolean(&solid.recipe) {
-        return Ok(None);
+    if let Some(pinned) = BrepSolid::try_pin_all_boolean_prefixes(std::slice::from_ref(&solid.recipe), false) {
+        return Ok(crate::brep_async::PreparedCommand::RunPinned(crate::brep_async::PinnedRecipes::new(pinned)));
     }
-    Ok(Some(crate::brep_async::BrepJobSpec::QueryMetrics { handle, recipe: solid.recipe.clone() }))
+    Ok(crate::brep_async::PreparedCommand::Defer(crate::brep_async::BrepJobSpec::QueryMetrics { handle, recipe: solid.recipe.clone() }))
 }
 
 fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1338,7 +1341,7 @@ pub(crate) fn prepare_stl_job(
     cmd: &'static str,
     allow_selection: bool,
     is_export_cmd: bool,
-) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+) -> Result<crate::brep_async::PreparedCommand> {
     let path = p.get("path").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).map(str::to_string);
     if !is_export_cmd && path.is_none() {
         return Err(bad(cmd, "`path` is required"));
@@ -1350,21 +1353,19 @@ pub(crate) fn prepare_stl_job(
     let model_tol = resolve_stl_tolerance(p, unit_choice.info, cmd)?;
 
     let mut solids = Vec::with_capacity(handles.len());
-    let mut has_cold = false;
+    let mut recipes = Vec::with_capacity(handles.len());
     for h in handles {
         let ent = doc.entity(h).ok_or_else(|| bad(cmd, format!("entity {h:?} not found")))?;
         let EntityKind::Solid3d(solid) = &ent.kind else {
             return Err(bad(cmd, format!("entity {h:?} is not a 3D Solid")));
         };
-        if BrepSolid::recipe_has_cold_boolean(&solid.recipe) {
-            has_cold = true;
-        }
+        recipes.push(solid.recipe.clone());
         solids.push((h, solid.recipe.clone()));
     }
-    if !has_cold {
-        return Ok(None);
+    if let Some(pinned) = BrepSolid::try_pin_all_boolean_prefixes(&recipes, false) {
+        return Ok(crate::brep_async::PreparedCommand::RunPinned(crate::brep_async::PinnedRecipes::new(pinned)));
     }
-    Ok(Some(crate::brep_async::BrepJobSpec::ExportStl {
+    Ok(crate::brep_async::PreparedCommand::Defer(crate::brep_async::BrepJobSpec::ExportStl {
         cmd,
         solids,
         unit_code: unit_choice.info.code,
@@ -1645,7 +1646,7 @@ pub(crate) fn prepare_boolean_pair_job(
     cmd: &'static str,
     label: &'static str,
     kind: BooleanKind,
-) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+) -> Result<crate::brep_async::PreparedCommand> {
     let params = parse_boolean_params(cmd, p)?;
     let (target_recipe, tool_recipe) = {
         let doc = s.doc()?;
@@ -1662,10 +1663,10 @@ pub(crate) fn prepare_boolean_pair_job(
         (target_solid.recipe.clone(), tool_solid.recipe.clone())
     };
     let combined_recipe = merge_recipes_for_boolean(cmd, &target_recipe, &tool_recipe, kind, params.oversized)?;
-    if !BrepSolid::recipe_has_cold_boolean(&combined_recipe) {
-        return Ok(None);
+    if let Some(pinned) = BrepSolid::try_pin_all_boolean_prefixes(std::slice::from_ref(&combined_recipe), false) {
+        return Ok(crate::brep_async::PreparedCommand::RunPinned(crate::brep_async::PinnedRecipes::new(pinned)));
     }
-    Ok(Some(crate::brep_async::BrepJobSpec::BooleanPair {
+    Ok(crate::brep_async::PreparedCommand::Defer(crate::brep_async::BrepJobSpec::BooleanPair {
         cmd,
         label,
         target: params.target,
@@ -1714,13 +1715,16 @@ fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKi
 
     let solid = Solid3d::with_faces(combined_recipe, bbox, faces);
 
-    // Snapshot document before modifying to guarantee complete atomicity on any mutation failure
-    let doc_backup = s.doc()?.clone();
+    // Snapshot exact Arc<Drawing> before modifying to guarantee complete atomicity without spurious undo
+    let (doc_backup, sel_backup) = {
+        let st = s.state()?;
+        (st.doc.clone(), st.selection.clone())
+    };
 
     let handle = match s.add_entity(EntityKind::Solid3d(solid)) {
         Ok(h) => h,
         Err(e) => {
-            *s.doc_mut()? = doc_backup;
+            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
             return Err(e);
         }
     };
@@ -1730,7 +1734,7 @@ fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKi
         let rm_tool = s.doc_mut()?.remove_entity(params.tool);
         if rm_target.is_none() || rm_tool.is_none() {
             // Revert changes if operand deletion failed
-            *s.doc_mut()? = doc_backup;
+            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
             return Err(bad(cmd, "failed to remove operand entities cleanly; document restored"));
         }
     }
