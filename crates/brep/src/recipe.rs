@@ -108,14 +108,12 @@ fn evaluate_recipe_inner(
 
     let has_boolean = recipe.features.iter().any(|f| matches!(f.op, FeatureOp::Boolean { .. }));
     let full_key = if has_boolean { serde_json::to_string(&recipe.features).ok() } else { None };
-    let need_prefix_collection = collect_pinned.is_some() && !matches!(recipe.features.last().map(|f| &f.op), Some(FeatureOp::Boolean { .. }));
-    if !need_prefix_collection
+    // When collecting pinned solids for a subsequent transform append, always walk every feature
+    // so every boolean prefix (including earlier prefixes when a later boolean is warm) is pinned.
+    if collect_pinned.is_none()
         && let Some(ref k) = full_key
         && let Some(cached) = cache_get(k)
     {
-        if let Some(map) = collect_pinned.as_deref_mut() {
-            map.insert(k.clone(), cached.clone());
-        }
         return Ok(cached);
     }
 
@@ -368,6 +366,45 @@ impl BrepSolid {
         let prev = PINNED_RECIPES.with(|cell| cell.borrow_mut().replace(pinned));
         let _guard = PinnedGuard { prev };
         f()
+    }
+
+    /// Snapshot all currently-cached boolean prefixes (and full keys) for `recipes` from the
+    /// thread-local pinned map and global LRU so a synchronous multi-solid transform cannot
+    /// self-evict operand B's cached prefix while inserting operand A's transformed key.
+    pub fn pin_cached_boolean_prefixes(recipes: &[Recipe]) -> HashMap<String, BrepSolid> {
+        let mut out = HashMap::new();
+        for recipe in recipes {
+            let mut has_boolean = false;
+            for (idx, feature) in recipe.features.iter().enumerate() {
+                if matches!(feature.op, FeatureOp::Boolean { .. }) {
+                    has_boolean = true;
+                    if let Some(pk) = recipe.features.get(..=idx).and_then(|prefix| serde_json::to_string(prefix).ok())
+                        && !out.contains_key(&pk)
+                        && let Some(solid) = cache_get(&pk)
+                    {
+                        out.insert(pk, solid);
+                    }
+                }
+            }
+            if has_boolean
+                && let Ok(fk) = serde_json::to_string(&recipe.features)
+                && !out.contains_key(&fk)
+                && let Some(solid) = cache_get(&fk)
+            {
+                out.insert(fk, solid);
+            }
+        }
+        out
+    }
+
+    /// Run `f` with all currently-cached boolean prefixes of `recipes` pinned on this thread.
+    pub fn with_cached_boolean_prefixes_pinned<R>(recipes: &[Recipe], f: impl FnOnce() -> R) -> R {
+        if recipes.is_empty() {
+            return f();
+        }
+        let mut merged = PINNED_RECIPES.with(|cell| cell.borrow().clone()).unwrap_or_default();
+        merged.extend(Self::pin_cached_boolean_prefixes(recipes));
+        if merged.is_empty() { f() } else { Self::with_pinned_recipes(merged, f) }
     }
 
     /// Returns `true` when evaluating `recipe` as-is requires at least one cold boolean kernel

@@ -137,8 +137,9 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, hs, copy);
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
-    {
+    cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || -> Result<()> {
         let doc = s.doc()?;
         let has_solid = selection_has_solid(doc, hs, copy);
         for &h in hs {
@@ -162,7 +163,8 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
                 prepared.insert(h, candidate);
             }
         }
-    }
+        Ok(())
+    })?;
 
     let d = s.doc_mut()?;
     let mut out = Vec::new();
@@ -226,8 +228,9 @@ pub(crate) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
     if !pivot.is_finite() || !axis.is_finite() || !angle_rad.is_finite() || axis.len() <= 1e-12 {
         return Err(bad("rotate", "pivot, axis, and angle must be finite with a non-zero axis"));
     }
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, hs, copy);
     let mut rotated_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
-    {
+    cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || -> Result<()> {
         let doc = s.doc()?;
         if !is_wcs_z_axis(axis) && has_mixed_solid_and_planar(doc, hs, copy) {
             return Err(bad("rotate", "cannot mix 3D solids and planar entities when rotating around a non-WCS-Z UCS axis"));
@@ -243,7 +246,8 @@ pub(crate) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
                 rotated_solids.insert(h, candidate);
             }
         }
-    }
+        Ok(())
+    })?;
 
     let m = Mat3::rotate_about(pivot.xy(), angle_rad);
     let d = s.doc_mut()?;
@@ -284,9 +288,10 @@ pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, fac
     if !base3.is_finite() || !factor.is_finite() || factor <= 0.0 {
         return Err(bad("scale", "base point must be finite and factor must be strictly positive and finite"));
     }
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, hs, copy);
     let m = Mat3::scale_about(base3.xy(), factor);
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
-    {
+    cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || -> Result<()> {
         let doc = s.doc()?;
         for &h in hs {
             let Some(ent) = doc.entity(h) else { continue };
@@ -309,7 +314,8 @@ pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, fac
                 prepared.insert(h, candidate);
             }
         }
-    }
+        Ok(())
+    })?;
 
     let d = s.doc_mut()?;
     let mut out = Vec::new();
@@ -370,10 +376,11 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
     let Some(unit_normal) = cadcraft_doc::solid3d::normalize_mirror_normal(normal) else {
         return Err(bad("mirror", "mirror line points coincide or overflow"));
     };
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, hs, copy);
     let origin = Vec3::new(a.x, a.y, 0.0);
     let m = mirror_mat3_from_plane(a, unit_normal);
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
-    {
+    cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || -> Result<()> {
         let doc = s.doc()?;
         for &h in hs {
             let Some(ent) = doc.entity(h) else { continue };
@@ -396,7 +403,8 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
                 prepared.insert(h, candidate);
             }
         }
-    }
+        Ok(())
+    })?;
 
     let d = s.doc_mut()?;
     let mut out = Vec::new();
@@ -522,11 +530,22 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let d = delta_of("copy", p)?;
     let n = p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 10_000);
-    let mut out = Vec::new();
-    for k in 1..=n {
-        out.extend(transform_entities(s, &hs, &Mat3::translate(d * k as f64), true)?.into_iter().map(|h| h.hex()));
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &hs, true);
+    let doc_backup = s.doc()?.clone();
+    let res: Result<Vec<String>> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
+        let mut out = Vec::new();
+        for k in 1..=n {
+            out.extend(transform_entities(s, &hs, &Mat3::translate(d * k as f64), true)?.into_iter().map(|h| h.hex()));
+        }
+        Ok(out)
+    });
+    match res {
+        Ok(out) => Ok(json!({ "handles": out })),
+        Err(e) => {
+            *s.doc_mut()? = doc_backup;
+            Err(e)
+        }
     }
-    Ok(json!({ "handles": out }))
 }
 
 fn run_rotate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -621,6 +640,17 @@ pub(crate) fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
             }
         }
     }
+}
+
+/// Resolve the exact handles affected by `stretch` when `fence` is supplied (the only branch
+/// that moves solids whole via `transform_entities`). Returns `Ok(None)` for `window`/`polygon`.
+pub(crate) fn stretch_fence_handles(s: &Session, p: &Value) -> Result<Option<Vec<Handle>>> {
+    let Some(pts) = points_param(p, "fence") else { return Ok(None) };
+    if pts.len() < 2 || pts.len() > crate::select::MAX_MODE_POINTS || pts.iter().any(|q| !q.is_finite()) {
+        return Err(bad("stretch", format!("`fence` needs 2 to {} finite points", crate::select::MAX_MODE_POINTS)));
+    }
+    let space = s.space();
+    Ok(Some(crate::select::select_fence(s.doc()?, &space, &pts)))
 }
 
 fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -842,6 +872,7 @@ impl StretchM {
                     label: "Stretch",
                     recipes,
                     transform: crate::brep_async::DeferredTransform::Stretch { whole, partial, windows: self.windows.clone(), delta: d },
+                    continuation: None,
                 });
                 s.set_selection(Vec::new());
                 return Ok(Step::Done);
@@ -2807,6 +2838,7 @@ impl SelectThen {
                         angle_rad: new - r,
                         copy: self.copy_mode,
                     },
+                    continuation: None,
                 });
                 s.set_selection(Vec::new());
                 return Ok(Step::Done);
@@ -2884,6 +2916,7 @@ impl SelectThen {
                         factor: f,
                         copy: self.copy_mode,
                     },
+                    continuation: None,
                 });
                 s.last_used.scale_factor = f;
                 s.set_selection(Vec::new());
@@ -3034,6 +3067,7 @@ impl Interactive for SelectThen {
                             normal,
                             copy: !yes,
                         },
+                        continuation: None,
                     });
                     s.set_selection(Vec::new());
                     return Ok(Step::Done);
@@ -3088,6 +3122,7 @@ impl Interactive for SelectThen {
                                 label: "Move",
                                 recipes,
                                 transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
+                                continuation: None,
                             });
                             s.set_selection(Vec::new());
                             return Ok(Step::Done);
@@ -3108,6 +3143,7 @@ impl Interactive for SelectThen {
                             label: "Move",
                             recipes,
                             transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
+                            continuation: None,
                         });
                         s.set_selection(Vec::new());
                         return Ok(Step::Done);
@@ -3122,13 +3158,14 @@ impl Interactive for SelectThen {
                 if s.should_defer_cold_brep() {
                     let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, true);
                     if !recipes.is_empty() {
+                        let base3 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
                         s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
                             cmd: "copy",
                             label: "Copy",
                             recipes,
                             transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: true },
+                            continuation: Some(crate::brep_async::InteractiveContinuation::Copy { objs: self.objs.clone(), base: base3 }),
                         });
-                        s.set_selection(Vec::new());
                         return Ok(Step::Done);
                     }
                 }
@@ -3173,6 +3210,7 @@ impl Interactive for SelectThen {
                                 angle_rad: a,
                                 copy: self.copy_mode,
                             },
+                            continuation: None,
                         });
                         s.set_selection(Vec::new());
                         return Ok(Step::Done);
@@ -3204,6 +3242,7 @@ impl Interactive for SelectThen {
                                 factor: f,
                                 copy: self.copy_mode,
                             },
+                            continuation: None,
                         });
                         s.last_used.scale_factor = f;
                         s.set_selection(Vec::new());
@@ -4193,6 +4232,7 @@ impl Interactive for DisplaceM {
                             label: if copy { "Copy" } else { "Move" },
                             recipes,
                             transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.inner.objs.clone(), matrix: m, copy },
+                            continuation: None,
                         });
                         s.set_selection(Vec::new());
                         return Ok(Step::Done);
@@ -4221,6 +4261,15 @@ impl Interactive for DisplaceM {
         }
         self.inner.drag(s, c)
     }
+}
+
+/// Resume interactive `COPY` at "Specify second point or [Exit]" after a deferred cold copy commits.
+pub(crate) fn resume_copy_machine(objs: Vec<Handle>, base: Vec3) -> Box<dyn Interactive> {
+    let mut m = SelectThen::new(Op::Copy);
+    m.sel.done = true;
+    m.objs = objs;
+    m.pts.push(base);
+    Box::new(m)
 }
 
 pub(crate) fn _unused(_: Circle) {}

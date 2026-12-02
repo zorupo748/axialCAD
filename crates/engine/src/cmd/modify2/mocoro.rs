@@ -112,11 +112,23 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Every option is checked before the drawing changes.
     let ops = list.iter().enumerate().map(|(i, v)| parse_op(i, v)).collect::<Result<Vec<_>>>()?;
-    let mut copies = Vec::new();
-    for op in ops {
-        copies.extend(apply(s, &objs, &mut base, op)?);
+    let include_locked = ops.iter().any(|op| matches!(op, Op::Copy(_)));
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &objs, include_locked);
+    let doc_backup = s.doc()?.clone();
+    let res: Result<Vec<Handle>> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
+        let mut copies = Vec::new();
+        for op in ops {
+            copies.extend(apply(s, &objs, &mut base, op)?);
+        }
+        Ok(copies)
+    });
+    match res {
+        Ok(copies) => Ok(json!({ "handles": copies.iter().map(|h| h.hex()).collect::<Vec<_>>() })),
+        Err(e) => {
+            *s.doc_mut()? = doc_backup;
+            Err(e)
+        }
     }
-    Ok(json!({ "handles": copies.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
 /// The prompt MOCORO is at.
@@ -143,30 +155,53 @@ pub(super) struct MocoroM {
     history: Vec<(Arc<Drawing>, Vec2)>,
 }
 
+/// Resume interactive `MOCORO` at its Options prompt after a deferred cold step commits.
+pub(crate) fn resume_mocoro_machine(objs: Vec<Handle>, base: Vec2, history: Vec<(Arc<Drawing>, Vec2)>) -> Box<dyn Interactive> {
+    Box::new(MocoroM { sel: SelectPhase { done: true, ..Default::default() }, objs, base, mode: Mode::Options, history })
+}
+
 impl MocoroM {
     fn run(&mut self, s: &mut Session, op: Op) -> Result<Step> {
         if s.should_defer_cold_brep() && !matches!(op, Op::Base(_)) {
             let include_locked = matches!(op, Op::Copy(_));
             let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, include_locked);
             if !recipes.is_empty() {
-                let op_json = match op {
-                    Op::Move(p) => json!({ "op": "move", "to": [p.x, p.y] }),
-                    Op::Copy(p) => json!({ "op": "copy", "to": [p.x, p.y] }),
-                    Op::Rotate(a) => json!({ "op": "rotate", "angle": a.to_degrees() }),
-                    Op::Scale(f) => json!({ "op": "scale", "factor": f }),
-                    Op::Base(p) => json!({ "op": "base", "point": [p.x, p.y] }),
+                let b = self.base;
+                let (next_base, transform) = match op {
+                    Op::Move(p) => (
+                        p,
+                        crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: Mat3::translate(p - b), copy: false },
+                    ),
+                    Op::Copy(p) => {
+                        (b, crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: Mat3::translate(p - b), copy: true })
+                    }
+                    Op::Rotate(a) => (
+                        b,
+                        crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: Mat3::rotate_about(b, a), copy: false },
+                    ),
+                    Op::Scale(f) => (
+                        b,
+                        crate::brep_async::DeferredTransform::Scale3d {
+                            handles: self.objs.clone(),
+                            base: Vec3::new(b.x, b.y, 0.0),
+                            factor: f,
+                            copy: false,
+                        },
+                    ),
+                    Op::Base(p) => (p, crate::brep_async::DeferredTransform::Matrix2d { handles: Vec::new(), matrix: Mat3::IDENTITY, copy: false }),
                 };
-                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
-                    cmd: "mocoro".into(),
-                    label: "MOCORO".into(),
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                    cmd: "mocoro",
+                    label: "MOCORO",
                     recipes,
-                    params: json!({
-                        "handles": self.objs.iter().map(|h| h.hex()).collect::<Vec<_>>(),
-                        "base": [self.base.x, self.base.y],
-                        "ops": [op_json],
+                    transform,
+                    continuation: Some(crate::brep_async::InteractiveContinuation::Mocoro {
+                        objs: self.objs.clone(),
+                        base_before: b,
+                        next_base,
+                        history: self.history.clone(),
                     }),
                 });
-                s.set_selection(Vec::new());
                 return Ok(Step::Done);
             }
         }

@@ -250,15 +250,27 @@ fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) ->
                 label: "Array",
                 recipes,
                 transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: hs.to_vec(), matrices, copy: true },
+                continuation: None,
             });
             return Ok(0);
         }
     }
-    let mut n = 0;
-    for m in &matrices {
-        n += transform_entities(s, hs, m, true)?.len();
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, hs, true);
+    let doc_backup = s.doc()?.clone();
+    let res: Result<usize> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
+        let mut n = 0;
+        for m in &matrices {
+            n += transform_entities(s, hs, m, true)?.len();
+        }
+        Ok(n)
+    });
+    match res {
+        Ok(n) => Ok(n),
+        Err(e) => {
+            *s.doc_mut()? = doc_backup;
+            Err(e)
+        }
     }
-    Ok(n)
 }
 
 /// The objects transformed by each matrix, for the preview.

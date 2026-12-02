@@ -1245,4 +1245,412 @@ mod tests {
             "GUI thread must run 0 truck_shapeops evals on mirror commit"
         );
     }
+
+    #[test]
+    fn mixed_warm_cold_two_prefix_and_full_lru_transforms_do_zero_gui_kernel_evals() {
+        // Regressions for R2 #1:
+        // (a) Mixed warm+cold selection (A warm, B cold) pins BOTH so clearing LRU after worker
+        //     still performs 0 GUI kernel evals.
+        {
+            let mut app = CadApp::new(Session::new(), Services::default());
+            let ctx = egui::Context::default();
+            app.session.defer_cold_brep = false;
+            let make_sub = |s: &mut Session, ox: f64| -> String {
+                let a = s
+                    .execute("solid.box", &json!({"origin": [ox, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
+                    .ok()
+                    .and_then(|v| v["handle"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let b = s
+                    .execute("solid.box", &json!({"origin": [ox + 5.0, -1.0, -1.0], "size": [10.0, 12.0, 12.0]}))
+                    .ok()
+                    .and_then(|v| v["handle"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                s.execute("solid.subtract", &json!({"target": a, "tool": b, "delete_operands": true}))
+                    .ok()
+                    .and_then(|v| v["handle"].as_str().map(str::to_string))
+                    .unwrap_or_default()
+            };
+            let cold_h = make_sub(&mut app.session, 8100.0);
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            let warm_h = make_sub(&mut app.session, 8200.0);
+            app.session.defer_cold_brep = true;
+
+            app.brep_jobs.set_worker(Arc::new(|spec, cancel| {
+                let res = execute_job(spec, cancel);
+                cadcraft_engine::brep_async::clear_recipe_cache();
+                res
+            }));
+            let gui_before = cadcraft_engine::brep_async::thread_boolean_kernel_eval_count();
+            let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+            app = app.with_control(ctrl_rx);
+            let (req, pending) =
+                ControlRequest::new("engine.execute", json!({"command": "move", "params": {"handles": [warm_h, cold_h], "delta": [3.0, 0.0]}}));
+            let _ = ctrl_tx.send(req);
+            pump_frame(&mut app, &ctx);
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(pending.wait(Duration::from_secs(5))["ok"], true);
+            assert_eq!(
+                cadcraft_engine::brep_async::thread_boolean_kernel_eval_count(),
+                gui_before,
+                "mixed warm+cold selection must do 0 GUI kernel evals"
+            );
+        }
+
+        // (b) Two-boolean-prefix solid whose 2nd boolean is warm while 1st prefix was evicted.
+        {
+            let mut app = CadApp::new(Session::new(), Services::default());
+            let ctx = egui::Context::default();
+            app.session.defer_cold_brep = false;
+            let b1 = app
+                .session
+                .execute("solid.box", &json!({"origin": [8300.0, 0.0, 0.0], "size": [20.0, 10.0, 10.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let b2 = app
+                .session
+                .execute("solid.box", &json!({"origin": [8305.0, 5.0, -1.0], "size": [4.0, 6.0, 12.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let b3 = app
+                .session
+                .execute("solid.box", &json!({"origin": [8312.0, 5.0, -1.0], "size": [4.0, 6.0, 12.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let s1 = app
+                .session
+                .execute("solid.subtract", &json!({"target": b1, "tool": b2, "delete_operands": true}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let s2 = app
+                .session
+                .execute("solid.subtract", &json!({"target": s1, "tool": b3, "delete_operands": true}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            // Evict the 1st boolean prefix while keeping the 2nd boolean key warm (15 fillers).
+            for i in 0..15 {
+                let ox = 8400.0 + (i as f64) * 30.0;
+                let f1 = app
+                    .session
+                    .execute("solid.box", &json!({"origin": [ox, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
+                    .ok()
+                    .and_then(|v| v["handle"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let f2 = app
+                    .session
+                    .execute("solid.box", &json!({"origin": [ox + 5.0, -1.0, -1.0], "size": [10.0, 12.0, 12.0]}))
+                    .ok()
+                    .and_then(|v| v["handle"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let _ = app.session.execute("solid.subtract", &json!({"target": f1, "tool": f2, "delete_operands": true}));
+            }
+            app.session.defer_cold_brep = true;
+            let gui_before = cadcraft_engine::brep_async::thread_boolean_kernel_eval_count();
+            let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+            app = app.with_control(ctrl_rx);
+            let (req, pending) =
+                ControlRequest::new("engine.execute", json!({"command": "solid.translate", "params": {"handle": s2, "delta": [1.0, 0.0, 0.0]}}));
+            let _ = ctrl_tx.send(req);
+            pump_frame(&mut app, &ctx);
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(pending.wait(Duration::from_secs(5))["ok"], true);
+            assert_eq!(
+                cadcraft_engine::brep_async::thread_boolean_kernel_eval_count(),
+                gui_before,
+                "two-prefix boolean solid with evicted first prefix must do 0 GUI kernel evals"
+            );
+        }
+
+        // (c) Full 16-entry LRU with A and B both warm (B oldest) must not self-evict B during MOVE.
+        {
+            let mut app = CadApp::new(Session::new(), Services::default());
+            app.session.defer_cold_brep = false;
+            let make_sub = |s: &mut Session, ox: f64| -> String {
+                let a = s
+                    .execute("solid.box", &json!({"origin": [ox, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
+                    .ok()
+                    .and_then(|v| v["handle"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let b = s
+                    .execute("solid.box", &json!({"origin": [ox + 5.0, -1.0, -1.0], "size": [10.0, 12.0, 12.0]}))
+                    .ok()
+                    .and_then(|v| v["handle"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                s.execute("solid.subtract", &json!({"target": a, "tool": b, "delete_operands": true}))
+                    .ok()
+                    .and_then(|v| v["handle"].as_str().map(str::to_string))
+                    .unwrap_or_default()
+            };
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            let oldest_b = make_sub(&mut app.session, 8900.0);
+            let target_a = make_sub(&mut app.session, 8950.0);
+            for i in 0..14 {
+                let _ = make_sub(&mut app.session, 9000.0 + (i as f64) * 30.0);
+            }
+            app.session.defer_cold_brep = true;
+            let gui_before = cadcraft_engine::brep_async::thread_boolean_kernel_eval_count();
+            let res = app.run("move", json!({"handles": [target_a, oldest_b], "delta": [2.0, 0.0]}));
+            assert!(res.is_ok());
+            assert_eq!(
+                cadcraft_engine::brep_async::thread_boolean_kernel_eval_count(),
+                gui_before,
+                "hot multi-solid move with full 16-entry LRU must pin prefixes and do 0 GUI kernel evals"
+            );
+        }
+    }
+
+    #[test]
+    fn compound_late_failure_rolls_back_atomically_and_mocoro_locked_copy_and_continuations_work() {
+        // (a) R2 #2: MOCORO JSON late failure rolls back first op with 0 mutations and 0 undo entries.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(95.0);
+            let ctx = egui::Context::default();
+            app.session.defer_cold_brep = false;
+            let sub = app
+                .session
+                .execute("solid.subtract", &json!({"target": b1, "tool": b2, "delete_operands": true}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            app.session.defer_cold_brep = true;
+            cadcraft_engine::brep_async::clear_recipe_cache();
+
+            let doc_before = app.session.state().map(|st| st.doc.clone()).ok();
+            let undo_before = app.session.state().map(|st| st.undo.len()).unwrap_or(0);
+            let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+            app = app.with_control(ctrl_rx);
+            let (req, pending) = ControlRequest::new(
+                "engine.execute",
+                json!({
+                    "command": "mocoro",
+                    "params": {
+                        "handles": [sub],
+                        "base": [0, 0],
+                        "ops": [{"move": [1, 0]}, {"move": [1e100, 0]}]
+                    }
+                }),
+            );
+            let _ = ctrl_tx.send(req);
+            pump_frame(&mut app, &ctx);
+            wait_until_idle(&mut app, &ctx);
+            let resp = pending.wait(Duration::from_secs(5));
+            assert_eq!(resp["ok"], false, "overflowing second mocoro op must fail");
+            assert_eq!(app.session.state().map(|st| st.undo.len()).unwrap_or(999), undo_before);
+            assert!(
+                doc_before.as_ref().is_some_and(|d| app.session.state().is_ok_and(|st| Arc::ptr_eq(&st.doc, d))),
+                "failed compound mocoro must leave original Drawing Arc untouched"
+            );
+        }
+
+        // (b) R2 #3: MOCORO `{"copy": [10, 0]}` on a cold solid on a locked layer defers off-thread.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(96.0);
+            let ctx = egui::Context::default();
+            app.session.defer_cold_brep = false;
+            let sub = app
+                .session
+                .execute("solid.subtract", &json!({"target": b1, "tool": b2, "delete_operands": true}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let _ = app.session.execute("layer", &json!({"action": "lock", "name": "0"}));
+            app.session.defer_cold_brep = true;
+            cadcraft_engine::brep_async::clear_recipe_cache();
+
+            let worker_runs = Arc::new(AtomicUsize::new(0));
+            let worker_runs_w = Arc::clone(&worker_runs);
+            app.brep_jobs.set_worker(Arc::new(move |spec, cancel| {
+                worker_runs_w.fetch_add(1, Ordering::SeqCst);
+                execute_job(spec, cancel)
+            }));
+            let gui_before = cadcraft_engine::brep_async::thread_boolean_kernel_eval_count();
+            let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+            app = app.with_control(ctrl_rx);
+            let (req, pending) = ControlRequest::new(
+                "engine.execute",
+                json!({"command": "mocoro", "params": {"handles": [sub], "base": [0, 0], "ops": [{"copy": [20, 0]}]}}),
+            );
+            let _ = ctrl_tx.send(req);
+            pump_frame(&mut app, &ctx);
+            wait_until_idle(&mut app, &ctx);
+            let resp = pending.wait(Duration::from_secs(5));
+            assert_eq!(resp["ok"], true, "locked-layer mocoro copy failed: {resp}");
+            assert_eq!(worker_runs.load(Ordering::SeqCst), 1);
+            assert_eq!(cadcraft_engine::brep_async::thread_boolean_kernel_eval_count(), gui_before);
+        }
+
+        // (c) R2 #4: Interactive MOCORO and interactive COPY resume prompt cleanly after cold commit.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(97.0);
+            let ctx = egui::Context::default();
+            app.session.defer_cold_brep = false;
+            let sub = app
+                .session
+                .execute("solid.subtract", &json!({"target": b1, "tool": b2, "delete_operands": true}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let sub_h = Handle::parse_hex(&sub).unwrap_or(Handle(0));
+            app.session.defer_cold_brep = true;
+            cadcraft_engine::brep_async::clear_recipe_cache();
+
+            // Interactive COPY on cold solid commits copy #1 and resumes COPY prompt for copy #2.
+            app.start("copy");
+            let _ = app.session.input(cadcraft_engine::Input::Pick(vec![sub_h]));
+            let _ = app.session.input(cadcraft_engine::Input::Enter);
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(0.0, 0.0)));
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(25.0, 0.0)));
+            let _ = app.launch_pending_brep_job();
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 2);
+            assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copy"), "COPY must resume prompt");
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(50.0, 0.0)));
+            let _ = app.session.input(cadcraft_engine::Input::Enter);
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 3);
+
+            // Interactive MOCORO on cold solid commits move and resumes at Options prompt.
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            app.start("mocoro");
+            let _ = app.session.input(cadcraft_engine::Input::Pick(vec![sub_h]));
+            let _ = app.session.input(cadcraft_engine::Input::Enter);
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(0.0, 0.0)));
+            let _ = app.session.input(cadcraft_engine::Input::Keyword("Move".into()));
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(5.0, 0.0)));
+            let _ = app.launch_pending_brep_job();
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("mocoro"), "MOCORO must resume prompt");
+            let _ = app.session.input(cadcraft_engine::Input::Keyword("eXit".into()));
+            assert!(app.session.running.is_none());
+        }
+    }
+
+    #[test]
+    fn implicit_null_params_freeze_selection_and_control_reports_only_own_job() {
+        // R2 #3 (Value::Null freezes selection) & R2 #7 (cmdline.input / ui.menu.invoke job reporting).
+        let (mut app, b1, b2) = make_app_with_two_boxes(98.0);
+        let ctx = egui::Context::default();
+        app.session.defer_cold_brep = false;
+        let sub = app
+            .session
+            .execute("solid.subtract", &json!({"target": b1, "tool": b2, "delete_operands": true}))
+            .ok()
+            .and_then(|v| v["handle"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let sub_h = Handle::parse_hex(&sub).unwrap_or(Handle(0));
+        let other_box = app
+            .session
+            .execute("solid.box", &json!({"origin": [500.0, 0.0, 0.0], "size": [2.0, 2.0, 2.0]}))
+            .ok()
+            .and_then(|v| v["handle"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let other_h = Handle::parse_hex(&other_box).unwrap_or(Handle(0));
+        app.session.defer_cold_brep = true;
+        cadcraft_engine::brep_async::clear_recipe_cache();
+
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let started = Arc::new(Barrier::new(2));
+        let started_w = Arc::clone(&started);
+        app.brep_jobs.set_worker(Arc::new(move |spec, cancel| {
+            started_w.wait();
+            if let Ok(rx) = release_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            execute_job(spec, cancel)
+        }));
+
+        // Launch arrayrect with Value::Null and implicit selection = [sub_h].
+        app.session.set_selection(vec![sub_h]);
+        let r = app.run("arrayrect", Value::Null);
+        assert!(r.is_ok());
+        assert_eq!(r.as_ref().ok().and_then(|v| v["deferred"].as_bool()), Some(true));
+        started.wait();
+
+        // While worker is running, send an unrelated cmdline.input (must NOT falsely attach brepJob!).
+        let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+        app = app.with_control(ctrl_rx);
+        let (cmd_req, cmd_pending) = ControlRequest::new("cmdline.input", json!({"text": ""}));
+        let _ = ctrl_tx.send(cmd_req);
+        pump_frame(&mut app, &ctx);
+        let cmd_resp = cmd_pending.wait(Duration::from_secs(2));
+        assert!(
+            cmd_resp["result"].get("brepJob").is_none(),
+            "cmdline.input that did not launch a job must not attach an unrelated active brepJob: {cmd_resp}"
+        );
+
+        // Change selection while worker runs; commit must still act on frozen `sub_h`, not `other_h`.
+        app.session.set_selection(vec![other_h]);
+        let _ = release_tx.send(());
+        wait_until_idle(&mut app, &ctx);
+        // `arrayrect` defaults to associative, replacing frozen `sub_h` with an array entity while
+        // leaving `other_h` untouched as a Solid3d.
+        assert!(app.session.doc().ok().and_then(|d| d.entity(sub_h)).is_none(), "frozen sub_h must have been arrayed");
+        assert!(
+            matches!(app.session.doc().ok().and_then(|d| d.entity(other_h)).map(|e| &e.kind), Some(EntityKind::Solid3d(_))),
+            "reselected other_h must remain untouched"
+        );
+    }
+
+    #[test]
+    fn bedit_and_layout_space_transitions_discard_stale_result() {
+        // R2 #6: direct tests for layout switch and BEDIT enter+close round-trip.
+        // 1) Layout switch (Model -> Layout1) discards stale result.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(99.0);
+            let ctx = egui::Context::default();
+            let (release_tx, release_rx) = channel::<()>();
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+                if let Ok(rx) = release_rx.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(synthetic_solid_outcome(&spec))
+            }));
+            let before = app.session.doc().map(|d| d.entity_count()).unwrap_or(0);
+            assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+            assert!(app.run("layout.set", json!({"name": "Layout1"})).is_ok());
+            let _ = release_tx.send(());
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before);
+        }
+
+        // 2) BEDIT enter + BCLOSE without saving discards stale result even though Arc returns.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(100.0);
+            let ctx = egui::Context::default();
+            let ln = app
+                .session
+                .execute("line", &json!({"points": [[0, 0], [5, 0]]}))
+                .ok()
+                .and_then(|v| v["handles"].as_array().and_then(|a| a.first()).and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_default();
+            assert!(!ln.is_empty());
+            assert!(app.session.execute("block", &json!({"name": "TestBlk", "base": [0, 0], "handles": [ln]})).is_ok());
+
+            let (release_tx, release_rx) = channel::<()>();
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+                if let Ok(rx) = release_rx.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(synthetic_solid_outcome(&spec))
+            }));
+            let before = app.session.doc().map(|d| d.entity_count()).unwrap_or(0);
+            assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+            assert!(app.run("bedit", json!({"name": "TestBlk"})).is_ok());
+            assert!(app.run("bclose", json!({"save": false})).is_ok());
+            let _ = release_tx.send(());
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(
+                app.session.doc().map(|d| d.entity_count()).unwrap_or(0),
+                before,
+                "BEDIT enter+close round-trip must discard stale B-Rep result"
+            );
+        }
+    }
 }

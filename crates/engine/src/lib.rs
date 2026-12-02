@@ -1179,6 +1179,25 @@ impl Session {
         }
     }
 
+    /// Restore document, selection, undo stack length, and redo stack after an aborted compound
+    /// command or caught panic so late errors leave zero partial mutations and zero undo entries.
+    pub(crate) fn restore_doc_and_history(&mut self, uid: u64, doc: Arc<Drawing>, selection: Vec<Handle>, undo_len: usize, redo: Vec<Snapshot>) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
+            st.doc = doc;
+            st.selection = selection;
+            st.undo.truncate(undo_len);
+            st.redo = redo;
+            st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
+        }
+    }
+
+    /// Install an interactive prompt continuation after a deferred cold B-Rep step commits.
+    pub(crate) fn resume_interactive(&mut self, id: &str, machine: Box<dyn Interactive>) {
+        if let Ok(st) = self.state() {
+            self.running = Some(Running { id: id.to_string(), machine, before: st.doc.clone(), selection_before: st.selection.clone() });
+        }
+    }
+
     /// Finalize an atomic UI-thread commit (from a background B-Rep job) with post-command passes,
     /// finite-coordinate guard, and exactly 1 undo step.
     pub(crate) fn finish_atomic_commit(

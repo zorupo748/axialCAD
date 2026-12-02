@@ -176,13 +176,14 @@ impl BooleanMultiPlan {
         self.recipes.iter().any(cadcraft_brep::BrepSolid::recipe_has_cold_boolean)
     }
 
-    fn into_job_spec(self) -> crate::brep_async::BrepJobSpec {
+    fn into_job_spec(self, clear_selection: bool) -> crate::brep_async::BrepJobSpec {
         crate::brep_async::BrepJobSpec::BooleanMulti {
             cmd: self.cmd,
             label: self.label,
             recipes: self.recipes,
             delete_handles: self.delete_handles,
             multi_result: self.multi_result,
+            clear_selection,
         }
     }
 }
@@ -230,10 +231,23 @@ fn build_subtract_solids_plan(s: &Session, from_sol: &[Handle], rem_sol: &[Handl
     if rem_sol.is_empty() {
         return Err(other("Select solids to subtract."));
     }
+    // Deduplicate target and tool sets preserving order (matching UNION/INTERSECT deduplication).
+    let mut unique_from: Vec<Handle> = Vec::new();
+    for &h in from_sol {
+        if !unique_from.contains(&h) {
+            unique_from.push(h);
+        }
+    }
+    let mut unique_rem: Vec<Handle> = Vec::new();
+    for &h in rem_sol {
+        if !unique_rem.contains(&h) {
+            unique_rem.push(h);
+        }
+    }
     let doc = s.doc()?;
-    let mut recipes = Vec::with_capacity(from_sol.len());
+    let mut recipes = Vec::with_capacity(unique_from.len());
     let mut delete_handles = Vec::new();
-    for &target in from_sol {
+    for &target in &unique_from {
         if !delete_handles.contains(&target) {
             delete_handles.push(target);
         }
@@ -241,7 +255,7 @@ fn build_subtract_solids_plan(s: &Session, from_sol: &[Handle], rem_sol: &[Handl
             Some(EntityKind::Solid3d(sol)) => sol.recipe.clone(),
             _ => return Err(other("Select solids to subtract from.")),
         };
-        for &tool in rem_sol {
+        for &tool in &unique_rem {
             if target == tool {
                 return Err(other("A solid can't be subtracted from itself."));
             }
@@ -315,7 +329,7 @@ pub(crate) fn prepare_union_or_intersect_job(
     if !plan.has_cold_boolean() {
         return Ok(None);
     }
-    Ok(Some(plan.into_job_spec()))
+    Ok(Some(plan.into_job_spec(false)))
 }
 
 pub(crate) fn prepare_subtract_job(s: &Session, p: &Value) -> Result<Option<crate::brep_async::BrepJobSpec>> {
@@ -332,13 +346,13 @@ pub(crate) fn prepare_subtract_job(s: &Session, p: &Value) -> Result<Option<crat
     if !plan.has_cold_boolean() {
         return Ok(None);
     }
-    Ok(Some(plan.into_job_spec()))
+    Ok(Some(plan.into_job_spec(false)))
 }
 
 fn fold_solids(s: &mut Session, solids: &[Handle], op: Op) -> Result<Value> {
     let plan = build_fold_solids_plan(s, solids, op)?;
     if s.should_defer_cold_brep() && plan.has_cold_boolean() {
-        s.pending_brep_job = Some(plan.into_job_spec());
+        s.pending_brep_job = Some(plan.into_job_spec(true));
         return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
     }
     execute_boolean_multi_sync(s, plan)
@@ -392,7 +406,7 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
     if !from_sol.is_empty() || !rem_sol.is_empty() {
         let plan = build_subtract_solids_plan(s, &from_sol, &rem_sol)?;
         if s.should_defer_cold_brep() && plan.has_cold_boolean() {
-            s.pending_brep_job = Some(plan.into_job_spec());
+            s.pending_brep_job = Some(plan.into_job_spec(true));
             return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
         }
         return execute_boolean_multi_sync(s, plan);

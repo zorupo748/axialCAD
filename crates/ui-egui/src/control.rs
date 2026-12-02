@@ -319,8 +319,10 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         }
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
+            app.last_brep_launch = None;
             crate::menus::activate(app, id);
-            let launch = app.launch_pending_brep_job();
+            let _ = app.launch_pending_brep_job();
+            let launch = app.last_brep_launch.take();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 match launch {
@@ -338,12 +340,14 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         "cmdline.input" => {
             let text = s("text").unwrap_or("");
             let before = app.session.log.len();
+            app.last_brep_launch = None;
             let error = app.cmdline(text);
+            let launch = app.last_brep_launch.take();
             let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
-                if app.brep_jobs.busy() {
+                if matches!(launch, Some(Ok(_))) {
                     o.insert("brepJob".into(), app.brep_jobs.inspect_json());
                 }
                 if let Some(e) = error {

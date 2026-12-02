@@ -6,8 +6,8 @@
 //! solids) off the GUI thread without `unsafe` or shared mutable access to `Drawing` or `Session`.
 //!
 //! Operation-scoped pinned `BrepSolid` maps are returned directly from the worker to the UI-thread
-//! commit so committing 17+ solids or surviving global LRU eviction never falls back to cold
-//! `truck_shapeops` evaluation on the GUI thread.
+//! commit so committing 17+ solids, mixed warm/cold selections, or surviving global LRU eviction
+//! never falls back to cold `truck_shapeops` evaluation on the GUI thread.
 //!
 //! Thread spawning lives exclusively in the UI layer (`#[cfg(not(target_arch = "wasm32"))]`);
 //! this module stays portable across native and `wasm32`.
@@ -100,6 +100,16 @@ impl StretchArea {
     }
 }
 
+/// Optional interactive prompt continuation installed ONLY after a deferred transform commits
+/// successfully on the UI thread (never on cancel, error, or stale discard).
+#[derive(Clone, Debug)]
+pub enum InteractiveContinuation {
+    /// Resume interactive `COPY` at "Specify second point or [Exit]" with the same objects and base.
+    Copy { objs: Vec<Handle>, base: Vec3 },
+    /// Resume interactive `MOCORO` at its Options prompt with updated base and internal undo history.
+    Mocoro { objs: Vec<Handle>, base_before: Vec2, next_base: Vec2, history: Vec<(Arc<Drawing>, Vec2)> },
+}
+
 /// Top-level interactive entity transform deferred until cold boolean recipes are precomputed
 /// and pinned off-thread.
 #[derive(Clone, Debug)]
@@ -118,7 +128,14 @@ pub enum BrepJobSpec {
     /// Single-pair boolean (`solid.union`, `solid.subtract`, `solid.intersect`).
     BooleanPair { cmd: &'static str, label: &'static str, target: Handle, tool: Handle, delete_operands: bool, combined_recipe: Recipe },
     /// Multi-solid boolean (`union`, `subtract`, `intersect` — both JSON and interactive).
-    BooleanMulti { cmd: &'static str, label: &'static str, recipes: Vec<Recipe>, delete_handles: Vec<Handle>, multi_result: bool },
+    BooleanMulti {
+        cmd: &'static str,
+        label: &'static str,
+        recipes: Vec<Recipe>,
+        delete_handles: Vec<Handle>,
+        multi_result: bool,
+        clear_selection: bool,
+    },
     /// `query.metrics` on a solid whose boolean recipe is cold.
     QueryMetrics { handle: Handle, recipe: Recipe },
     /// `export.stl`, `stlout`, or `export` (`format = "stl"`) containing at least one cold boolean solid.
@@ -135,13 +152,19 @@ pub enum BrepJobSpec {
         is_export_cmd: bool,
         echo_summary: bool,
     },
-    /// Evaluate and pin all cold boolean prefixes off-thread, then execute a programmatic command
-    /// atomically on the UI thread with the pinned solids bound (independent of the 16-entry LRU).
+    /// Evaluate and pin all boolean prefixes of target solids off-thread, then execute a
+    /// programmatic command atomically on the UI thread with the pinned solids bound.
     PrewarmThenExecute { cmd: String, label: String, recipes: Vec<Recipe>, params: Value },
-    /// Evaluate and pin all cold boolean prefixes off-thread, then commit an interactive top-level
-    /// transform atomically on the UI thread using its canonical command id (preserving REFEDIT
-    /// and producing 1 undo step).
-    PrewarmThenTransform { cmd: &'static str, label: &'static str, recipes: Vec<Recipe>, transform: DeferredTransform },
+    /// Evaluate and pin all boolean prefixes of target solids off-thread, then commit an
+    /// interactive top-level transform atomically on the UI thread using its canonical command id
+    /// (preserving REFEDIT, 1 undo step, and optional prompt continuation on success).
+    PrewarmThenTransform {
+        cmd: &'static str,
+        label: &'static str,
+        recipes: Vec<Recipe>,
+        transform: DeferredTransform,
+        continuation: Option<InteractiveContinuation>,
+    },
 }
 
 impl BrepJobSpec {
@@ -187,6 +210,7 @@ pub enum BrepJobOutcome {
         solids: Vec<Solid3d>,
         delete_handles: Vec<Handle>,
         multi_result: bool,
+        clear_selection: bool,
     },
     QueryMetrics {
         handle: Handle,
@@ -217,6 +241,7 @@ pub enum BrepJobOutcome {
         label: &'static str,
         transform: DeferredTransform,
         pinned: HashMap<String, BrepSolid>,
+        continuation: Option<InteractiveContinuation>,
     },
 }
 
@@ -247,10 +272,9 @@ pub fn thread_boolean_kernel_eval_count() -> u64 {
     BrepSolid::thread_boolean_kernel_eval_count()
 }
 
-/// Collect unique cold boolean recipes referenced by `handles` in `doc` that will require cold
-/// boolean evaluation when a new transform feature is appended (checks every boolean prefix,
-/// ignoring whether the current full key is warm).
-pub(crate) fn collect_cold_boolean_recipes_for_append(doc: &Drawing, handles: &[Handle], include_locked: bool) -> Vec<Recipe> {
+/// Collect all unique boolean-containing recipes among `handles` in `doc` (used to pin warm
+/// prefixes during synchronous multi-solid transforms so a full 16-entry LRU cannot self-evict).
+pub(crate) fn collect_all_boolean_recipes(doc: &Drawing, handles: &[Handle], include_locked: bool) -> Vec<Recipe> {
     let mut seen_keys: Vec<String> = Vec::new();
     let mut recipes = Vec::new();
     for &h in handles {
@@ -259,7 +283,7 @@ pub(crate) fn collect_cold_boolean_recipes_for_append(doc: &Drawing, handles: &[
             continue;
         }
         let EntityKind::Solid3d(solid) = &ent.kind else { continue };
-        if !solid.uses_brep_evaluation() || !BrepSolid::recipe_has_cold_boolean_for_append(&solid.recipe) {
+        if !solid.uses_brep_evaluation() || !solid.recipe.features.iter().any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Boolean { .. })) {
             continue;
         }
         let key = serde_json::to_string(&solid.recipe.features).unwrap_or_default();
@@ -269,6 +293,14 @@ pub(crate) fn collect_cold_boolean_recipes_for_append(doc: &Drawing, handles: &[
         }
     }
     recipes
+}
+
+/// If AT LEAST ONE solid in `handles` has a cold boolean prefix when appending a transform,
+/// return ALL boolean-containing recipes in `handles` (both warm and cold) so the worker pins
+/// every operand's boolean prefixes and mixed warm+cold selections never fall back to GUI eval.
+pub(crate) fn collect_cold_boolean_recipes_for_append(doc: &Drawing, handles: &[Handle], include_locked: bool) -> Vec<Recipe> {
+    let all = collect_all_boolean_recipes(doc, handles, include_locked);
+    if all.iter().any(BrepSolid::recipe_has_cold_boolean_for_append) { all } else { Vec::new() }
 }
 
 /// Resolve an input command id or alias to its canonical command id.
@@ -350,19 +382,21 @@ fn try_prepare_command_inner(session: &Session, id: &str, params: &Value) -> Res
                 "copy" | "array" | "arrayrect" | "arraypolar" | "arraypath" => true,
                 "mirror" => !params.get("erase").and_then(Value::as_bool).unwrap_or(false),
                 "rotate" | "scale" => params.get("copy").and_then(Value::as_bool).unwrap_or(false),
+                // MOCORO JSON ops are single-key objects: `{"copy": [x, y]}`.
                 "mocoro" => params
                     .get("ops")
                     .and_then(Value::as_array)
-                    .is_some_and(|ops| ops.iter().any(|op| op.get("op").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("copy")))),
+                    .is_some_and(|ops| ops.iter().any(|op| op.as_object().is_some_and(|m| m.contains_key("copy")))),
                 _ => false,
             };
             let recipes = collect_cold_boolean_recipes_for_append(doc, &handles, include_locked);
             if recipes.is_empty() {
                 return Ok(None);
             }
-            // Freeze the resolved handle list into `frozen_params` (and strip singular `handle`)
-            // so changing selection during computation cannot redirect the commit to other solids.
-            let mut frozen_params = params.clone();
+            // Freeze the resolved handle list into an object (even when input was `Value::Null`
+            // or a scalar with implicit selection) and strip singular `handle` so changing
+            // selection during computation cannot redirect the commit to other solids.
+            let mut frozen_params = if params.is_object() { params.clone() } else { json!({}) };
             if let Some(obj) = frozen_params.as_object_mut() {
                 obj.remove("handle");
                 obj.insert("handles".into(), json!(handles.iter().map(|h| h.hex()).collect::<Vec<_>>()));
@@ -370,12 +404,12 @@ fn try_prepare_command_inner(session: &Session, id: &str, params: &Value) -> Res
             Ok(Some(BrepJobSpec::PrewarmThenExecute { cmd: spec.id.to_string(), label: spec.label.to_string(), recipes, params: frozen_params }))
         }
         "stretch" => {
+            // Only the `fence` branch of STRETCH moves solids whole via `transform_entities`
+            // (`window` and `polygon` branches only move vertices via `stretch_entity`).
+            let Some(handles) = cmd::modify::stretch_fence_handles(session, params)? else {
+                return Ok(None);
+            };
             let doc = session.doc()?;
-            let sp = session.space();
-            let handles: Vec<Handle> = doc
-                .space(&sp)
-                .map(|st| st.iter().filter_map(|e| matches!(e.kind, EntityKind::Solid3d(_)).then_some(e.handle)).collect())
-                .unwrap_or_default();
             let recipes = collect_cold_boolean_recipes_for_append(doc, &handles, false);
             if recipes.is_empty() {
                 return Ok(None);
@@ -464,13 +498,13 @@ fn execute_job_inner(spec: BrepJobSpec, cancel: &AtomicBool) -> BrepJobResult {
             check_cancelled(cancel)?;
             Ok(BrepJobOutcome::BooleanPair { cmd, label, target, tool, delete_operands, solid })
         }
-        BrepJobSpec::BooleanMulti { cmd, label, recipes, delete_handles, multi_result } => {
+        BrepJobSpec::BooleanMulti { cmd, label, recipes, delete_handles, multi_result, clear_selection } => {
             let mut solids = Vec::with_capacity(recipes.len());
             for recipe in recipes {
                 solids.push(evaluate_boolean_solid(cmd, recipe, Some(cancel))?);
             }
             check_cancelled(cancel)?;
-            Ok(BrepJobOutcome::BooleanMulti { cmd, label, solids, delete_handles, multi_result })
+            Ok(BrepJobOutcome::BooleanMulti { cmd, label, solids, delete_handles, multi_result, clear_selection })
         }
         BrepJobSpec::QueryMetrics { handle, recipe } => {
             let evaluated =
@@ -568,7 +602,7 @@ fn execute_job_inner(spec: BrepJobSpec, cancel: &AtomicBool) -> BrepJobResult {
             check_cancelled(cancel)?;
             Ok(BrepJobOutcome::PrewarmThenExecute { cmd, params, pinned })
         }
-        BrepJobSpec::PrewarmThenTransform { cmd, label, recipes, transform } => {
+        BrepJobSpec::PrewarmThenTransform { cmd, label, recipes, transform, continuation } => {
             let mut pinned = HashMap::new();
             for recipe in recipes {
                 check_cancelled(cancel)?;
@@ -576,7 +610,7 @@ fn execute_job_inner(spec: BrepJobSpec, cancel: &AtomicBool) -> BrepJobResult {
                     .map_err(|e| map_brep_err(cmd, "failed to evaluate solid", e))?;
             }
             check_cancelled(cancel)?;
-            Ok(BrepJobOutcome::PrewarmThenTransform { cmd, label, transform, pinned })
+            Ok(BrepJobOutcome::PrewarmThenTransform { cmd, label, transform, pinned, continuation })
         }
     }
 }
@@ -599,12 +633,12 @@ impl Drop for CommitGuard<'_> {
 ///   B-Rep solids bound so no cold `truck_shapeops` evaluation can occur on the GUI thread.
 /// - Protected by `catch_unwind` restoring the origin drawing on any escaped panic.
 pub fn commit_job(session: &mut Session, origin: &OriginDoc, result: BrepJobResult) -> std::result::Result<Value, String> {
-    let before = session.state().ok().map(|st| (st.uid, st.doc.clone(), st.selection.clone()));
+    let before = session.state().ok().map(|st| (st.uid, st.doc.clone(), st.selection.clone(), st.undo.len(), st.redo.clone()));
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| commit_job_inner(session, origin, result))) {
         Ok(res) => res,
         Err(payload) => {
-            if let Some((uid, doc, sel)) = before {
-                session.restore_doc_snapshot(uid, doc, sel);
+            if let Some((uid, doc, sel, undo_len, redo)) = before {
+                session.restore_doc_and_history(uid, doc, sel, undo_len, redo);
             }
             let msg = payload
                 .downcast_ref::<&str>()
@@ -663,7 +697,7 @@ fn commit_job_inner(session: &mut Session, origin: &OriginDoc, result: BrepJobRe
             }
             Ok(resp)
         }
-        BrepJobOutcome::BooleanMulti { cmd, label, solids, delete_handles, multi_result } => {
+        BrepJobOutcome::BooleanMulti { cmd, label, solids, delete_handles, multi_result, clear_selection } => {
             let (before_doc, before_sel, uid) =
                 session.state().map_err(|e| e.to_string()).map(|st| (st.doc.clone(), st.selection.clone(), st.uid))?;
 
@@ -684,7 +718,11 @@ fn commit_job_inner(session: &mut Session, origin: &OriginDoc, result: BrepJobRe
                     return Err(bad(cmd, "failed to remove operand entities cleanly; document restored").to_string());
                 }
             }
-            session.set_selection(Vec::new());
+            if clear_selection {
+                session.set_selection(Vec::new());
+            } else if let Ok(st) = session.state_mut() {
+                st.selection.retain(|h| !delete_handles.contains(h));
+            }
             if let Err(e) = session.finish_atomic_commit(cmd, label, before_doc, before_sel, uid) {
                 return Err(e.to_string());
             }
@@ -710,15 +748,12 @@ fn commit_job_inner(session: &mut Session, origin: &OriginDoc, result: BrepJobRe
             }))
         }
         BrepJobOutcome::ExportStl { cmd, bytes, mut meta, unit_code, unit_name, save_in_doc, path, solids_count, is_export_cmd, echo_summary } => {
-            // Pre-validate active document accessibility before touching disk if `save_in_doc` is set.
             if save_in_doc && session.doc().is_err() {
                 return Err("no active document".into());
             }
             if let Some(ref p) = path {
                 cmd::exchange::write_file(cmd, p, &bytes).map_err(|e| e.to_string())?;
             }
-            // Match synchronous `export.stl` / `stlout` / `export` (all `.noundo()` specs): persist
-            // INSUNITS on the drawing without creating an extra undo step inconsistent with sync.
             if save_in_doc {
                 session.doc_mut().map_err(|e| e.to_string())?.header.set_i64("INSUNITS", unit_code);
             }
@@ -743,11 +778,23 @@ fn commit_job_inner(session: &mut Session, origin: &OriginDoc, result: BrepJobRe
             Ok(meta)
         }
         BrepJobOutcome::PrewarmThenExecute { cmd, params, pinned } => {
+            let (before_doc, before_sel, uid, undo_len, redo_before) = session
+                .state()
+                .map_err(|e| e.to_string())
+                .map(|st| (st.doc.clone(), st.selection.clone(), st.uid, st.undo.len(), st.redo.clone()))?;
             session.executing_deferred_commit = true;
             let guard = CommitGuard(session);
-            BrepSolid::with_pinned_recipes(pinned, || guard.0.execute(&cmd, &params).map_err(|e| e.to_string()))
+            let res = BrepSolid::with_pinned_recipes(pinned, || guard.0.execute(&cmd, &params));
+            match res {
+                Ok(v) => Ok(v),
+                Err(e) => {
+                    // Roll back any partial mutations and undo entries produced before the late error.
+                    guard.0.restore_doc_and_history(uid, before_doc, before_sel, undo_len, redo_before);
+                    Err(e.to_string())
+                }
+            }
         }
-        BrepJobOutcome::PrewarmThenTransform { cmd, label, transform, pinned } => {
+        BrepJobOutcome::PrewarmThenTransform { cmd, label, transform, pinned, continuation } => {
             let (before_doc, before_sel, uid) =
                 session.state().map_err(|e| e.to_string()).map(|st| (st.doc.clone(), st.selection.clone(), st.uid))?;
             session.executing_deferred_commit = true;
@@ -785,9 +832,26 @@ fn commit_job_inner(session: &mut Session, origin: &OriginDoc, result: BrepJobRe
                     return Err(e.to_string());
                 }
             };
-            guard.0.set_selection(Vec::new());
+            let before_for_cont = before_doc.clone();
+            if continuation.is_none() {
+                guard.0.set_selection(Vec::new());
+            }
             if let Err(e) = guard.0.finish_atomic_commit(cmd, label, before_doc, before_sel, uid) {
                 return Err(e.to_string());
+            }
+            if let Some(cont) = continuation {
+                match cont {
+                    InteractiveContinuation::Copy { objs, base } => {
+                        guard.0.resume_interactive("copy", cmd::modify::resume_copy_machine(objs, base));
+                    }
+                    InteractiveContinuation::Mocoro { objs, base_before, next_base, mut history } => {
+                        if history.len() >= 1000 {
+                            history.remove(0);
+                        }
+                        history.push((before_for_cont, base_before));
+                        guard.0.resume_interactive("mocoro", cmd::modify2::mocoro::resume_mocoro_machine(objs, next_base, history));
+                    }
+                }
             }
             Ok(json!({ "status": "ok", "handles": out_handles.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
         }

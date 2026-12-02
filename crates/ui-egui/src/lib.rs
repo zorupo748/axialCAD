@@ -287,6 +287,10 @@ pub struct CadApp {
     pub opening: opening::Opening,
     /// Bounded background B-Rep job runner ([`brep_jobs`]).
     pub brep_jobs: brep_jobs::BrepJobs,
+    /// Outcome of the most recent pending B-Rep job launch attempt (`launch_pending_brep_job`),
+    /// consumed by control handlers (`ui.menu.invoke`, `cmdline.input`, etc.) so each request
+    /// reports only the job it actually started or rejected.
+    pub(crate) last_brep_launch: Option<Result<u64, String>>,
     /// LISP routines queued to run once drawing files finish opening.
     pub pending_lisp: Vec<(String, String)>,
     /// Whether any drawing finished opening successfully while LISP routines were pending.
@@ -356,6 +360,7 @@ impl CadApp {
             status: None,
             opening: opening::Opening::default(),
             brep_jobs: brep_jobs::BrepJobs::default(),
+            last_brep_launch: None,
             pending_lisp: Vec::new(),
             opened_while_pending: false,
             integrated_titlebar: false,
@@ -444,13 +449,16 @@ impl CadApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let spec = self.session.pending_brep_job.take()?;
-            if (self.quit_requested && self.quit_confirmed) || self.brep_jobs.is_closing() {
+            let res = if (self.quit_requested && self.quit_confirmed) || self.brep_jobs.is_closing() {
                 let msg = "cannot start B-Rep operation: application is closing".to_string();
                 self.session.echo(msg.clone());
                 self.set_status(msg.clone());
-                return Some(Err(msg));
-            }
-            Some(self.launch_brep_job(spec, None))
+                Err(msg)
+            } else {
+                self.launch_brep_job(spec, None)
+            };
+            self.last_brep_launch = Some(res.clone());
+            Some(res)
         }
         #[cfg(target_arch = "wasm32")]
         {

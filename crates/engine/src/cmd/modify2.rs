@@ -16,7 +16,7 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 
 mod curve_edits;
 mod fillet_pline;
-mod mocoro;
+pub(crate) mod mocoro;
 pub(crate) use curve_edits::{closed_kind, join_close, join_curves};
 pub(crate) use fillet_pline::{ChamferDistances, fillet_pline};
 
@@ -1070,6 +1070,7 @@ impl AlignM {
                     label: "Align",
                     recipes,
                     transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
+                    continuation: None,
                 });
                 s.set_selection(Vec::new());
                 return Ok(Step::Done);
@@ -2110,15 +2111,27 @@ pub(crate) fn arraypath(
                 label: "Path Array",
                 recipes,
                 transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: objs, matrices: mats, copy: true },
+                continuation: None,
             });
             return Ok(Vec::new());
         }
     }
-    let mut out = Vec::new();
-    for m in &mats {
-        out.extend(super::modify::transform_entities(s, &objs, m, true)?);
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &objs, true);
+    let doc_backup = s.doc()?.clone();
+    let res: Result<Vec<Handle>> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
+        let mut out = Vec::new();
+        for m in &mats {
+            out.extend(super::modify::transform_entities(s, &objs, m, true)?);
+        }
+        Ok(out)
+    });
+    match res {
+        Ok(out) => Ok(out),
+        Err(e) => {
+            *s.doc_mut()? = doc_backup;
+            Err(e)
+        }
     }
-    Ok(out)
 }
 
 fn run_arraypath(s: &mut Session, p: &Value) -> Result<Value> {
