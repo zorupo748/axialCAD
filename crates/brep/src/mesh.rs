@@ -344,9 +344,19 @@ impl TriangleMesh {
         let tol_x = axis_tol(span.x);
         let tol_y = axis_tol(span.y);
         let tol_z = axis_tol(span.z);
+        // Use a `2 * tol` spatial-hash cell pitch while keeping the exact `<= tol` geometric filter:
+        // with pitch `2 * tol`, any f64 pair with `|p - q| <= tol` has `|(p-o)/(2*tol) - (q-o)/(2*tol)| <= 0.5 + O(eps) < 1`,
+        // guaranteeing `|cell(p) - cell(q)| <= 1` even under worst-case IEEE-754 division rounding.
+        let cell_pitch = |t: f64| -> f64 {
+            let doubled = t * 2.0;
+            if doubled.is_finite() { doubled } else { t }
+        };
+        let step_x = cell_pitch(tol_x);
+        let step_y = cell_pitch(tol_y);
+        let step_z = cell_pitch(tol_z);
         const MAX_EXACT_INT: f64 = (1_i64 << 52) as f64;
-        let cell_coord = |v: f64, tol: f64| -> Result<i64, BrepError> {
-            let q = (v / tol).floor();
+        let cell_coord = |v: f64, step: f64| -> Result<i64, BrepError> {
+            let q = (v / step).floor();
             if !q.is_finite() || q.abs() > MAX_EXACT_INT {
                 return Err(BrepError::InvalidGeometry("solid mesh vertex quantization exceeded representable integer range".into()));
             }
@@ -371,7 +381,7 @@ impl TriangleMesh {
                     Some(&id) => id,
                     None => {
                         let local = p - origin_ref;
-                        let cell = (cell_coord(local.x, tol_x)?, cell_coord(local.y, tol_y)?, cell_coord(local.z, tol_z)?);
+                        let cell = (cell_coord(local.x, step_x)?, cell_coord(local.y, step_y)?, cell_coord(local.z, step_z)?);
                         let id = unique_pts.len();
                         exact_lut.insert(key, id);
                         unique_pts.push(p);

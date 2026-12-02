@@ -755,15 +755,20 @@ impl Solid3d {
                     if !origin.is_finite() || !axis.is_finite() || !angle.is_finite() || !axis_len.is_finite() || axis_len <= 1e-12 {
                         return None;
                     }
-                    let unit_axis = axis * (1.0 / axis_len);
-                    center = rotate_point_around_axis(center, origin, unit_axis, normalize_rotation_angle(angle));
+                    let eff = normalize_rotation_angle(angle);
+                    if eff.abs() > 1e-15 {
+                        let unit_axis = axis * (1.0 / axis_len);
+                        center = rotate_point_around_axis(center, origin, unit_axis, eff);
+                    }
                 }
                 FeatureOp::Scale { origin, factor, .. } => {
                     if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
                         return None;
                     }
-                    center = scale_point_about(center, origin, factor);
-                    radius *= factor;
+                    if (factor - 1.0).abs() > 1e-15 {
+                        center = scale_point_about(center, origin, factor);
+                        radius *= factor;
+                    }
                 }
                 FeatureOp::Mirror { origin, normal, .. } => {
                     let unit_normal = normalize_mirror_normal(normal)?;

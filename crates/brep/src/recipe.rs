@@ -112,7 +112,7 @@ impl EvaluateRecipe for Recipe {
                         }
                         let unit_axis = *axis * (1.0 / axis_len);
                         let eff = normalize_rotation_angle(*angle);
-                        let next_c = rotate_point_around_axis(c, *origin, unit_axis, eff);
+                        let next_c = if eff.abs() <= 1e-15 { c } else { rotate_point_around_axis(c, *origin, unit_axis, eff) };
                         if !sphere_params_conditioned(next_c, r) {
                             return Err(BrepError::InvalidGeometry("rotated sphere exceeds representable floating-point precision".into()));
                         }
@@ -137,8 +137,8 @@ impl EvaluateRecipe for Recipe {
                         return Err(BrepError::InvalidGeometry("scale origin must be finite and factor strictly positive".into()));
                     }
                     if let Some(&(c, r)) = sphere_params.get(target_id) {
-                        let next_c = scale_point_about(c, *origin, *factor);
-                        let next_r = r * *factor;
+                        let (next_c, next_r) =
+                            if (*factor - 1.0).abs() <= 1e-15 { (c, r) } else { (scale_point_about(c, *origin, *factor), r * *factor) };
                         if !sphere_params_conditioned(next_c, next_r) {
                             return Err(BrepError::InvalidGeometry("scaled sphere exceeds representable floating-point precision".into()));
                         }

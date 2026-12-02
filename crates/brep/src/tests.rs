@@ -1827,6 +1827,35 @@ fn test_validate_closed_manifold_order_invariant_across_quantization_boundary() 
         assert_eq!(rep.unique_vertex_count, 4);
         assert_eq!(rep.open_edges, 0);
     }
+
+    // Codex Round-2 Finding 1 regression: exact IEEE-754 f64 pair whose distance <= tol_x yet
+    // whose naive `floor((v - bb.min) / tol_x)` values differed by 2 cells (`903910` vs `903912`).
+    let min_x = -0.432_892_114_416_956_5_f64;
+    let max_x = 0.512_229_413_135_739_8_f64;
+    let px = 0.421_413_630_674_728_65_f64;
+    let qx = 0.421_414_575_796_256_2_f64;
+    let tol_expected = (max_x - min_x) * 1e-6;
+    assert!((qx - px) <= tol_expected, "pair must satisfy qx - px <= tol_x");
+    let r2_a = Vec3::new(px, 0.0, 0.0);
+    let r2_b = Vec3::new(qx, 0.0, 0.0);
+    let r2_x = Vec3::new(min_x, 0.0, 0.0);
+    let r2_y = Vec3::new(max_x, 1.0, 0.0);
+    let r2_z = Vec3::new(max_x, 0.0, 1.0);
+    let r2_faces = [[r2_a, r2_x, r2_y], [r2_b, r2_z, r2_x], [r2_a, r2_y, r2_z], [r2_x, r2_z, r2_y]];
+    let mut r2_pos = Vec::with_capacity(12);
+    let mut r2_tris = Vec::with_capacity(4);
+    let mut r2_norms = Vec::with_capacity(4);
+    for (idx, &[p0, p1, p2]) in r2_faces.iter().enumerate() {
+        r2_pos.push(p0);
+        r2_pos.push(p1);
+        r2_pos.push(p2);
+        r2_tris.push([idx * 3, idx * 3 + 1, idx * 3 + 2]);
+        r2_norms.push((p1 - p0).cross(p2 - p0).normalized());
+    }
+    let r2_mesh = TriangleMesh { positions: r2_pos, triangles: r2_tris, normals: r2_norms };
+    let r2_rep = r2_mesh.validate_closed_manifold().expect("f64 cell-rounding boundary seam pair <= tol_x must weld");
+    assert_eq!(r2_rep.unique_vertex_count, 4);
+    assert_eq!(r2_rep.open_edges, 0);
 }
 
 #[test]
@@ -1857,4 +1886,32 @@ fn test_brep_sphere_recipe_rejects_collapsed_transforms_direct_and_in_boolean() 
     r_mir.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
     r_mir.add_feature(2, FeatureOp::Mirror { target_id: 1, origin: Vec3::new(1e17, 0.0, 0.0), normal: Vec3::X });
     assert!(matches!(BrepSolid::evaluate_recipe(&r_mir), Err(BrepError::InvalidGeometry(_))));
+
+    // Codex Round-2 Finding 2 regression: effective-zero rotation (`|eff_angle| <= 1e-15`) and
+    // effective-unit scale (`|factor - 1| <= 1e-15`) about a huge pivot (1e17, 0, 0) are no-ops
+    // in B-Rep; analytic sphere tracking and subsequent demote/re-promote MUST stay at origin
+    // instead of drifting to y ~= -100.
+    let mut r_noop_rot = Recipe::new();
+    r_noop_rot.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_noop_rot.add_feature(2, FeatureOp::Rotation { target_id: 1, origin: Vec3::new(1e17, 0.0, 0.0), axis: Vec3::Z, angle: 1e-15 });
+    r_noop_rot.add_feature(3, FeatureOp::Scale { target_id: 2, origin: Vec3::ZERO, factor: 1e-10 });
+    r_noop_rot.add_feature(4, FeatureOp::Scale { target_id: 3, origin: Vec3::ZERO, factor: 1e10 });
+    let doc_rot = cadcraft_doc::Solid3d::new(r_noop_rot.clone());
+    let (c_rot, rad_rot) = doc_rot.evaluated_sphere_params().expect("noop rot analytic params");
+    assert!(c_rot.len() < 1e-12 && (rad_rot - 1.0).abs() < 1e-12, "noop rot drifted analytic params: ({c_rot:?}, {rad_rot})");
+    let eval_rot = BrepSolid::evaluate_recipe(&r_noop_rot).expect("noop rot + demote + re-promote");
+    let bb_rot = eval_rot.triangulate(0.05).expect("mesh noop rot").bounding_box();
+    assert!(bb_rot.center().len() < 1e-9, "noop rot B-Rep center drifted to {:?}", bb_rot.center());
+
+    let mut r_noop_scale = Recipe::new();
+    r_noop_scale.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_noop_scale.add_feature(2, FeatureOp::Scale { target_id: 1, origin: Vec3::new(1e17, 0.0, 0.0), factor: 1.0 + 5e-16 });
+    r_noop_scale.add_feature(3, FeatureOp::Scale { target_id: 2, origin: Vec3::ZERO, factor: 1e-10 });
+    r_noop_scale.add_feature(4, FeatureOp::Scale { target_id: 3, origin: Vec3::ZERO, factor: 1e10 });
+    let doc_sc = cadcraft_doc::Solid3d::new(r_noop_scale.clone());
+    let (c_sc, rad_sc) = doc_sc.evaluated_sphere_params().expect("noop scale analytic params");
+    assert!(c_sc.len() < 1e-12 && (rad_sc - 1.0).abs() < 1e-12, "noop scale drifted analytic params: ({c_sc:?}, {rad_sc})");
+    let eval_sc = BrepSolid::evaluate_recipe(&r_noop_scale).expect("noop scale + demote + re-promote");
+    let bb_sc = eval_sc.triangulate(0.05).expect("mesh noop scale").bounding_box();
+    assert!(bb_sc.center().len() < 1e-9, "noop scale B-Rep center drifted to {:?}", bb_sc.center());
 }
