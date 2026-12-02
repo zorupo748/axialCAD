@@ -241,11 +241,42 @@ fn max_count(s: &Session, others: u64, objs: usize) -> u64 {
 }
 
 fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) -> Result<usize> {
-    let mut n = 0;
-    for m in mats {
-        n += transform_entities(s, hs, &m, true)?.len();
+    let matrices: Vec<Mat3> = mats.collect();
+    let pinned = if s.should_defer_cold_brep() && !matrices.is_empty() {
+        match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, hs, true) {
+            Ok(p) => p,
+            Err(recipes) => {
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                    cmd: "array",
+                    label: "Array",
+                    recipes,
+                    transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: hs.to_vec(), matrices, copy: true },
+                    continuation: None,
+                });
+                return Ok(0);
+            }
+        }
+    } else {
+        std::collections::HashMap::new()
+    };
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, hs, true);
+    let doc_snap = s.capture_doc_snapshot()?;
+    let res: Result<usize> = cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || {
+        cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
+            let mut n = 0;
+            for m in &matrices {
+                n += transform_entities(s, hs, m, true)?.len();
+            }
+            Ok(n)
+        })
+    });
+    match res {
+        Ok(n) => Ok(n),
+        Err(e) => {
+            s.restore_exact_doc_snapshot(doc_snap);
+            Err(e)
+        }
     }
-    Ok(n)
 }
 
 /// The objects transformed by each matrix, for the preview.

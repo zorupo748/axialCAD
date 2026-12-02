@@ -16,7 +16,7 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 
 mod curve_edits;
 mod fillet_pline;
-mod mocoro;
+pub(crate) mod mocoro;
 pub(crate) use curve_edits::{closed_kind, join_close, join_curves};
 pub(crate) use fillet_pline::{ChamferDistances, fillet_pline};
 
@@ -1062,7 +1062,25 @@ impl AlignM {
         let (Some(s1), Some(d1)) = (self.pts.first().copied(), self.pts.get(1).copied()) else { return Ok(Step::Cancel) };
         let pair2 = self.pts.get(2).copied().zip(self.pts.get(3).copied());
         let m = align_matrix(s1, d1, pair2, scale);
-        super::modify::transform_entities(s, &self.objs, &m, false)?;
+        let pinned = if s.should_defer_cold_brep() {
+            match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.objs, false) {
+                Ok(p) => p,
+                Err(recipes) => {
+                    s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                        cmd: "align",
+                        label: "Align",
+                        recipes,
+                        transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
+                        continuation: None,
+                    });
+                    s.set_selection(Vec::new());
+                    return Ok(Step::Done);
+                }
+            }
+        } else {
+            std::collections::HashMap::new()
+        };
+        cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || super::modify::transform_entities(s, &self.objs, &m, false))?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -2080,16 +2098,50 @@ pub(crate) fn arraypath(
     };
     super::array::check_size(s, n as u64, objs.len())?;
     let Some((p0, t0)) = c.at_length(0.0) else { return Ok(Vec::new()) };
-    let mut out = Vec::new();
+    let mut mats = Vec::with_capacity(n.saturating_sub(1));
     for i in 1..n {
         let Some((p, t)) = c.at_length(step * i as f64) else { continue };
         let mut m = Mat3::translate(p - p0);
         if align {
             m = Mat3::rotate_about(p, t.angle() - t0.angle()).then_before(m);
         }
-        out.extend(super::modify::transform_entities(s, &objs, &m, true)?);
+        mats.push(m);
     }
-    Ok(out)
+    let pinned = if s.should_defer_cold_brep() && !mats.is_empty() {
+        match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &objs, true) {
+            Ok(p) => p,
+            Err(recipes) => {
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                    cmd: "arraypath",
+                    label: "Path Array",
+                    recipes,
+                    transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: objs, matrices: mats, copy: true },
+                    continuation: None,
+                });
+                return Ok(Vec::new());
+            }
+        }
+    } else {
+        std::collections::HashMap::new()
+    };
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &objs, true);
+    let doc_snap = s.capture_doc_snapshot()?;
+    let res: Result<Vec<Handle>> = cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || {
+        cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
+            let mut out = Vec::new();
+            for m in &mats {
+                out.extend(super::modify::transform_entities(s, &objs, m, true)?);
+            }
+            Ok(out)
+        })
+    });
+    match res {
+        Ok(out) => Ok(out),
+        Err(e) => {
+            s.restore_exact_doc_snapshot(doc_snap);
+            Err(e)
+        }
+    }
 }
 
 fn run_arraypath(s: &mut Session, p: &Value) -> Result<Value> {

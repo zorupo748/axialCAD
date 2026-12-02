@@ -14,6 +14,7 @@ pub mod atomic_write;
 pub mod audit;
 pub mod autosave;
 pub mod blockedit;
+pub mod brep_async;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capped_read;
 pub mod cmd;
@@ -125,6 +126,19 @@ pub struct Snapshot {
     pub selection: Vec<Handle>,
 }
 
+/// Complete undo/redo/marks backup for atomic rollback of compound commands.
+#[derive(Clone, Debug)]
+pub struct HistoryBackup {
+    pub(crate) uid: u64,
+    pub(crate) doc: Arc<Drawing>,
+    pub(crate) selection: Vec<Handle>,
+    pub(crate) undo: Vec<Snapshot>,
+    pub(crate) redo: Vec<Snapshot>,
+    pub(crate) undo_ctl: undoctl::UndoCtl,
+    pub(crate) revision: u64,
+    pub(crate) doc_mutation_gen: u64,
+}
+
 /// One open drawing.
 #[derive(Clone, Debug)]
 pub struct DocState {
@@ -139,6 +153,10 @@ pub struct DocState {
     pub title: String,
     pub saved: Arc<Drawing>,
     pub revision: u64,
+    /// Monotonic counter incremented only when the drawing data itself is mutated (never by view-only `touch()`).
+    pub doc_mutation_gen: u64,
+    /// Monotonic counter incremented whenever undo/redo stacks or `undo_ctl` metadata change.
+    pub history_gen: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -182,6 +200,8 @@ impl DocState {
             path,
             title: title.into(),
             revision: 1,
+            doc_mutation_gen: 0,
+            history_gen: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -281,6 +301,7 @@ impl DocState {
                 if !usable_view(&View { center, height }) {
                     return false;
                 }
+                self.doc_mutation_gen = self.doc_mutation_gen.wrapping_add(1);
                 let doc = Arc::make_mut(&mut self.doc);
                 if let Some(store) = doc.space_mut(&self.space.clone()) {
                     store.modify(h, |e| {
@@ -797,6 +818,17 @@ pub struct Session {
     pub orbit_sensitivity: f64,
     /// Monotonic start time of this session, for elapsed time measurements (e.g. MILLISECS).
     pub started_at: std::time::Instant,
+    /// When true (native interactive desktop UI), cold B-Rep evaluations defer into `pending_brep_job`
+    /// instead of blocking the GUI thread. Always false on WASM, CLI, and scripts.
+    pub defer_cold_brep: bool,
+    /// Internal re-entrancy guard set while committing a prewarmed deferred B-Rep operation.
+    pub(crate) executing_deferred_commit: bool,
+    /// Deferred cold B-Rep job produced by an interactive command or command-line JSON call,
+    /// consumed and launched by the UI layer's background worker.
+    pub pending_brep_job: Option<brep_async::BrepJobSpec>,
+    /// Monotonic counter incremented on active document/tab/space/mspace switches (never on
+    /// camera orbit/pan/zoom/visual styles) so background B-Rep jobs detect context round-trips.
+    pub context_gen: u64,
 }
 
 impl Default for Session {
@@ -870,7 +902,15 @@ impl Session {
             hatch_preview_params: None,
             orbit_sensitivity: 1.0,
             started_at: std::time::Instant::now(),
+            defer_cold_brep: false,
+            executing_deferred_commit: false,
+            pending_brep_job: None,
+            context_gen: 0,
         }
+    }
+    /// Bump the session context generation on tab/space/mspace/close switches.
+    pub(crate) fn bump_context_gen(&mut self) {
+        self.context_gen = self.context_gen.wrapping_add(1);
     }
     /// Synchronize session-level drafting settings (`gridmode`) from the currently active drawing's header.
     pub fn sync_active_doc_settings(&mut self) {
@@ -885,6 +925,7 @@ impl Session {
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
+        self.bump_context_gen();
         self.sync_active_doc_settings();
         self.active
     }
@@ -901,6 +942,7 @@ impl Session {
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
+        self.bump_context_gen();
         self.sync_active_doc_settings();
         self.active
     }
@@ -1134,7 +1176,137 @@ impl Session {
     }
     /// Copy-on-write access to the drawing.
     pub fn doc_mut(&mut self) -> Result<&mut Drawing> {
-        Ok(Arc::make_mut(&mut self.state_mut()?.doc))
+        let st = self.state_mut()?;
+        st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
+        Ok(Arc::make_mut(&mut st.doc))
+    }
+
+    /// Whether cold B-Rep evaluations should defer off the GUI thread into `pending_brep_job`.
+    pub(crate) fn should_defer_cold_brep(&self) -> bool {
+        self.defer_cold_brep && !self.in_script && !self.executing_deferred_commit && !self.lisp_running() && self.pending_brep_job.is_none()
+    }
+
+    /// Restore a document snapshot after an aborted atomic commit.
+    pub(crate) fn restore_doc_snapshot(&mut self, uid: u64, doc: Arc<Drawing>, selection: Vec<Handle>) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
+            st.doc = doc;
+            st.selection = selection;
+            st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
+        }
+    }
+
+    /// Capture exact `Arc<Drawing>`, selection, and `doc_mutation_gen` before an atomic helper.
+    pub(crate) fn capture_doc_snapshot(&self) -> Result<(Arc<Drawing>, Vec<Handle>, u64)> {
+        let st = self.state()?;
+        Ok((st.doc.clone(), st.selection.clone(), st.doc_mutation_gen))
+    }
+
+    /// Restore the exact original `Arc<Drawing>`, selection, and `doc_mutation_gen` on a late
+    /// command error so `Session::execute` sees `Arc::ptr_eq(&before, &st.doc)` and pushes zero
+    /// spurious undo steps (preserving `Control::One`, full-capacity undo stacks, marks, redo,
+    /// and unrelated in-flight B-Rep jobs on both hot and deferred paths).
+    pub(crate) fn restore_exact_doc_snapshot(&mut self, snap: (Arc<Drawing>, Vec<Handle>, u64)) {
+        if let Ok(st) = self.state_mut() {
+            st.doc = snap.0;
+            st.selection = snap.1;
+            st.doc_mutation_gen = snap.2;
+        }
+    }
+
+    /// Capture a complete snapshot of document, selection, undo stack, redo stack, undo control
+    /// metadata (marks/group/control), revision, and mutation counter before a compound execution.
+    pub(crate) fn capture_history_backup(&self) -> Result<HistoryBackup> {
+        let st = self.state()?;
+        Ok(HistoryBackup {
+            uid: st.uid,
+            doc: st.doc.clone(),
+            selection: st.selection.clone(),
+            undo: st.undo.clone(),
+            redo: st.redo.clone(),
+            undo_ctl: st.undo_ctl.clone(),
+            revision: st.revision,
+            doc_mutation_gen: st.doc_mutation_gen,
+        })
+    }
+
+    /// Restore the full document and undo/redo/marks state verbatim after an aborted compound
+    /// command or caught panic so late errors never lose prior undo entries, marks, or redo.
+    pub(crate) fn restore_full_history(&mut self, backup: HistoryBackup) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == backup.uid) {
+            st.doc = backup.doc;
+            st.selection = backup.selection;
+            st.undo = backup.undo;
+            st.redo = backup.redo;
+            st.undo_ctl = backup.undo_ctl;
+            st.revision = backup.revision;
+            st.doc_mutation_gen = backup.doc_mutation_gen;
+        }
+    }
+
+    /// Validate a deferred interactive step that will continue in an active prompt (`COPY` /
+    /// `MOCORO`) without pushing an intermediate undo step: runs REFEDIT + finite guards against
+    /// `step_before_doc`, unwinds any provisional undo pushed when a subsequent step yielded,
+    /// bumps `revision` for immediate redraw, and installs `Running` with the original transaction
+    /// snapshot (`tx.before_doc`, `tx.before_sel`) so multi-step cold/warm interactions commit as
+    /// one single undo transaction.
+    pub(crate) fn finish_continuation_step(
+        &mut self,
+        cmd_id: &str,
+        step_before_doc: Arc<Drawing>,
+        step_before_sel: Vec<Handle>,
+        tx: Option<brep_async::ContinuationTx>,
+        uid: u64,
+        machine: Box<dyn Interactive>,
+    ) -> Result<()> {
+        if let Some(msg) = cmd::blocks::refedit::after_command(self, &step_before_doc, cmd_id) {
+            self.restore_doc_snapshot(uid, step_before_doc, step_before_sel);
+            return Err(EngineError::Other(msg));
+        }
+        self.refuse_non_finite(Some(uid), &step_before_doc, &step_before_sel, cmd_id)?;
+        let (tx_before_doc, tx_before_sel, provisional) = match tx {
+            Some(t) => (t.before_doc, t.before_sel, t.provisional_history),
+            None => (step_before_doc.clone(), step_before_sel, None),
+        };
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
+            if let Some(prev_hist) = provisional {
+                st.undo = prev_hist.undo;
+                st.redo = prev_hist.redo;
+                st.undo_ctl = prev_hist.undo_ctl;
+            }
+            if !Arc::ptr_eq(&step_before_doc, &st.doc) {
+                st.revision += 1;
+            }
+        }
+        self.running = Some(Running { id: cmd_id.to_string(), machine, before: tx_before_doc, selection_before: tx_before_sel });
+        Ok(())
+    }
+
+    /// Finalize an atomic UI-thread commit (from a background B-Rep job) with post-command passes,
+    /// finite-coordinate guard, and exactly 1 undo step.
+    pub(crate) fn finish_atomic_commit(
+        &mut self,
+        cmd_id: &str,
+        label: &str,
+        before_doc: Arc<Drawing>,
+        before_sel: Vec<Handle>,
+        uid: u64,
+    ) -> Result<()> {
+        if let Some(msg) = cmd::blocks::refedit::after_command(self, &before_doc, cmd_id) {
+            self.restore_doc_snapshot(uid, before_doc, before_sel);
+            return Err(EngineError::Other(msg));
+        }
+        self.after_command(Some(&before_doc), Some(uid), true);
+        self.refuse_non_finite(Some(uid), &before_doc, &before_sel, cmd_id)?;
+        let grouped = self.lisp_groups_undo();
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
+            && !Arc::ptr_eq(&before_doc, &st.doc)
+        {
+            if !grouped {
+                st.push_undo(Snapshot { label: label.to_string(), doc: before_doc, selection: before_sel });
+            }
+            st.revision += 1;
+        }
+        Ok(())
     }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
@@ -1348,10 +1520,24 @@ impl Session {
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
+        let pinned = if self.should_defer_cold_brep() {
+            match brep_async::try_prepare_or_pin_command(self, spec.id, params)? {
+                brep_async::PreparedCommand::Defer(job) => {
+                    self.pending_brep_job = Some(job);
+                    return Ok(serde_json::json!({ "status": "pending", "deferred": true }));
+                }
+                brep_async::PreparedCommand::RunPinned(pinned) => Some(pinned),
+            }
+        } else {
+            None
+        };
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
         let run = spec.run;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self, params)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match pinned {
+            Some(p) => brep_async::with_pinned_recipes(p, || run(self, params)),
+            None => run(self, params),
+        }));
         let result = match result {
             Ok(r) => r,
             Err(p) => {
@@ -1789,7 +1975,32 @@ impl Session {
                 Ok(())
             }
             Ok(Step::Done) => {
+                let has_cont = matches!(self.pending_brep_job, Some(brep_async::BrepJobSpec::PrewarmThenTransform { continuation: Some(_), .. }));
+                let tx_parts = if has_cont {
+                    let already_mutated = self.state().is_ok_and(|st| !Arc::ptr_eq(&run.before, &st.doc));
+                    let provisional_history = if already_mutated { self.capture_history_backup().ok() } else { None };
+                    Some((run.before.clone(), run.selection_before.clone(), provisional_history))
+                } else {
+                    None
+                };
                 self.finish(run, false);
+                let post_hist = self.state().ok().map(|st| (st.history_gen, st.undo_ctl.clone(), st.undo.len(), st.redo.len()));
+                if let (
+                    Some((before_doc, before_sel, provisional_history)),
+                    Some((post_yield_history_gen, post_yield_undo_ctl, post_yield_undo_len, post_yield_redo_len)),
+                    Some(brep_async::BrepJobSpec::PrewarmThenTransform { continuation: Some(cont), .. }),
+                ) = (tx_parts, post_hist, self.pending_brep_job.as_mut())
+                {
+                    cont.set_tx(brep_async::ContinuationTx {
+                        before_doc,
+                        before_sel,
+                        provisional_history,
+                        post_yield_history_gen,
+                        post_yield_undo_ctl,
+                        post_yield_undo_len,
+                        post_yield_redo_len,
+                    });
+                }
                 self.resume_suspended();
                 Ok(())
             }
@@ -2541,6 +2752,8 @@ impl Session {
         st.selection = Vec::new();
         st.redo.push(cur);
         st.revision += 1;
+        st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
+        st.history_gen = st.history_gen.wrapping_add(1);
         Ok(Some(snap.label))
     }
     pub fn redo(&mut self) -> Result<Option<String>> {
@@ -2552,6 +2765,8 @@ impl Session {
         st.selection = Vec::new();
         st.undo.push(cur);
         st.revision += 1;
+        st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
+        st.history_gen = st.history_gen.wrapping_add(1);
         Ok(Some(snap.label))
     }
 

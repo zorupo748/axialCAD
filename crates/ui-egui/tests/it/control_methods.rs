@@ -14,7 +14,7 @@ fn call(app: &mut CadApp, method: &str, params: Value) -> Value {
     let (req, _reply) = ControlRequest::new(method, params);
     match handle(app, &egui::Context::default(), &req) {
         Outcome::Done(v) => v,
-        Outcome::Screenshot { .. } => Value::Null,
+        Outcome::Screenshot { .. } | Outcome::Deferred => Value::Null,
     }
 }
 

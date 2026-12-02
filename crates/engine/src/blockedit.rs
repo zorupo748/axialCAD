@@ -261,6 +261,7 @@ impl DocState {
         self.view_history.clear();
         self.block_edit = Some(be);
         self.revision += 1;
+        self.doc_mutation_gen = self.doc_mutation_gen.wrapping_add(1);
     }
 
     /// Save the Block Editor's objects into the block (BSAVE), or into a new block `as_name`
@@ -308,6 +309,7 @@ impl DocState {
         self.views = host.views;
         self.view_history = host.view_history;
         self.revision += 1;
+        self.doc_mutation_gen = self.doc_mutation_gen.wrapping_add(1);
         Ok(())
     }
 }

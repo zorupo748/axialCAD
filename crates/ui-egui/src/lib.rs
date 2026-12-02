@@ -12,6 +12,7 @@ pub mod aliasdlg;
 pub mod animation;
 pub mod autosave;
 pub mod bedit;
+pub mod brep_jobs;
 pub mod canvas;
 pub mod chrome;
 pub mod clipboard;
@@ -284,6 +285,12 @@ pub struct CadApp {
     pub status: Option<(String, f64)>,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
+    /// Bounded background B-Rep job runner ([`brep_jobs`]).
+    pub brep_jobs: brep_jobs::BrepJobs,
+    /// Outcome of the most recent pending B-Rep job launch attempt (`launch_pending_brep_job`),
+    /// consumed by control handlers (`ui.menu.invoke`, `cmdline.input`, etc.) so each request
+    /// reports only the job it actually started or rejected.
+    pub(crate) last_brep_launch: Option<Result<u64, String>>,
     /// LISP routines queued to run once drawing files finish opening.
     pub pending_lisp: Vec<(String, String)>,
     /// Whether any drawing finished opening successfully while LISP routines were pending.
@@ -336,6 +343,10 @@ pub struct CadApp {
 impl CadApp {
     pub fn new(mut session: Session, services: Services) -> Self {
         session.is_interactive_ui = true;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            session.defer_cold_brep = true;
+        }
         CadApp {
             system_languages: Vec::new(),
             system_animations: None,
@@ -348,6 +359,8 @@ impl CadApp {
             cmd: cmdline::CmdLine::default(),
             status: None,
             opening: opening::Opening::default(),
+            brep_jobs: brep_jobs::BrepJobs::default(),
+            last_brep_launch: None,
             pending_lisp: Vec::new(),
             opened_while_pending: false,
             integrated_titlebar: false,
@@ -400,12 +413,130 @@ impl CadApp {
         self
     }
 
+    /// Launch a validated cold B-Rep job on the bounded native worker thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn launch_brep_job(
+        &mut self,
+        spec: cadcraft_engine::brep_async::BrepJobSpec,
+        control_reply: Option<std::sync::mpsc::Sender<ControlResponse>>,
+    ) -> Result<u64, String> {
+        let Some(origin) = cadcraft_engine::brep_async::OriginDoc::capture(&self.session) else {
+            let msg = "no active document".to_string();
+            self.session.echo(msg.clone());
+            self.set_status(msg.clone());
+            return Err(msg);
+        };
+        let label = spec.label().to_string();
+        match self.brep_jobs.start(spec, origin, control_reply) {
+            Ok(job_id) => {
+                let msg = format!("Computing B-Rep ({label}) in background...");
+                self.session.echo(msg.clone());
+                self.set_status(msg);
+                Ok(job_id)
+            }
+            Err(e) => {
+                self.session.echo(e.clone());
+                self.set_status(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// Take any deferred B-Rep job queued by an interactive command or command-line JSON call and
+    /// dispatch it to the background worker. Returns `None` when no job was pending, or
+    /// `Some(Ok(job_id))` / `Some(Err(reason))` if a pending job was launched or rejected.
+    pub(crate) fn launch_pending_brep_job(&mut self) -> Option<Result<u64, String>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let spec = self.session.pending_brep_job.take()?;
+            let res = if (self.quit_requested && self.quit_confirmed) || self.brep_jobs.is_closing() {
+                let msg = "cannot start B-Rep operation: application is closing".to_string();
+                self.session.echo(msg.clone());
+                self.set_status(msg.clone());
+                Err(msg)
+            } else {
+                self.launch_brep_job(spec, None)
+            };
+            self.last_brep_launch = Some(res.clone());
+            Some(res)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+    }
+
+    /// Poll completed background B-Rep work and commit atomically on the UI thread (or discard if
+    /// cancelled or the origin document changed).
+    pub fn finish_brep_jobs(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(done) = self.brep_jobs.poll() {
+            if done.cancelling {
+                let msg = format!("B-Rep ({}) cancelled; result discarded.", done.label);
+                self.session.echo(msg.clone());
+                self.set_status(msg.clone());
+                if let Some(reply) = done.control_reply {
+                    let _ = reply.send(json!({"ok": false, "error": msg, "cancelled": true}));
+                }
+                return;
+            }
+            match cadcraft_engine::brep_async::commit_job(&mut self.session, &done.origin, done.result) {
+                Ok(val) => {
+                    if let Some(m) = val.get("message").and_then(Value::as_str) {
+                        for l in m.lines().filter(|l| !l.is_empty()) {
+                            self.session.echo(l.to_string());
+                        }
+                    }
+                    self.set_status(format!("B-Rep {} complete", done.label));
+                    if let Some(reply) = done.control_reply {
+                        let _ = reply.send(json!({"ok": true, "result": val}));
+                    }
+                }
+                Err(e) => {
+                    self.session.echo(e.clone());
+                    self.set_status(e.clone());
+                    if let Some(reply) = done.control_reply {
+                        let _ = reply.send(json!({"ok": false, "error": e}));
+                    }
+                }
+            }
+        }
+    }
+
     /// Run a command programmatically (or a UI command).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let pinned = if self.session.defer_cold_brep && !self.session.in_script {
+            match cadcraft_engine::brep_async::try_prepare_or_pin_command(&self.session, id, &params) {
+                Ok(cadcraft_engine::brep_async::PreparedCommand::Defer(spec)) => {
+                    let job_id = self.launch_brep_job(spec, None)?;
+                    return Ok(json!({ "status": "pending", "deferred": true, "job_id": job_id }));
+                }
+                Ok(cadcraft_engine::brep_async::PreparedCommand::RunPinned(pinned)) => Some(pinned),
+                Err(e) => {
+                    let msg = e.to_string();
+                    self.session.echo(msg.clone());
+                    return Err(msg);
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let r = match pinned {
+            Some(p) => cadcraft_engine::brep_async::with_pinned_recipes(p, || self.session.execute(id, &params)),
+            None => self.session.execute(id, &params),
+        }
+        .map_err(|e| e.to_string());
+        #[cfg(target_arch = "wasm32")]
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
+        if let Some(launch) = self.launch_pending_brep_job() {
+            let job_id = launch?;
+            return Ok(json!({ "status": "pending", "deferred": true, "job_id": job_id }));
+        }
         if let Ok(v) = &r {
             if id == "qsave" || id == "saveas" || id == "save" {
                 let doc_and_path = self.session.state().ok().and_then(|st| st.path.clone().map(|p| (st.doc.clone(), st.view(), p)));
@@ -435,6 +566,7 @@ impl CadApp {
         if let Err(e) = self.session.start(name) {
             self.session.echo(e.to_string());
         }
+        let _ = self.launch_pending_brep_job();
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -462,9 +594,13 @@ impl CadApp {
             }
         }
         let err = self.session.cmdline(text).err();
+        let pending_err = self.launch_pending_brep_job().and_then(Result::err);
         if let Some(e) = err {
             let msg = e.to_string();
             self.session.echo(msg.clone());
+            return Some(msg);
+        }
+        if let Some(msg) = pending_err {
             return Some(msg);
         }
         let first_word = text.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
@@ -949,6 +1085,8 @@ impl CadApp {
             canvas::release_virtual_nav_mode(ctx, &mut self.canvas, true);
             if self.request_quit() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else {
+                self.brep_jobs.cancel_for_shutdown();
             }
         }
         let language = self.language();
@@ -984,6 +1122,17 @@ impl CadApp {
             self.shown_interface_scale = Some(scale);
         }
         self.drain_control(ctx);
+        if !(self.quit_requested && self.quit_confirmed) && !self.brep_jobs.is_closing() {
+            let _ = self.launch_pending_brep_job();
+        } else {
+            self.session.pending_brep_job = None;
+        }
+        self.finish_brep_jobs();
+        if self.brep_jobs.show(ctx) {
+            let msg = "Cancelling B-Rep operation (result will be discarded when kernel finishes)...";
+            self.session.echo(msg.to_string());
+            self.set_status(msg);
+        }
         self.finish_opening();
         self.opening.show(ctx);
         if !self.synthetic.is_empty() {
@@ -1093,10 +1242,15 @@ impl CadApp {
                 continue;
             }
             let reply = req.reply.clone();
+            if (self.quit_requested && self.quit_confirmed) || self.brep_jobs.is_closing() {
+                let _ = reply.send(json!({"ok": false, "error": "application is closing"}));
+                continue;
+            }
             match control::handle(self, ctx, &req) {
                 control::Outcome::Done(v) => {
                     let _ = reply.send(v);
                 }
+                control::Outcome::Deferred => {}
                 control::Outcome::Screenshot { path } => {
                     self.shot_token += 1;
                     let token = self.shot_token;

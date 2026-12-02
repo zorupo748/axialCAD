@@ -23,7 +23,7 @@ pub enum Control {
 }
 
 /// The UNDO settings and markers of one drawing.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UndoCtl {
     pub control: Control,
     /// UNDO Auto. Every command already records one undo step for all it does, so this is kept and
@@ -78,6 +78,7 @@ impl DocState {
     /// UNDO Control None records nothing and One keeps just this step; the stack holds at most
     /// [`MAX_UNDO`] steps.
     pub fn push_undo(&mut self, snap: Snapshot) {
+        self.history_gen = self.history_gen.wrapping_add(1);
         self.redo.clear();
         match self.undo_ctl.control {
             Control::None => {
@@ -113,6 +114,7 @@ impl DocState {
 
     /// UNDO Mark at the current depth. Returns the number of marks.
     pub fn undo_mark(&mut self) -> usize {
+        self.history_gen = self.history_gen.wrapping_add(1);
         let depth = self.undo.len();
         let marks = &mut self.undo_ctl.marks;
         marks.retain(|m| *m <= depth);
@@ -133,6 +135,7 @@ impl DocState {
     /// group first (returns true then).
     pub fn begin_undo_group(&mut self) -> bool {
         let ended = self.end_undo_group();
+        self.history_gen = self.history_gen.wrapping_add(1);
         self.undo_ctl.group = Some(self.undo.len());
         ended
     }
@@ -141,6 +144,7 @@ impl DocState {
     /// a group was open; End with no open group does nothing.
     pub fn end_undo_group(&mut self) -> bool {
         let Some(start) = self.undo_ctl.group.take() else { return false };
+        self.history_gen = self.history_gen.wrapping_add(1);
         // The first step of the group holds the drawing as it was at BEgin.
         if self.undo.len() > start {
             self.undo.truncate(start + 1);
@@ -156,6 +160,7 @@ impl DocState {
     /// UNDO Control: All, None (drops all undo information) or One (keeps only the last step).
     /// Any open group and all marks are dropped when leaving All.
     pub fn set_undo_control(&mut self, c: Control) {
+        self.history_gen = self.history_gen.wrapping_add(1);
         self.undo_ctl.control = c;
         if c == Control::All {
             return;

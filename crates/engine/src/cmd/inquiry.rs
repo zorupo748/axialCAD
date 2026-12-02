@@ -11,7 +11,7 @@ use crate::units::{format_angle, format_distance};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 mod loops;
-mod regions;
+pub(crate) mod regions;
 mod shapes;
 mod usage;
 

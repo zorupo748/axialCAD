@@ -112,11 +112,23 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Every option is checked before the drawing changes.
     let ops = list.iter().enumerate().map(|(i, v)| parse_op(i, v)).collect::<Result<Vec<_>>>()?;
-    let mut copies = Vec::new();
-    for op in ops {
-        copies.extend(apply(s, &objs, &mut base, op)?);
+    let include_locked = ops.iter().any(|op| matches!(op, Op::Copy(_)));
+    let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &objs, include_locked);
+    let doc_snap = s.capture_doc_snapshot()?;
+    let res: Result<Vec<Handle>> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
+        let mut copies = Vec::new();
+        for op in ops {
+            copies.extend(apply(s, &objs, &mut base, op)?);
+        }
+        Ok(copies)
+    });
+    match res {
+        Ok(copies) => Ok(json!({ "handles": copies.iter().map(|h| h.hex()).collect::<Vec<_>>() })),
+        Err(e) => {
+            s.restore_exact_doc_snapshot(doc_snap);
+            Err(e)
+        }
     }
-    Ok(json!({ "handles": copies.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
 /// The prompt MOCORO is at.
@@ -143,11 +155,75 @@ pub(super) struct MocoroM {
     history: Vec<(Arc<Drawing>, Vec2)>,
 }
 
+/// Resume interactive `MOCORO` at its Options prompt after a deferred cold step commits.
+pub(crate) fn resume_mocoro_machine(objs: Vec<Handle>, base: Vec2, history: Vec<(Arc<Drawing>, Vec2)>) -> Box<dyn Interactive> {
+    Box::new(MocoroM { sel: SelectPhase { done: true, ..Default::default() }, objs, base, mode: Mode::Options, history })
+}
+
 impl MocoroM {
     fn run(&mut self, s: &mut Session, op: Op) -> Result<Step> {
+        let pinned = if s.should_defer_cold_brep() && !matches!(op, Op::Base(_)) {
+            let include_locked = matches!(op, Op::Copy(_));
+            match crate::brep_async::try_pin_or_collect_cold_for_append(s.doc()?, &self.objs, include_locked) {
+                Ok(p) => p,
+                Err(recipes) => {
+                    let b = self.base;
+                    let (next_base, transform) = match op {
+                        Op::Move(p) => (
+                            p,
+                            crate::brep_async::DeferredTransform::Matrix2d {
+                                handles: self.objs.clone(),
+                                matrix: Mat3::translate(p - b),
+                                copy: false,
+                            },
+                        ),
+                        Op::Copy(p) => (
+                            b,
+                            crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: Mat3::translate(p - b), copy: true },
+                        ),
+                        Op::Rotate(a) => (
+                            b,
+                            crate::brep_async::DeferredTransform::Matrix2d {
+                                handles: self.objs.clone(),
+                                matrix: Mat3::rotate_about(b, a),
+                                copy: false,
+                            },
+                        ),
+                        Op::Scale(f) => (
+                            b,
+                            crate::brep_async::DeferredTransform::Scale3d {
+                                handles: self.objs.clone(),
+                                base: Vec3::new(b.x, b.y, 0.0),
+                                factor: f,
+                                copy: false,
+                            },
+                        ),
+                        Op::Base(p) => {
+                            (p, crate::brep_async::DeferredTransform::Matrix2d { handles: Vec::new(), matrix: Mat3::IDENTITY, copy: false })
+                        }
+                    };
+                    s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                        cmd: "mocoro",
+                        label: "MOCORO",
+                        recipes,
+                        transform,
+                        continuation: Some(crate::brep_async::InteractiveContinuation::Mocoro {
+                            objs: self.objs.clone(),
+                            base_before: b,
+                            next_base,
+                            history: self.history.clone(),
+                            tx: None,
+                        }),
+                    });
+                    return Ok(Step::Done);
+                }
+            }
+        } else {
+            std::collections::HashMap::new()
+        };
         let before = s.state()?.doc.clone();
         let base = self.base;
-        apply(s, &self.objs, &mut self.base, op)?;
+        cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || apply(s, &self.objs, &mut self.base, op))?;
         if !Arc::ptr_eq(&before, &s.state()?.doc) || self.base != base {
             if self.history.len() >= MAX_HISTORY {
                 self.history.remove(0);

@@ -88,7 +88,11 @@ impl PendingReply {
 
 pub enum Outcome {
     Done(Value),
-    Screenshot { path: Option<String> },
+    /// Reply will be sent asynchronously once a background B-Rep job completes or is cancelled.
+    Deferred,
+    Screenshot {
+        path: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -214,6 +218,7 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("app.open", "{path}", "Open a drawing."),
     ("app.save", "{path?}", "Save the drawing (Save As with a path)."),
     ("app.quit", "", "Quit without the unsaved-changes prompt."),
+    ("brep.cancel", "", "Cancel/discard the active background B-Rep job."),
     ("control.methods", "", "This list."),
     ("ping", "", "Replies \"pong\"."),
 ];
@@ -267,6 +272,7 @@ pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
         "snap": app.canvas.snap.map(|s| json!({"point": [s.point.x, s.point.y], "mode": s.name})),
         "session": app.session.summary(),
         "closePrompt": app.close_prompt(),
+        "brepJob": app.brep_jobs.inspect_json(),
         "perf": {"frameMs": app.frame_ms, "buildMs": app.canvas.build_ms, "drawMs": app.canvas.draw_ms, "meshMs": app.canvas.mesh_ms, "building": app.canvas.building(), "renderer": if app.canvas.gpu.is_some() { "gpu" } else { "cpu" }, "prims": app.canvas.list.as_ref().map(|l| l.prims.len())},
     })
 }
@@ -292,21 +298,67 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().unwrap_or(json!({}));
             let params = if params.is_null() { json!({}) } else { params };
-            wrap(app.run(id, params))
+            #[cfg(not(target_arch = "wasm32"))]
+            let pinned = if app.session.defer_cold_brep && !app.session.in_script {
+                match cadcraft_engine::brep_async::try_prepare_or_pin_command(&app.session, id, &params) {
+                    Ok(cadcraft_engine::brep_async::PreparedCommand::Defer(spec)) => {
+                        return match app.launch_brep_job(spec, Some(req.reply.clone())) {
+                            Ok(_) => Outcome::Deferred,
+                            Err(e) => err(e),
+                        };
+                    }
+                    Ok(cadcraft_engine::brep_async::PreparedCommand::RunPinned(pinned)) => Some(pinned),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        app.session.echo(msg.clone());
+                        return err(msg);
+                    }
+                }
+            } else {
+                None
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let res = match pinned {
+                Some(p) => cadcraft_engine::brep_async::with_pinned_recipes(p, || app.run(id, params)),
+                None => app.run(id, params),
+            };
+            #[cfg(target_arch = "wasm32")]
+            let res = app.run(id, params);
+            wrap(res)
         }
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
+            app.last_brep_launch = None;
             crate::menus::activate(app, id);
-            ok(cmdline_state(app))
+            let _ = app.launch_pending_brep_job();
+            let launch = app.last_brep_launch.take();
+            let mut st = cmdline_state(app);
+            if let Some(o) = st.as_object_mut() {
+                match launch {
+                    Some(Ok(_)) => {
+                        o.insert("brepJob".into(), app.brep_jobs.inspect_json());
+                    }
+                    Some(Err(e)) => {
+                        o.insert("error".into(), json!(e));
+                    }
+                    None => {}
+                }
+            }
+            ok(st)
         }
         "cmdline.input" => {
             let text = s("text").unwrap_or("");
             let before = app.session.log.len();
+            app.last_brep_launch = None;
             let error = app.cmdline(text);
+            let launch = app.last_brep_launch.take();
             let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
+                if matches!(launch, Some(Ok(_))) {
+                    o.insert("brepJob".into(), app.brep_jobs.inspect_json());
+                }
                 if let Some(e) = error {
                     o.insert("error".into(), json!(e));
                 }
@@ -332,6 +384,7 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
                 // As pressing Enter in the command line: a refused Enter is echoed to the history.
                 _ => app.session.input(Input::Enter).err().map(|e| e.to_string()),
             };
+            let launch = app.launch_pending_brep_job();
             if let Some(e) = &error {
                 app.session.echo(e.clone());
             }
@@ -339,6 +392,15 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
+                match launch {
+                    Some(Ok(_)) => {
+                        o.insert("brepJob".into(), app.brep_jobs.inspect_json());
+                    }
+                    Some(Err(e)) if error.is_none() => {
+                        o.insert("error".into(), json!(e));
+                    }
+                    _ => {}
+                }
                 if let Some(e) = error {
                     o.insert("error".into(), json!(e));
                 }
@@ -402,8 +464,13 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
                 _ if app.session.prompting() => app.session.input(Input::Point3(wp3)),
                 _ => app.session.idle_click(wp, p.get("shift").and_then(Value::as_bool).unwrap_or(false)),
             };
+            let launch = app.launch_pending_brep_job();
             match r {
-                Ok(()) => ok(json!({"world": [wp3.x, wp3.y, wp3.z], "state": cmdline_state(app)})),
+                Ok(()) => match launch {
+                    Some(Err(e)) => err(e),
+                    Some(Ok(_)) => ok(json!({"world": [wp3.x, wp3.y, wp3.z], "state": cmdline_state(app), "brepJob": app.brep_jobs.inspect_json()})),
+                    None => ok(json!({"world": [wp3.x, wp3.y, wp3.z], "state": cmdline_state(app)})),
+                },
                 Err(e) => err(e),
             }
         }
@@ -526,10 +593,20 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         "app.save" => wrap(app.run(if s("path").is_some() { "saveas" } else { "qsave" }, p.clone())),
         "app.quit" => {
             // Programmatic calls never open dialogs: quit without the unsaved-changes prompt.
+            app.brep_jobs.cancel_for_shutdown();
             app.quit_confirmed = true;
             app.quit_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Value::Null)
+        }
+        "brep.cancel" => {
+            let cancelled = app.brep_jobs.request_cancel();
+            if cancelled {
+                let msg = "Cancelling B-Rep operation (result will be discarded when kernel finishes)...";
+                app.session.echo(msg.to_string());
+                app.set_status(msg);
+            }
+            ok(json!({ "cancelled": cancelled, "job": app.brep_jobs.inspect_json() }))
         }
         "control.methods" => ok(methods_json()),
         "ping" => ok(json!("pong")),
