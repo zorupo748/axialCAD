@@ -263,10 +263,11 @@ fn sphere_domain_boundary_tiny_proxy_and_bidirectional_scale_transitions() {
 
     let at_stl_mm = std::env::temp_dir().join(format!("b4_at_thresh_mm_{}.stl", std::process::id()));
     let _ = std::fs::remove_file(&at_stl_mm);
-    assert!(
-        s.execute("export.stl", &json!({ "handle": at_min_hex, "path": at_stl_mm.to_str().unwrap(), "unit": "mm" })).is_err(),
-        "0.0001 mm sphere below physical STL volume floor must reject cleanly"
-    );
+    let err_mm = s
+        .execute("export.stl", &json!({ "handle": at_min_hex, "path": at_stl_mm.to_str().unwrap(), "unit": "mm" }))
+        .expect_err("0.0001 mm sphere below physical STL volume floor must reject cleanly");
+    let msg_mm = format!("{err_mm:?}");
+    assert!(msg_mm.contains("signed volume"), "sub-mm STL rejection must report physical signed-volume floor, got: {msg_mm}");
     assert!(!at_stl_mm.exists(), "rejected sub-mm STL must not leave a file");
 
     let above_hex = s.execute("solid.sphere", &json!({ "center": [2.0, 0.0, 0.0], "radius": 1.0001e-4 })).expect("above threshold")["handle"]
@@ -378,6 +379,15 @@ fn sphere_engine_booleans_drilled_cavity_lens_and_mirrored_chains() {
     assert_bbox_near(mir_drilled.bbox, [90.0, -10.0, -z_rim], [110.0, 10.0, z_rim], 1e-4);
     let m_mir = s.execute("query.metrics", &json!({ "handle": drilled_hex })).expect("B05 metrics");
     assert!((m_mir["volume"].as_f64().unwrap() - v_drilled).abs() / v_drilled < 0.005);
+    // Export mirrored drilled sphere (B05) to binary STL and verify layout, winding, and signed volume.
+    let mir_stl = std::env::temp_dir().join(format!("b4_b05_mirrored_drilled_{}.stl", std::process::id()));
+    let _ = std::fs::remove_file(&mir_stl);
+    s.execute("export.stl", &json!({ "handle": drilled_hex, "path": mir_stl.to_str().unwrap(), "unit": "mm" }))
+        .expect("B05 mirrored drilled sphere STL export");
+    let mir_bytes = std::fs::read(&mir_stl).expect("read B05 STL");
+    let _ = std::fs::remove_file(&mir_stl);
+    let (_, stl_mir_vol, _, _) = parse_and_validate_binary_stl(&mir_bytes);
+    assert!((stl_mir_vol - exp_drilled_vol).abs() / exp_drilled_vol < 0.008);
 
     // B05 (mirrored target sphere before boolean): mirror sphere first, then subtract cylinder at new center.
     let s2_hex = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": 10.0 })).unwrap()["handle"].as_str().unwrap().to_string();
@@ -400,10 +410,10 @@ fn sphere_engine_booleans_drilled_cavity_lens_and_mirrored_chains() {
 fn sphere_engine_boolean_open_seam_cases_rejected_atomically() {
     let mut s = Session::new();
 
-    // Known truck-shapeops NURBS-seam open-edge booleans (B01 box-sphere, B03 sphere-sphere lens,
-    // B02b offset cylinder crossing patch seams) MUST NOT be accepted into the drawing as valid
-    // print-ready solids: `run_boolean_op` rejects them via `validate_closed_manifold()` before
-    // mutating the document or deleting operands (even when `delete_operands: true`).
+    // Known truck-shapeops open-seam or tangent boolean cases (B01 box-sphere, B04 tangent box,
+    // and R=8 / r=2.5 drilled sphere) MUST NOT be accepted into the drawing as valid print-ready
+    // solids: `run_boolean_op` rejects them before mutating the document or deleting operands
+    // (even when `delete_operands: true`).
 
     // 1. B01: Box [-20,-20,3]..[20,20,23] minus sphere R=10 (crosses NURBS patch seams).
     let box_hex = s.execute("solid.box", &json!({ "origin": [-20.0, -20.0, 3.0], "size": [40.0, 40.0, 20.0] })).unwrap()["handle"]
@@ -425,7 +435,8 @@ fn sphere_engine_boolean_open_seam_cases_rejected_atomically() {
     assert_eq!(get_solid(&s, box_h), box_before, "rejected B01 must preserve target operand intact");
     assert_eq!(get_solid(&s, sph_h), sph_before, "rejected B01 must preserve tool operand intact");
 
-    // 2. B04 tangent control: 4-point equator-tangent box [-10,-10,0]..[10,10,15] recovers atomically.
+    // 2. B04 tangent control: 4-point equator-tangent box [-10,-10,0]..[10,10,15] recovers cleanly
+    //    with a domain command error (`BadParams`, not `Internal` panic escape) preserving BOTH operands.
     let tan_box = s.execute("solid.box", &json!({ "origin": [-10.0, -10.0, 0.0], "size": [20.0, 20.0, 15.0] })).unwrap()["handle"]
         .as_str()
         .unwrap()
@@ -433,9 +444,16 @@ fn sphere_engine_boolean_open_seam_cases_rejected_atomically() {
     let tan_box_h = Handle::parse_hex(&tan_box).unwrap();
     let before_tan = get_solid(&s, tan_box_h);
     let count_tan = s.doc().unwrap().space(&Space::Model).unwrap().len();
-    assert!(s.execute("solid.subtract", &json!({ "target": tan_box, "tool": tool_sph, "delete_operands": true })).is_err());
+    let err_b04 = s
+        .execute("solid.subtract", &json!({ "target": tan_box, "tool": tool_sph, "delete_operands": true }))
+        .expect_err("B04 equator-tangent boolean must return recoverable error");
+    assert!(
+        matches!(err_b04, cadcraft_engine::EngineError::BadParams { .. }),
+        "B04 must return recoverable domain BadParams error (not Internal panic), got: {err_b04:?}"
+    );
     assert_eq!(s.doc().unwrap().space(&Space::Model).unwrap().len(), count_tan);
-    assert_eq!(get_solid(&s, tan_box_h), before_tan, "tangent boolean must never mutate or delete operands");
+    assert_eq!(get_solid(&s, tan_box_h), before_tan, "tangent boolean must never mutate or delete target operand");
+    assert_eq!(get_solid(&s, sph_h), sph_before, "tangent boolean must never mutate or delete tool sphere operand");
 
     // 3. Known truck-shapeops open-seam drilled sphere (R=8, r=2.5, h=24 at x=40):
     //    rejected atomically before document mutation so no unprintable solid is created.
@@ -461,7 +479,7 @@ fn sphere_engine_boolean_open_seam_cases_rejected_atomically() {
 }
 
 #[test]
-fn sphere_engine_boolean_b03_lens_and_b02b_offset_drill_validated() {
+fn sphere_engine_boolean_b03_sphere_lens_validated() {
     let mut s = Session::new();
     // B03: Two R=10 spheres separated by d=10 -> closed-manifold lens (V = 5/12 pi R^3) + valid STL!
     let a_hex = s.execute("solid.sphere", &json!({ "center": [0.0, 50.0, 0.0], "radius": 10.0 })).unwrap()["handle"].as_str().unwrap().to_string();
