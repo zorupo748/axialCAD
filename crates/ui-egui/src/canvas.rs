@@ -1356,29 +1356,49 @@ fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, strok
 /// poligonales), las aristas topológicas reales se conservan sin importar su ángulo diedro.
 const CREASE_ANGLE_DOT_HEURISTIC: f64 = 0.866_025_403_784_438_6;
 
-/// Exact-bit + bounded 27-neighbor Union-Find vertex welding for `Solid3d` visual edge
+/// Exact-bit + budget-bounded 27-neighbor Union-Find vertex welding for `Solid3d` visual edge
 /// classification and smooth vertex normals.
 ///
-/// Reconciles legitimate approximate B-Rep seam discrepancies admitted by
-/// `TriangleMesh::validate_closed_manifold` (`<= min(min_edge * 1e-3, max_span * 1e-6)`), while
-/// capping every axis tolerance strictly below `min_edge * 0.01` and skipping spatial hashing
-/// whenever `span / (2 * tol) > 1e15` so distinct endpoints on arbitrarily anisotropic or oblique
-/// solids (e.g. `1e6 x 1 x 1` or `(1e13, 1e13, 0) x (1, -1, 0) x (0, 0, 1)`) never collapse.
+/// 1. Deduplicates vertices by normalized IEEE-754 bit identity (`-0.0 -> +0.0`) in O(F).
+/// 2. If all exact-bit edges already have >= 2 incident faces (already closed shells), returns
+///    Pass 1 exact IDs directly in O(F) without spatial hashing (never merges nearby separate
+///    closed shells).
+/// 3. Otherwise runs a strictly budgeted 27-neighbor Union-Find pass (`MAX_BUCKET_OCCUPANCY = 32`,
+///    bounded candidate visits and pair vector <= 64k pairs) with per-axis tolerance capped at
+///    `min_edge * 0.01`; if any cap or `span / (2 * tol) > 1e15` triggers, falls back cleanly
+///    to Pass 1 exact IDs in linear time and memory.
 struct SolidVertexWeld {
     bit_to_id: std::collections::HashMap<[u64; 3], usize>,
     vertex_count: usize,
+    #[cfg(test)]
+    used_exact_fallback: bool,
 }
 
 impl SolidVertexWeld {
+    const MAX_BUCKET_OCCUPANCY: usize = 32;
+    const MAX_WELD_VISITS: usize = 256_000;
+    const MAX_WELD_PAIRS: usize = 64_000;
+
     #[inline]
     fn bit_key(v: Vec3) -> [u64; 3] {
         let nb = |x: f64| if x == 0.0 { 0.0_f64.to_bits() } else { x.to_bits() };
         [nb(v.x), nb(v.y), nb(v.z)]
     }
 
+    fn exact_result(bit_to_id: std::collections::HashMap<[u64; 3], usize>, vertex_count: usize, _fallback: bool) -> Self {
+        Self {
+            bit_to_id,
+            vertex_count,
+            #[cfg(test)]
+            used_exact_fallback: _fallback,
+        }
+    }
+
     fn from_solid(s: &cadcraft_doc::Solid3d) -> Self {
         let mut bit_to_unique: std::collections::HashMap<[u64; 3], usize> = std::collections::HashMap::with_capacity(s.faces.len().saturating_mul(2));
         let mut unique_pts: Vec<Vec3> = Vec::with_capacity(s.faces.len());
+        let mut exact_edge_counts: std::collections::HashMap<(usize, usize), u8> =
+            std::collections::HashMap::with_capacity(s.faces.len().saturating_mul(2));
         let mut fbox = cadcraft_doc::Bounds3::EMPTY;
         let mut min_edge = f64::INFINITY;
 
@@ -1386,16 +1406,20 @@ impl SolidVertexWeld {
             let c = &f.corners;
             let is_triangle = c[2] == c[3];
             let edge_count = if is_triangle { 3 } else { 4 };
+            let mut face_ids = [None; 4];
             for i in 0..edge_count {
                 let p1 = c[i];
                 if p1.is_finite() {
                     fbox.add_point(p1);
                     let bk = Self::bit_key(p1);
-                    bit_to_unique.entry(bk).or_insert_with(|| {
+                    let id = *bit_to_unique.entry(bk).or_insert_with(|| {
                         let id = unique_pts.len();
                         unique_pts.push(p1);
                         id
                     });
+                    if let Some(slot) = face_ids.get_mut(i) {
+                        *slot = Some(id);
+                    }
                 }
                 let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
                 let p2 = c[next];
@@ -1404,35 +1428,50 @@ impl SolidVertexWeld {
                     min_edge = d;
                 }
             }
+            for i in 0..edge_count {
+                let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
+                if let (Some(Some(id1)), Some(Some(id2))) = (face_ids.get(i), face_ids.get(next))
+                    && id1 != id2
+                {
+                    let ek = if id1 < id2 { (*id1, *id2) } else { (*id2, *id1) };
+                    let cnt = exact_edge_counts.entry(ek).or_insert(0);
+                    *cnt = cnt.saturating_add(1);
+                }
+            }
         }
 
         let u_len = unique_pts.len();
         if u_len <= 1 || fbox.is_empty() || !fbox.is_finite() || !min_edge.is_finite() || min_edge <= 0.0 {
-            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+            return Self::exact_result(bit_to_unique, u_len, false);
+        }
+
+        // Fast linear path: if every exact-bit edge is already shared by >= 2 faces, the mesh has
+        // no open seams to reconcile; keep exact IDs so distinct nearby closed shells never merge.
+        let has_open_exact_edge = exact_edge_counts.values().any(|&cnt| cnt < 2);
+        if !has_open_exact_edge {
+            return Self::exact_result(bit_to_unique, u_len, false);
         }
 
         let sz = fbox.size();
         if !sz.is_finite() {
-            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+            return Self::exact_result(bit_to_unique, u_len, true);
         }
         let spans = [sz.x.abs(), sz.y.abs(), sz.z.abs()];
-        let max_span = spans[0].max(spans[1]).max(spans[2]);
-        let base_tol = (min_edge * 1e-3).min(max_span * 1e-6);
         let edge_cap = min_edge * 0.01;
-        if !base_tol.is_finite() || base_tol <= 0.0 || !edge_cap.is_finite() || edge_cap <= 0.0 {
-            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+        if !edge_cap.is_finite() || edge_cap <= 0.0 {
+            return Self::exact_result(bit_to_unique, u_len, true);
         }
 
-        let tols = [
-            base_tol.max(spans[0] * 1e-15).min(edge_cap),
-            base_tol.max(spans[1] * 1e-15).min(edge_cap),
-            base_tol.max(spans[2] * 1e-15).min(edge_cap),
-        ];
+        let axis_tol = |sp: f64| -> f64 {
+            let base = if sp > 0.0 { (min_edge * 1e-3).min(sp * 1e-6).max(sp * 1e-13) } else { min_edge * 1e-3 };
+            base.min(edge_cap)
+        };
+        let tols = [axis_tol(spans[0]), axis_tol(spans[1]), axis_tol(spans[2])];
         let pitches = [2.0 * tols[0], 2.0 * tols[1], 2.0 * tols[2]];
         if pitches.iter().any(|&p| !p.is_finite() || p <= 0.0)
             || spans.iter().zip(pitches.iter()).any(|(&sp, &p)| !(sp / p).is_finite() || (sp / p) > 1.0e15)
         {
-            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+            return Self::exact_result(bit_to_unique, u_len, true);
         }
 
         let origin = fbox.min;
@@ -1446,9 +1485,16 @@ impl SolidVertexWeld {
 
         let mut grid: std::collections::HashMap<(i64, i64, i64), Vec<usize>> = std::collections::HashMap::with_capacity(u_len);
         for (i, &pt) in unique_pts.iter().enumerate() {
-            grid.entry(cell_of(pt)).or_default().push(i);
+            let bucket = grid.entry(cell_of(pt)).or_default();
+            if bucket.len() >= Self::MAX_BUCKET_OCCUPANCY {
+                return Self::exact_result(bit_to_unique, u_len, true);
+            }
+            bucket.push(i);
         }
 
+        let visit_budget = u_len.saturating_mul(64).min(Self::MAX_WELD_VISITS);
+        let pair_budget = u_len.saturating_mul(4).min(Self::MAX_WELD_PAIRS);
+        let mut visits = 0usize;
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         for (i, &pi) in unique_pts.iter().enumerate() {
             let (cx, cy, cz) = cell_of(pi);
@@ -1457,6 +1503,10 @@ impl SolidVertexWeld {
                     for dz in -1..=1_i64 {
                         if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
                             for &j in bucket {
+                                visits = visits.saturating_add(1);
+                                if visits > visit_budget {
+                                    return Self::exact_result(bit_to_unique, u_len, true);
+                                }
                                 if j <= i {
                                     continue;
                                 }
@@ -1465,6 +1515,9 @@ impl SolidVertexWeld {
                                     && (pi.y - pj.y).abs() <= tols[1]
                                     && (pi.z - pj.z).abs() <= tols[2]
                                 {
+                                    if pairs.len() >= pair_budget {
+                                        return Self::exact_result(bit_to_unique, u_len, true);
+                                    }
                                     pairs.push((i, j));
                                 }
                             }
@@ -1475,7 +1528,7 @@ impl SolidVertexWeld {
         }
 
         if pairs.is_empty() {
-            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+            return Self::exact_result(bit_to_unique, u_len, false);
         }
         pairs.sort_unstable();
 
@@ -1549,7 +1602,7 @@ impl SolidVertexWeld {
                 *id = cid;
             }
         }
-        Self { bit_to_id: bit_to_unique, vertex_count: next_id }
+        Self::exact_result(bit_to_unique, next_id, false)
     }
 
     #[inline]
@@ -9413,8 +9466,43 @@ mod hatch_pick_tests {
                 ob_bb.add_point(pt);
             }
         }
-        let oblique_box = cadcraft_doc::Solid3d::with_faces(r, ob_bb, oblique_faces);
+        let oblique_box = cadcraft_doc::Solid3d::with_faces(r.clone(), ob_bb, oblique_faces);
         let ob_edges = super::classify_solid_edges(&oblique_box, Vec3::new(0.3, -0.5, 0.8).normalized());
         assert_eq!(ob_edges.len(), 12, "oblique 1e13 x sqrt(2) x 1 box must preserve all 12 edges, got {}", ob_edges.len());
+
+        // 3. Codex Round 9 dense-bucket counterexample (10,000 open triangles sharing clustered
+        // vertices shifted by i * 1e-11 in X): must hit the linear bucket budget and fall back to
+        // exact bit identity without quadratic pair allocation.
+        let mut dense_faces = Vec::with_capacity(10_000);
+        for i in 0..10_000usize {
+            let dx = (i as f64) * 1.0e-11;
+            dense_faces.push(tri(Vec3::new(dx, 0.0, 0.0), Vec3::new(1.0 + dx, 0.0, 0.0), Vec3::new(dx, 1.0, 1.0)));
+        }
+        let dense_solid = cadcraft_doc::Solid3d::with_faces(r.clone(), cadcraft_doc::Bounds3::new(Vec3::ZERO, Vec3::new(2.0, 1.0, 1.0)), dense_faces);
+        let dense_weld = super::SolidVertexWeld::from_solid(&dense_solid);
+        assert!(dense_weld.used_exact_fallback, "dense clustered open mesh must trigger linear exact fallback");
+        assert_eq!(dense_weld.vertex_count, 30_000, "exact fallback must preserve all 30,000 distinct bit vertices");
+
+        // 4. Two closed 10x10x1 boxes separated by 1e-6 in Z: already closed under exact-bit
+        // identity, so Pass 1 fast path returns immediately without merging the two shells (24 edges).
+        let make_box_quads = |z0: f64, z1: f64| {
+            let a = Vec3::new(0.0, 0.0, z0);
+            let b = Vec3::new(10.0, 0.0, z0);
+            let c = Vec3::new(10.0, 10.0, z0);
+            let d = Vec3::new(0.0, 10.0, z0);
+            let e = Vec3::new(0.0, 0.0, z1);
+            let f = Vec3::new(10.0, 0.0, z1);
+            let g = Vec3::new(10.0, 10.0, z1);
+            let h = Vec3::new(0.0, 10.0, z1);
+            vec![quad(a, d, c, b), quad(e, f, g, h), quad(a, b, f, e), quad(b, c, g, f), quad(c, d, h, g), quad(d, a, e, h)]
+        };
+        let mut two_boxes = make_box_quads(0.0, 1.0);
+        two_boxes.extend(make_box_quads(1.0 + 1.0e-6, 2.0 + 1.0e-6));
+        let close_shells = cadcraft_doc::Solid3d::with_faces(r, cadcraft_doc::Bounds3::new(Vec3::ZERO, Vec3::new(10.0, 10.0, 2.1)), two_boxes);
+        let close_weld = super::SolidVertexWeld::from_solid(&close_shells);
+        assert!(!close_weld.used_exact_fallback);
+        assert_eq!(close_weld.vertex_count, 16, "two closed boxes separated by 1e-6 must not merge vertices");
+        let close_edges = super::classify_solid_edges(&close_shells, Vec3::new(0.5, 0.5, 0.7).normalized());
+        assert_eq!(close_edges.len(), 24, "two separate closed boxes must preserve all 24 edges");
     }
 }
