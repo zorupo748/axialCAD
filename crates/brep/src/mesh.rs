@@ -333,25 +333,102 @@ impl TriangleMesh {
 
         // Pass 3: approximate seam welding for curved/trimmed B-Rep seams where adjacent face
         // tessellations differ by kernel tolerance (~1e-6). Cap each axis step by local edge
-        // separation (`min_edge_len * 1e-3`) while flooring at `span_i * 1e-13` (keeps quantized
-        // coordinates <= 1e13 << 2^52 without i64 saturation).
+        // separation (`min_edge_len * 1e-3`) while flooring at `span_i * 1e-13` (keeps cell
+        // indices <= 1e13 << 2^52 without i64 saturation). Use 27-neighbor spatial hashing with
+        // explicit per-axis distance `<= tol` so seam welding is invariant to vertex/face ordering
+        // and never splits sub-tolerance pairs that straddle a quantization grid boundary.
         let axis_tol = |s: f64| -> f64 { (min_edge_len * 1e-3).min(s * 1e-6).max(s * 1e-13).max(f64::MIN_POSITIVE) };
         let tol_x = axis_tol(span.x);
         let tol_y = axis_tol(span.y);
         let tol_z = axis_tol(span.z);
         const MAX_EXACT_INT: f64 = (1_i64 << 52) as f64;
-        let quantize_coord = |v: f64, tol: f64| -> Result<u64, BrepError> {
-            let q = (v / tol).round();
+        let cell_coord = |v: f64, tol: f64| -> Result<i64, BrepError> {
+            let q = (v / tol).floor();
             if !q.is_finite() || q.abs() > MAX_EXACT_INT {
                 return Err(BrepError::InvalidGeometry("solid mesh vertex quantization exceeded representable integer range".into()));
             }
-            Ok((q as i64) as u64)
+            Ok(q as i64)
         };
-        let welded_key = |p: Vec3| -> Result<(u64, u64, u64), BrepError> {
-            let local = p - origin_ref;
-            Ok((quantize_coord(local.x, tol_x)?, quantize_coord(local.y, tol_y)?, quantize_coord(local.z, tol_z)?))
-        };
-        let (unique_vertex_count, open_edges, non_manifold_edges, orientation_ok) = check_with_keys(&welded_key)?;
+
+        let mut canonical_pts: Vec<Vec3> = Vec::new();
+        let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+        let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut directed_edges: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut orientation_ok = true;
+
+        for tri in &self.triangles {
+            let (Some(&p0), Some(&p1), Some(&p2)) = (self.positions.get(tri[0]), self.positions.get(tri[1]), self.positions.get(tri[2])) else {
+                return Err(BrepError::InvalidGeometry("solid mesh contains an out-of-bounds triangle vertex index".into()));
+            };
+            let mut idxs = [0usize; 3];
+            for (k, p) in [p0, p1, p2].into_iter().enumerate() {
+                let local = p - origin_ref;
+                let cx = cell_coord(local.x, tol_x)?;
+                let cy = cell_coord(local.y, tol_y)?;
+                let cz = cell_coord(local.z, tol_z)?;
+
+                let mut matched: Option<(usize, f64)> = None;
+                for ox in -1_i64..=1 {
+                    for oy in -1_i64..=1 {
+                        for oz in -1_i64..=1 {
+                            let (Some(nx), Some(ny), Some(nz)) = (cx.checked_add(ox), cy.checked_add(oy), cz.checked_add(oz)) else {
+                                continue;
+                            };
+                            if let Some(bucket) = grid.get(&(nx, ny, nz)) {
+                                for &cand_id in bucket {
+                                    if let Some(&q) = canonical_pts.get(cand_id) {
+                                        let dx = (p.x - q.x).abs();
+                                        let dy = (p.y - q.y).abs();
+                                        let dz = (p.z - q.z).abs();
+                                        if dx <= tol_x && dy <= tol_y && dz <= tol_z {
+                                            let dist2 = dx * dx + dy * dy + dz * dz;
+                                            if matched.is_none_or(|(_, best)| dist2 < best) {
+                                                matched = Some((cand_id, dist2));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let vid = match matched {
+                    Some((id, _)) => id,
+                    None => {
+                        let id = canonical_pts.len();
+                        canonical_pts.push(p);
+                        grid.entry((cx, cy, cz)).or_default().push(id);
+                        id
+                    }
+                };
+                idxs[k] = vid;
+            }
+            let [a, b, c] = idxs;
+            if a == b || b == c || c == a {
+                return Err(BrepError::InvalidGeometry("solid mesh contains a degenerate collapsed triangle".into()));
+            }
+            for &(u, v) in &[(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                *edge_counts.entry(key).or_insert(0) += 1;
+                let dir_count = directed_edges.entry((u, v)).or_insert(0);
+                *dir_count += 1;
+                if *dir_count > 1 {
+                    orientation_ok = false;
+                }
+            }
+        }
+
+        let unique_vertex_count = canonical_pts.len();
+        let mut open_edges = 0usize;
+        let mut non_manifold_edges = 0usize;
+        for &cnt in edge_counts.values() {
+            if cnt == 1 {
+                open_edges = open_edges.saturating_add(1);
+            } else if cnt > 2 {
+                non_manifold_edges = non_manifold_edges.saturating_add(1);
+            }
+        }
 
         if open_edges > 0 {
             return Err(BrepError::InvalidGeometry(format!("solid mesh is not closed ({open_edges} open boundary edge(s))")));

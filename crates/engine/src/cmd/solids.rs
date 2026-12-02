@@ -180,7 +180,10 @@ fn run_cylinder(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_sphere(s: &mut Session, p: &Value) -> Result<Value> {
-    let center = p.get("center").and_then(parse_vec3).unwrap_or(Vec3::ZERO);
+    let center = match p.get("center") {
+        None => Vec3::ZERO,
+        Some(v) => parse_vec3_exact(v).ok_or_else(|| bad("sphere", "`center` must be [x, y, z] with 3 finite numbers"))?,
+    };
     let radius = p
         .get("radius")
         .and_then(Value::as_f64)
@@ -214,8 +217,21 @@ fn create_and_add_cylinder(s: &mut Session, center: Vec3, radius: f64, height: f
 }
 
 fn create_and_add_sphere(s: &mut Session, center: Vec3, radius: f64) -> Result<Handle> {
+    if !cadcraft_doc::solid3d::sphere_params_conditioned(center, radius) {
+        return Err(bad("sphere", "sphere center and radius must be finite, positive, and well-conditioned"));
+    }
     let mut recipe = Recipe::new();
     recipe.add_feature(1, FeatureOp::Sphere { center, radius });
+
+    if radius >= cadcraft_doc::solid3d::MIN_BREP_SPHERE_RADIUS {
+        let evaluated = BrepSolid::evaluate_recipe(&recipe).map_err(|e| bad("sphere", format!("evaluation failed: {e}")))?;
+        let mesh = evaluated.triangulate(0.05).map_err(|e| bad("sphere", format!("mesh tessellation failed: {e}")))?;
+        mesh.validate_closed_manifold().map_err(|e| bad("sphere", format!("sphere failed closedness validation: {e}")))?;
+        let bbox = mesh.bounding_box();
+        let faces = mesh.to_face3d_mesh();
+        let solid = Solid3d::with_faces(recipe, bbox, faces);
+        return s.add_entity(EntityKind::Solid3d(solid));
+    }
 
     let r_vec = Vec3::new(radius, radius, radius);
     let bbox = Bounds3::new(center - r_vec, center + r_vec);
