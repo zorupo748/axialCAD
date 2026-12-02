@@ -248,7 +248,7 @@ impl BrepSolid {
 
     /// Compute the boolean union of two solids.
     pub fn union(&self, other: &BrepSolid) -> Result<BrepSolid, BrepError> {
-        let tolerance = 0.05_f64.max(self.display_tolerance()).max(other.display_tolerance());
+        let tolerance = 0.05;
         let self_clone = self.inner.clone();
         let other_clone = other.inner.clone();
 
@@ -263,8 +263,7 @@ impl BrepSolid {
 
     /// Compute the boolean difference (self minus tool).
     pub fn subtract(&self, tool: &BrepSolid, options: SubtractOptions) -> Result<BrepSolid, BrepError> {
-        let req = if options.tolerance.is_finite() && options.tolerance > 1e-9 { options.tolerance } else { 0.05 };
-        let tol = req.max(self.display_tolerance()).max(tool.display_tolerance());
+        let tol = if options.tolerance.is_finite() && options.tolerance > 1e-9 { options.tolerance } else { 0.05 };
 
         let self_clone = self.inner.clone();
         let mut tool_clone = tool.inner.clone();
@@ -287,7 +286,7 @@ impl BrepSolid {
 
     /// Compute the boolean intersection of two solids.
     pub fn intersect(&self, other: &BrepSolid) -> Result<BrepSolid, BrepError> {
-        let tolerance = 0.05_f64.max(self.display_tolerance()).max(other.display_tolerance());
+        let tolerance = 0.05;
         let self_clone = self.inner.clone();
         let other_clone = other.inner.clone();
 
@@ -436,76 +435,129 @@ impl BrepSolid {
         self.inner.boundaries().is_empty()
     }
 
-    /// Characteristic curvature scale of curved B-Rep faces in model units, computed in O(1)
-    /// without triangulating the solid. Returns `0.0` for purely planar solids.
+    /// Rotation-, translation-, and axial-length-invariant characteristic radius of curvature
+    /// of curved B-Rep faces in model units, computed without triangulating the solid.
+    ///
+    /// Samples strictly interior isolines (`t in {0.15, 0.5, 0.85}`) of each non-planar face
+    /// under `catch_unwind` and estimates the circumradius of genuinely curved triples `(A, M, B)`
+    /// (ignoring straight/collinear generatrices such as cylinder axes). Returns `0.0` for purely
+    /// planar solids or if no finite curved sample is available.
     pub fn curved_characteristic_scale(&self) -> f64 {
-        let mut max_scale = 0.0_f64;
-        for shell in self.inner.boundaries() {
-            for face in shell.face_iter() {
-                let surf = face.oriented_surface();
-                if matches!(surf, Surface::Plane(_)) {
-                    continue;
-                }
-                let mut fbox = Bounds3::EMPTY;
-                for wire in face.boundaries() {
-                    for v in wire.vertex_iter() {
-                        let p = v.point();
-                        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
-                            fbox.add_point(Vec3::new(p.x, p.y, p.z));
-                        }
+        let lerp_finite = |a: f64, b: f64, t: f64| -> Option<f64> {
+            let v = a * (1.0 - t) + b * t;
+            if v.is_finite() { Some(v) } else { None }
+        };
+        let bound_val = |b: std::ops::Bound<f64>| match b {
+            std::ops::Bound::Included(x) | std::ops::Bound::Excluded(x) if x.is_finite() => Some(x),
+            _ => None,
+        };
+        let circumradius = |a: Vec3, m: Vec3, b: Vec3| -> Option<f64> {
+            let ab = (b - a).len();
+            let am = (m - a).len();
+            let mb = (b - m).len();
+            let area2 = (m - a).cross(b - a).len();
+            if !ab.is_finite() || !am.is_finite() || !mb.is_finite() || !area2.is_finite() {
+                return None;
+            }
+            // Collinear/straight isolines (e.g. cylinder axial direction) have ~0 area: skip.
+            let denom = 2.0 * area2;
+            let ref_area = ab * am.max(mb);
+            if ref_area <= 0.0 || !ref_area.is_finite() || area2 <= ref_area * 1e-6 || denom <= 0.0 {
+                return None;
+            }
+            let r = (ab * am * mb) / denom;
+            if r.is_finite() && r > 0.0 { Some(r) } else { None }
+        };
+
+        let probe = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut max_radius = 0.0_f64;
+            let ts = [0.15_f64, 0.5, 0.85];
+            for shell in self.inner.boundaries() {
+                for face in shell.face_iter() {
+                    let surf = face.oriented_surface();
+                    if matches!(surf, Surface::Plane(_)) {
+                        continue;
                     }
-                }
-                let (u_range, v_range) = surf.parameter_range();
-                let bound_val = |b: std::ops::Bound<f64>| match b {
-                    std::ops::Bound::Included(x) | std::ops::Bound::Excluded(x) if x.is_finite() => Some(x),
-                    _ => None,
-                };
-                if let (Some(u0), Some(u1), Some(v0), Some(v1)) =
-                    (bound_val(u_range.0), bound_val(u_range.1), bound_val(v_range.0), bound_val(v_range.1))
-                {
-                    for iu in 0..5usize {
-                        let u = u0 + (u1 - u0) * (iu as f64 / 4.0);
-                        for iv in 0..5usize {
-                            let v = v0 + (v1 - v0) * (iv as f64 / 4.0);
+                    let (u_range, v_range) = surf.parameter_range();
+                    let (Some(u0), Some(u1), Some(v0), Some(v1)) =
+                        (bound_val(u_range.0), bound_val(u_range.1), bound_val(v_range.0), bound_val(v_range.1))
+                    else {
+                        continue;
+                    };
+                    let mut grid = [[Option::<Vec3>::None; 3]; 3];
+                    let mut sample_box = Bounds3::EMPTY;
+                    for (iu, &tu) in ts.iter().enumerate() {
+                        let Some(u) = lerp_finite(u0, u1, tu) else { continue };
+                        for (iv, &tv) in ts.iter().enumerate() {
+                            let Some(v) = lerp_finite(v0, v1, tv) else { continue };
                             let p = surf.subs(u, v);
                             if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
-                                fbox.add_point(Vec3::new(p.x, p.y, p.z));
+                                let v3 = Vec3::new(p.x, p.y, p.z);
+                                grid[iu][iv] = Some(v3);
+                                sample_box.add_point(v3);
                             }
                         }
                     }
-                }
-                if !fbox.is_empty() && fbox.is_finite() {
-                    let s = fbox.size();
-                    if s.is_finite() {
-                        let mut dims = [s.x.abs(), s.y.abs(), s.z.abs()];
-                        dims.sort_by(f64::total_cmp);
-                        let face_scale = dims[1].max(dims[2] * 0.15);
-                        if face_scale.is_finite() && face_scale > max_scale {
-                            max_scale = face_scale;
+                    let face_diag = if !sample_box.is_empty() && sample_box.is_finite() {
+                        let d = sample_box.size().len();
+                        if d.is_finite() && d > 0.0 { d } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    if face_diag <= 0.0 {
+                        continue;
+                    }
+                    let mut face_max_r = 0.0_f64;
+                    for iv in 0..3 {
+                        if let (Some(a), Some(m), Some(b)) = (grid[0][iv], grid[1][iv], grid[2][iv])
+                            && let Some(r) = circumradius(a, m, b)
+                        {
+                            let capped = r.min(face_diag);
+                            if capped > face_max_r {
+                                face_max_r = capped;
+                            }
                         }
+                    }
+                    for row in &grid {
+                        if let (Some(a), Some(m), Some(b)) = (row[0], row[1], row[2])
+                            && let Some(r) = circumradius(a, m, b)
+                        {
+                            let capped = r.min(face_diag);
+                            if capped > face_max_r {
+                                face_max_r = capped;
+                            }
+                        }
+                    }
+                    if face_max_r.is_finite() && face_max_r > max_radius {
+                        max_radius = face_max_r;
                     }
                 }
             }
+            max_radius
+        }));
+
+        match probe {
+            Ok(r) if r.is_finite() && r > 0.0 => r,
+            _ => 0.0,
         }
-        max_scale
     }
 
     /// Scale-relative chordal tolerance for display / DXF cache meshes (`Solid3d::faces`).
     ///
-    /// Keeps small/medium solids (`R <= 14`) and planar solids at `0.05` model units while
-    /// preventing O(R) triangle and memory explosion on large curved B-Rep solids (`R >= 50..1e6`).
-    /// Export paths (`export_stl_binary` / `export.stl`) ignore this and honor their explicit
-    /// physical tolerance.
+    /// Keeps small/medium solids (`R <= 10`, at any orientation) and planar solids at exact `0.05`
+    /// model units while preventing O(R) triangle and memory explosion on large curved B-Rep solids
+    /// (`R >= 50..1e6`). Boolean modeling tolerances and export paths (`export_stl_binary` /
+    /// `export.stl`) ignore this and honor their own explicit tolerances.
     pub fn display_tolerance(&self) -> f64 {
-        let rel = self.curved_characteristic_scale() * 0.0035;
-        if rel.is_finite() && rel > 0.05 { rel } else { 0.05 }
+        let rel = self.curved_characteristic_scale() * 0.005;
+        if rel.is_finite() && rel > 0.05 * (1.0 + 1e-9) { rel } else { 0.05 }
     }
 
     fn metrics_mesh(&self) -> Result<TriangleMesh, BrepError> {
         let scale = self.curved_characteristic_scale();
         let base = {
-            let rel = scale * 0.0014;
-            if rel.is_finite() && rel > 0.02 { rel } else { 0.02 }
+            let rel = scale * 0.002;
+            if rel.is_finite() && rel > 0.02 * (1.0 + 1e-9) { rel } else { 0.02 }
         };
         let t1 = base;
         let t2 = (base * 5.0).max(0.1);
@@ -515,8 +567,8 @@ impl BrepSolid {
 
     /// Compute the 3D bounding box by triangulating with a scale-bounded coarse tolerance.
     pub fn bounding_box(&self) -> Bounds3 {
-        let rel = self.curved_characteristic_scale() * 0.007;
-        let tol = if rel.is_finite() && rel > 0.1 { rel } else { 0.1 };
+        let rel = self.curved_characteristic_scale() * 0.01;
+        let tol = if rel.is_finite() && rel > 0.1 * (1.0 + 1e-9) { rel } else { 0.1 };
         match self.triangulate(tol) {
             Ok(mesh) => mesh.bounding_box(),
             Err(_) => Bounds3::EMPTY,

@@ -1969,3 +1969,59 @@ fn test_brep_boolean_recipe_cache_reuses_prefix_deterministically() {
     assert!((vm - va).abs() < 1e-6 && (am - aa).abs() < 1e-6, "mirrored metrics mismatch");
     assert!((bb_m.min.x - 40.0).abs() < 0.2 && (bb_m.max.x - 60.0).abs() < 0.2, "mirrored bbox wrong: {bb_m:?}");
 }
+
+#[test]
+fn test_brep_curvature_scale_rotation_axial_and_mixed_scale_boolean_precision() {
+    // 1. Rotation invariance on R=10 sphere (45 deg Z and oblique 3D rotation preserve exact 0.05 floor).
+    let s10 = BrepSolid::sphere(Vec3::ZERO, 10.0).expect("R=10 sphere");
+    let s10_rot45 = s10.rotate(Vec3::ZERO, Vec3::Z, std::f64::consts::FRAC_PI_4).expect("rot 45 Z");
+    let s10_oblique = s10.rotate(Vec3::new(100.0, -50.0, 25.0), Vec3::new(1.0, 2.0, 3.0), 1.1).expect("oblique rot");
+    assert!((s10.curved_characteristic_scale() - 10.0).abs() < 1e-6, "aligned R=10 scale");
+    assert!((s10_rot45.curved_characteristic_scale() - 10.0).abs() < 1e-6, "rot45 R=10 scale");
+    assert!((s10_oblique.curved_characteristic_scale() - 10.0).abs() < 1e-6, "oblique R=10 scale");
+    assert_eq!(s10.display_tolerance(), 0.05);
+    assert_eq!(s10_rot45.display_tolerance(), 0.05);
+    assert_eq!(s10_oblique.display_tolerance(), 0.05);
+
+    // 2. Axial-length invariance on tall thin cylinder (R=1, H=10_000): straight generatrix must not inflate scale.
+    let tall_cyl = BrepSolid::cylinder(Vec3::ZERO, 1.0, 10_000.0, Vec3::Z).expect("tall thin cylinder");
+    let cyl_scale = tall_cyl.curved_characteristic_scale();
+    assert!((cyl_scale - 1.0).abs() < 0.05, "tall thin cylinder scale must match R=1, got {cyl_scale}");
+    assert_eq!(tall_cyl.display_tolerance(), 0.05, "tall thin cylinder display tolerance must stay 0.05");
+    let cyl_100 = BrepSolid::cylinder(Vec3::ZERO, 1.0, 100.0, Vec3::Z).expect("R=1 H=100 cylinder");
+    assert!((cyl_100.curved_characteristic_scale() - 1.0).abs() < 0.05);
+    let (cyl_vol, _, cyl_bb) = cyl_100.metrics().expect("R=1 H=100 cylinder metrics");
+    let exp_cyl_vol = std::f64::consts::PI * 1.0 * 1.0 * 100.0;
+    assert!((cyl_vol - exp_cyl_vol).abs() / exp_cyl_vol < 0.02, "cylinder vol mismatch: {cyl_vol} vs {exp_cyl_vol}");
+    assert!((cyl_bb.max.z - 100.0).abs() < 0.2 && (cyl_bb.max.x - 1.0).abs() < 0.05);
+
+    // 3. Explicit SubtractOptions { tolerance: 0.02 } contract on boxes and mixed-scale detail cut
+    // (plate 200x200x20 minus small 2x2x30 slot, plus plate 100x100x20 minus r=2 cylinder) must keep
+    // the small feature present and accurately represented in both metrics and STL.
+    let big_plate = BrepSolid::box_dimensions(Vec3::new(-100.0, -100.0, 0.0), Vec3::new(200.0, 200.0, 20.0)).expect("big plate");
+    let small_slot = BrepSolid::box_dimensions(Vec3::new(-1.0, -1.0, -5.0), Vec3::new(2.0, 2.0, 30.0)).expect("small 2x2 slot");
+    let slotted = big_plate.subtract(&small_slot, SubtractOptions { tolerance: 0.02 }).expect("box subtract at 0.02");
+    let slotted_mesh = slotted.triangulate(0.02).expect("triangulate slotted plate at 0.02");
+    slotted_mesh.validate_closed_manifold().expect("slotted plate must be watertight");
+    slotted_mesh.validate_for_stl(1e-5).expect("slotted plate must be STL-valid");
+    let exp_slot_vol = 200.0 * 200.0 * 20.0 - 2.0 * 2.0 * 20.0;
+    let slot_vol = slotted_mesh.signed_volume();
+    assert!((slot_vol - exp_slot_vol).abs() < 1.0, "mixed-scale 2x2 slot volume lost: got {slot_vol}, exp {exp_slot_vol} (undrilled=800_000)");
+    let slot_stl = slotted_mesh.to_stl_binary_bytes().expect("slotted STL binary bytes");
+    assert_eq!(slot_stl.len(), 84 + 50 * slotted_mesh.triangles.len());
+
+    let plate100 = BrepSolid::box_dimensions(Vec3::new(-50.0, -50.0, 0.0), Vec3::new(100.0, 100.0, 20.0)).expect("plate 100");
+    let small_drill = BrepSolid::cylinder(Vec3::new(0.0, 0.0, -5.0), 2.0, 30.0, Vec3::Z).expect("small r=2 drill");
+    let drilled = plate100.subtract(&small_drill, SubtractOptions::default()).expect("mixed-scale cyl subtract");
+    let drilled_mesh = drilled.triangulate(0.05).expect("triangulate mixed-scale drilled plate");
+    drilled_mesh.validate_closed_manifold().expect("mixed-scale drilled plate must be watertight");
+    drilled_mesh.validate_for_stl(1e-5).expect("mixed-scale drilled plate must be STL-valid");
+    let exp_plate_vol = 100.0 * 100.0 * 20.0 - std::f64::consts::PI * 4.0 * 20.0;
+    let drilled_vol = drilled_mesh.signed_volume();
+    assert!(
+        (drilled_vol - exp_plate_vol).abs() < 15.0,
+        "mixed-scale r=2 drill volume lost or inaccurate: got {drilled_vol}, exp {exp_plate_vol} (undrilled=200_000)"
+    );
+    let stl_bytes = drilled_mesh.to_stl_binary_bytes().expect("STL binary bytes");
+    assert_eq!(stl_bytes.len(), 84 + 50 * drilled_mesh.triangles.len());
+}

@@ -1356,23 +1356,61 @@ fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, strok
 /// poligonales), las aristas topológicas reales se conservan sin importar su ángulo diedro.
 const CREASE_ANGLE_DOT_HEURISTIC: f64 = 0.866_025_403_784_438_6;
 
-/// Quantize a vertex coordinate relative to a solid's bounding box so edge classification and
-/// smooth vertex-normal accumulation remain scale-invariant across tiny (`1e-4`), large (`1e4`),
-/// and georeferenced (`1e9`) solids without `i64` overflow or vertex collapse.
-fn solid_vertex_key(bbox: &cadcraft_doc::Bounds3, v: Vec3) -> (i64, i64, i64) {
-    let origin = if bbox.is_empty() || !bbox.min.is_finite() { Vec3::ZERO } else { bbox.min };
-    let span = if bbox.is_empty() || !bbox.is_finite() {
-        1.0
-    } else {
-        let s = bbox.size();
-        s.x.abs().max(s.y.abs()).max(s.z.abs()).max(1e-9)
-    };
-    let inv_cell = 100_000.0 / span;
-    let q = |d: f64| -> i64 {
-        let scaled = d * inv_cell;
-        if scaled.is_finite() { scaled.clamp(-4.0e15, 4.0e15).round() as i64 } else { 0 }
-    };
-    (q(v.x - origin.x), q(v.y - origin.y), q(v.z - origin.z))
+/// Per-axis, min-edge-bounded vertex quantizer anchored at the solid's own face bounds.
+///
+/// Preserves distinct endpoints on arbitrarily anisotropic solids (e.g. `1_000_000 x 1 x 1` box),
+/// small features on large solids, tiny (`1e-4`) solids, and georeferenced (`1e9`) solids without
+/// collapsing edges or overflowing `i64`.
+struct SolidQuantizer {
+    origin: Vec3,
+    inv_step: [f64; 3],
+}
+
+impl SolidQuantizer {
+    fn from_solid(s: &cadcraft_doc::Solid3d) -> Self {
+        let mut fbox = cadcraft_doc::Bounds3::EMPTY;
+        let mut min_edge = f64::INFINITY;
+        for f in &s.faces {
+            let c = &f.corners;
+            let is_triangle = c[2] == c[3];
+            let edge_count = if is_triangle { 3 } else { 4 };
+            for i in 0..edge_count {
+                let p1 = c[i];
+                if p1.is_finite() {
+                    fbox.add_point(p1);
+                }
+                let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
+                let p2 = c[next];
+                let d = (p2 - p1).len();
+                if d.is_finite() && d > 0.0 && d < min_edge {
+                    min_edge = d;
+                }
+            }
+        }
+        let origin = if !fbox.is_empty() && fbox.min.is_finite() { fbox.min } else { Vec3::ZERO };
+        let spans = if !fbox.is_empty() && fbox.is_finite() {
+            let sz = fbox.size();
+            [sz.x.abs(), sz.y.abs(), sz.z.abs()]
+        } else {
+            [1.0, 1.0, 1.0]
+        };
+        let edge_cap = if min_edge.is_finite() && min_edge > 0.0 { min_edge * 0.05 } else { f64::INFINITY };
+        let axis_inv = |span: f64| -> f64 {
+            let s = if span.is_finite() && span > 0.0 { span } else { 1.0 };
+            let step = (s * 1e-7).min(edge_cap).max(s * 1e-12).max(1e-15);
+            let inv = 1.0 / step;
+            if inv.is_finite() && inv > 0.0 { inv } else { 1.0 }
+        };
+        Self { origin, inv_step: [axis_inv(spans[0]), axis_inv(spans[1]), axis_inv(spans[2])] }
+    }
+
+    fn key(&self, v: Vec3) -> (i64, i64, i64) {
+        let q = |d: f64, inv: f64| -> i64 {
+            let scaled = d * inv;
+            if scaled.is_finite() { scaled.clamp(-4.0e15, 4.0e15).round() as i64 } else { 0 }
+        };
+        (q(v.x - self.origin.x, self.inv_step[0]), q(v.y - self.origin.y, self.inv_step[1]), q(v.z - self.origin.z, self.inv_step[2]))
+    }
 }
 
 /// Inline crease-respecting incident face-normal bucket per quantized vertex (zero per-vertex heap
@@ -1399,11 +1437,12 @@ impl SmoothVertexBucket {
                 acc = acc + ni * w;
             }
         }
-        if acc.len() > 1e-12 { acc.normalized() } else { face_normal }
+        let len = acc.len();
+        if len.is_finite() && len > 1e-12 { acc * (1.0 / len) } else { face_normal }
     }
 }
 
-fn build_smooth_vertex_normals(s: &cadcraft_doc::Solid3d) -> std::collections::HashMap<(i64, i64, i64), SmoothVertexBucket> {
+fn build_smooth_vertex_normals(s: &cadcraft_doc::Solid3d, quant: &SolidQuantizer) -> std::collections::HashMap<(i64, i64, i64), SmoothVertexBucket> {
     let mut map: std::collections::HashMap<(i64, i64, i64), SmoothVertexBucket> = std::collections::HashMap::with_capacity(s.faces.len());
     for f in &s.faces {
         let c = &f.corners;
@@ -1412,13 +1451,13 @@ fn build_smooth_vertex_normals(s: &cadcraft_doc::Solid3d) -> std::collections::H
         let v2 = c[2] - c[0];
         let n = v1.cross(v2);
         let area2 = n.len();
-        if area2 <= 1e-18 || !area2.is_finite() {
+        if !area2.is_finite() || area2 <= 1e-18 {
             continue;
         }
         let unit_n = n * (1.0 / area2);
         let vert_count = if is_triangle { 3 } else { 4 };
         for &pt in c.iter().take(vert_count) {
-            let key = solid_vertex_key(&s.bbox, pt);
+            let key = quant.key(pt);
             let bucket = map.entry(key).or_insert_with(|| SmoothVertexBucket { entries: [(Vec3::ZERO, 0.0); 16], count: 0 });
             bucket.push(unit_n, area2);
         }
@@ -1427,6 +1466,7 @@ fn build_smooth_vertex_normals(s: &cadcraft_doc::Solid3d) -> std::collections::H
 }
 
 fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
+    let quant = SolidQuantizer::from_solid(s);
     let is_smooth_curved =
         s.recipe.features.iter().any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
 
@@ -1447,10 +1487,11 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
         let v1 = c[1] - c[0];
         let v2 = c[2] - c[0];
         let n = v1.cross(v2);
-        if n.len() <= 1e-18 {
+        let nlen = n.len();
+        if !nlen.is_finite() || nlen <= 1e-18 {
             continue;
         }
-        let normal = n.normalized();
+        let normal = n * (1.0 / nlen);
 
         for i in 0..edge_count {
             let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
@@ -1459,8 +1500,8 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
             if p1 == p2 {
                 continue;
             }
-            let q1 = solid_vertex_key(&s.bbox, p1);
-            let q2 = solid_vertex_key(&s.bbox, p2);
+            let q1 = quant.key(p1);
+            let q2 = quant.key(p2);
             if q1 == q2 {
                 continue;
             }
@@ -1702,7 +1743,13 @@ pub(crate) fn build_3d_mesh(
                         .features
                         .iter()
                         .any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
-                    let smooth_normals = if is_smooth_curved { Some(build_smooth_vertex_normals(s)) } else { None };
+                    let smooth_data = if is_smooth_curved {
+                        let quant = SolidQuantizer::from_solid(s);
+                        let map = build_smooth_vertex_normals(s, &quant);
+                        Some((quant, map))
+                    } else {
+                        None
+                    };
                     let shade = |n: Vec3, smooth: bool| -> [u8; 4] {
                         let factor = if smooth {
                             let half_lambert = (0.5 + 0.5 * n.dot(light)) as f32;
@@ -1723,13 +1770,14 @@ pub(crate) fn build_3d_mesh(
                         let v1 = c[1] - c[0];
                         let v2 = c[2] - c[0];
                         let n = v1.cross(v2);
-                        if n.len() <= 1e-18 {
+                        let nlen = n.len();
+                        if !nlen.is_finite() || nlen <= 1e-18 {
                             continue;
                         }
-                        let normal = n.normalized();
+                        let normal = n * (1.0 / nlen);
                         let vert_col = |pt: Vec3| -> [u8; 4] {
-                            if let Some(ref map) = smooth_normals {
-                                let sn = map.get(&solid_vertex_key(&s.bbox, pt)).map_or(normal, |b| b.smooth_normal(normal));
+                            if let Some((ref quant, ref map)) = smooth_data {
+                                let sn = map.get(&quant.key(pt)).map_or(normal, |b| b.smooth_normal(normal));
                                 shade(sn, true)
                             } else {
                                 shade(normal, false)
@@ -9090,5 +9138,66 @@ mod hatch_pick_tests {
             assert_eq!(c0, c1, "box triangle must remain flat-shaded");
             assert_eq!(c1, c2, "box triangle must remain flat-shaded");
         }
+    }
+
+    #[test]
+    fn anisotropic_box_preserves_all_12_edges_and_cylinder_caps_preserve_90deg_crease() {
+        // 1. Codex deterministic counterexample: 1_000_000 x 1 x 1 box must keep all 12 edges intact.
+        let mut box_app = CadApp::new(Session::new(), Services::default());
+        box_app.session.execute("solid.box", &serde_json::json!({"origin": [0.0, 0.0, 0.0], "size": [1_000_000.0, 1.0, 1.0]})).unwrap();
+        let st = box_app.session.state().unwrap();
+        let box_solid = st
+            .doc
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Solid3d(s) => Some(s),
+                _ => None,
+            })
+            .expect("box solid");
+        let edges = super::classify_solid_edges(box_solid, Vec3::new(0.5, 0.5, 0.7).normalized());
+        assert_eq!(edges.len(), 12, "anisotropic 1e6 x 1 x 1 box must preserve all 12 edges, got {}", edges.len());
+        let short_edges = edges.iter().filter(|(a, b)| (*b - *a).len() <= 1.5).count();
+        let long_edges = edges.iter().filter(|(a, b)| (*b - *a).len() >= 999_999.0).count();
+        assert_eq!(short_edges, 8, "all 8 short end edges must be preserved");
+        assert_eq!(long_edges, 4, "all 4 long edges must be preserved");
+
+        // 2. Curved tall thin cylinder (r=0.5, h=500) must keep flat 90° caps crisp (no normal bleed from side wall)
+        // while side wall triangles get smooth per-vertex Gouraud shading.
+        let mut cyl_app = CadApp::new(Session::new(), Services::default());
+        cyl_app
+            .session
+            .execute("solid.cylinder", &serde_json::json!({"center": [0.0, 0.0, 0.0], "radius": 0.5, "height": 500.0, "axis": [0.0, 0.0, 1.0]}))
+            .unwrap();
+        let cst = cyl_app.session.state().unwrap();
+        let cyl_solid = cst
+            .doc
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Solid3d(s) => Some(s),
+                _ => None,
+            })
+            .expect("cylinder solid");
+        let quant = super::SolidQuantizer::from_solid(cyl_solid);
+        let smooth_map = super::build_smooth_vertex_normals(cyl_solid, &quant);
+        let mut cap_checked = 0usize;
+        for f in &cyl_solid.faces {
+            let c = &f.corners;
+            let n = (c[1] - c[0]).cross(c[2] - c[0]);
+            let nlen = n.len();
+            if nlen <= 1e-18 {
+                continue;
+            }
+            let unit_n = n * (1.0 / nlen);
+            if unit_n.z.abs() > 0.99 {
+                cap_checked += 1;
+                for &pt in c.iter().take(if c[2] == c[3] { 3 } else { 4 }) {
+                    let sn = smooth_map.get(&quant.key(pt)).map_or(unit_n, |b| b.smooth_normal(unit_n));
+                    assert!(sn.dot(unit_n) > 0.999, "90° cylinder cap normal bled across crease: face={unit_n:?}, smooth={sn:?}");
+                }
+            }
+        }
+        assert!(cap_checked > 0, "expected top/bottom cap faces on cylinder");
     }
 }
