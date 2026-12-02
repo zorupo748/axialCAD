@@ -1765,4 +1765,96 @@ fn test_validate_closed_manifold_order_invariant_across_quantization_boundary() 
     let mut open = TriangleMesh { positions, triangles, normals };
     open.triangles.pop();
     assert!(open.validate_closed_manifold().is_err());
+
+    // Codex Finding 1 regression: 4-face tetrahedron with 3 corner samples
+    // A=(0,0,0), B=(0.75e-6,0,0), C=(1.5e-6,0,0) (tol_x = 1e-6): |A-B|<=tol and |B-C|<=tol
+    // but |A-C|=1.5e-6 > tol. Every one of the 24 face permutations must agree (rejecting the
+    // over-diameter cluster deterministically), while a tightened 3-sample corner within tol
+    // (0, 0.4e-6, 0.8e-6) must accept all 24 permutations with 4 canonical vertices.
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let build_tet = |a: Vec3, b: Vec3, c: Vec3, order: [usize; 4]| -> TriangleMesh {
+        let faces = [[a, y, x], [b, x, z], [c, z, y], [x, y, z]];
+        let mut pos = Vec::with_capacity(12);
+        let mut tris = Vec::with_capacity(4);
+        let mut norms = Vec::with_capacity(4);
+        for (idx, &fi) in order.iter().enumerate() {
+            let [p0, p1, p2] = faces[fi];
+            pos.push(p0);
+            pos.push(p1);
+            pos.push(p2);
+            tris.push([idx * 3, idx * 3 + 1, idx * 3 + 2]);
+            norms.push((p1 - p0).cross(p2 - p0).normalized());
+        }
+        TriangleMesh { positions: pos, triangles: tris, normals: norms }
+    };
+
+    let mut perms = Vec::with_capacity(24);
+    for i in 0..4 {
+        for j in 0..4 {
+            if j == i {
+                continue;
+            }
+            for k in 0..4 {
+                if k == i || k == j {
+                    continue;
+                }
+                let l = 6 - i - j - k;
+                perms.push([i, j, k, l]);
+            }
+        }
+    }
+    assert_eq!(perms.len(), 24);
+
+    let amb_a = Vec3::ZERO;
+    let amb_b = Vec3::new(0.75e-6, 0.0, 0.0);
+    let amb_c = Vec3::new(1.5e-6, 0.0, 0.0);
+    for &perm in &perms {
+        let tet = build_tet(amb_a, amb_b, amb_c, perm);
+        assert!(
+            tet.validate_closed_manifold().is_err(),
+            "over-diameter corner cluster (1.5e-6 > 1e-6) must fail deterministically for perm {perm:?}"
+        );
+    }
+
+    let ok_a = Vec3::ZERO;
+    let ok_b = Vec3::new(0.4e-6, 0.0, 0.0);
+    let ok_c = Vec3::new(0.8e-6, 0.0, 0.0);
+    for &perm in &perms {
+        let tet = build_tet(ok_a, ok_b, ok_c, perm);
+        let rep = tet.validate_closed_manifold().unwrap_or_else(|e| panic!("within-tolerance corner cluster must weld for perm {perm:?}: {e}"));
+        assert_eq!(rep.unique_vertex_count, 4);
+        assert_eq!(rep.open_edges, 0);
+    }
+}
+
+#[test]
+fn test_brep_sphere_recipe_rejects_collapsed_transforms_direct_and_in_boolean() {
+    // Codex Finding 2 regression: pure sphere transforms whose destination center breaks f64 ULP
+    // conditioning must be rejected explicitly by `Recipe::evaluate()` (both directly and when
+    // feeding subsequent scale or boolean ops) instead of silently dropping analytic tracking.
+    let mut r_tr = Recipe::new();
+    r_tr.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_tr.add_feature(2, FeatureOp::Translation { target_id: 1, delta: Vec3::new(1e17, 0.0, 0.0) });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_tr), Err(BrepError::InvalidGeometry(_))));
+
+    let mut r_tr_scale = r_tr.clone();
+    r_tr_scale.add_feature(3, FeatureOp::Scale { target_id: 2, origin: Vec3::new(1e17, 0.0, 0.0), factor: 2.0 });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_tr_scale), Err(BrepError::InvalidGeometry(_))));
+
+    let mut r_tr_bool = r_tr;
+    r_tr_bool.add_feature(3, FeatureOp::Box { origin: Vec3::new(1e17, 0.0, 0.0), size: Vec3::new(10.0, 10.0, 10.0) });
+    r_tr_bool.add_feature(4, FeatureOp::Boolean { kind: BooleanKind::Difference, target_id: 2, tool_id: 3, oversized: false });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_tr_bool), Err(BrepError::InvalidGeometry(_))));
+
+    let mut r_rot = Recipe::new();
+    r_rot.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_rot.add_feature(2, FeatureOp::Rotation { target_id: 1, origin: Vec3::new(1e17, 0.0, 0.0), axis: Vec3::Z, angle: std::f64::consts::PI });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_rot), Err(BrepError::InvalidGeometry(_))));
+
+    let mut r_mir = Recipe::new();
+    r_mir.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_mir.add_feature(2, FeatureOp::Mirror { target_id: 1, origin: Vec3::new(1e17, 0.0, 0.0), normal: Vec3::X });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_mir), Err(BrepError::InvalidGeometry(_))));
 }

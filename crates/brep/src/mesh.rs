@@ -218,15 +218,14 @@ impl TriangleMesh {
         if !self.is_finite() {
             return Err(BrepError::InvalidGeometry("solid mesh contains non-finite coordinates or normals".into()));
         }
-        let Some(&origin_ref) = self.positions.first() else {
-            return Err(BrepError::InvalidGeometry("solid mesh contains no vertices".into()));
-        };
-        let span = self.bounding_box().size();
+        let bb = self.bounding_box();
+        let span = bb.size();
         let min_span = span.x.min(span.y).min(span.z);
         let max_span = span.x.max(span.y).max(span.z);
-        if !min_span.is_finite() || !max_span.is_finite() || min_span <= 0.0 || max_span <= 0.0 {
+        if !bb.is_finite() || !min_span.is_finite() || !max_span.is_finite() || min_span <= 0.0 || max_span <= 0.0 {
             return Err(BrepError::InvalidGeometry("solid mesh has degenerate bounding box".into()));
         }
+        let origin_ref = bb.min;
 
         // Pass 1: validate indices, positive areas, and compute shortest triangle edge length so
         // approximate seam welding never collapses valid local subdivisions (e.g. an edge split at
@@ -331,12 +330,16 @@ impl TriangleMesh {
             });
         }
 
-        // Pass 3: approximate seam welding for curved/trimmed B-Rep seams where adjacent face
-        // tessellations differ by kernel tolerance (~1e-6). Cap each axis step by local edge
-        // separation (`min_edge_len * 1e-3`) while flooring at `span_i * 1e-13` (keeps cell
-        // indices <= 1e13 << 2^52 without i64 saturation). Use 27-neighbor spatial hashing with
-        // explicit per-axis distance `<= tol` so seam welding is invariant to vertex/face ordering
-        // and never splits sub-tolerance pairs that straddle a quantization grid boundary.
+        // Pass 3: canonical, permutation-invariant seam welding for curved/trimmed B-Rep seams
+        // where adjacent face tessellations differ by kernel tolerance (~1e-6). Cap each axis step
+        // by local edge separation (`min_edge_len * 1e-3`) while flooring at `span_i * 1e-13`
+        // (keeps cell indices <= 1e13 << 2^52 without i64 saturation).
+        //
+        // Anchor cell coordinates at the permutation-invariant `bb.min`, form connected components
+        // over all 27-neighbor pairs within `(tol_x, tol_y, tol_z)` via union-find, and enforce
+        // that every connected component's total axis span stays strictly within `(tol_x, tol_y,
+        // tol_z)` (rejecting ambiguous over-diameter transitive chains deterministically regardless
+        // of vertex or triangle order).
         let axis_tol = |s: f64| -> f64 { (min_edge_len * 1e-3).min(s * 1e-6).max(s * 1e-13).max(f64::MIN_POSITIVE) };
         let tol_x = axis_tol(span.x);
         let tol_y = axis_tol(span.y);
@@ -350,61 +353,130 @@ impl TriangleMesh {
             Ok(q as i64)
         };
 
-        let mut canonical_pts: Vec<Vec3> = Vec::new();
+        // Step 3a: deduplicate bit-exact vertices referenced by triangles and map each to its cell.
+        let mut exact_lut: HashMap<(u64, u64, u64), usize> = HashMap::new();
+        let mut unique_pts: Vec<Vec3> = Vec::new();
+        let mut unique_cells: Vec<(i64, i64, i64)> = Vec::new();
         let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
-        let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
-        let mut directed_edges: HashMap<(usize, usize), usize> = HashMap::new();
-        let mut orientation_ok = true;
+        let mut tri_exact_ids: Vec<[usize; 3]> = Vec::with_capacity(self.triangles.len());
 
         for tri in &self.triangles {
             let (Some(&p0), Some(&p1), Some(&p2)) = (self.positions.get(tri[0]), self.positions.get(tri[1]), self.positions.get(tri[2])) else {
                 return Err(BrepError::InvalidGeometry("solid mesh contains an out-of-bounds triangle vertex index".into()));
             };
-            let mut idxs = [0usize; 3];
+            let mut tids = [0usize; 3];
             for (k, p) in [p0, p1, p2].into_iter().enumerate() {
-                let local = p - origin_ref;
-                let cx = cell_coord(local.x, tol_x)?;
-                let cy = cell_coord(local.y, tol_y)?;
-                let cz = cell_coord(local.z, tol_z)?;
+                let key = (canon_bits(p.x), canon_bits(p.y), canon_bits(p.z));
+                let uid = match exact_lut.get(&key) {
+                    Some(&id) => id,
+                    None => {
+                        let local = p - origin_ref;
+                        let cell = (cell_coord(local.x, tol_x)?, cell_coord(local.y, tol_y)?, cell_coord(local.z, tol_z)?);
+                        let id = unique_pts.len();
+                        exact_lut.insert(key, id);
+                        unique_pts.push(p);
+                        unique_cells.push(cell);
+                        grid.entry(cell).or_default().push(id);
+                        id
+                    }
+                };
+                tids[k] = uid;
+            }
+            tri_exact_ids.push(tids);
+        }
 
-                let mut matched: Option<(usize, f64)> = None;
-                for ox in -1_i64..=1 {
-                    for oy in -1_i64..=1 {
-                        for oz in -1_i64..=1 {
-                            let (Some(nx), Some(ny), Some(nz)) = (cx.checked_add(ox), cy.checked_add(oy), cz.checked_add(oz)) else {
-                                continue;
-                            };
-                            if let Some(bucket) = grid.get(&(nx, ny, nz)) {
-                                for &cand_id in bucket {
-                                    if let Some(&q) = canonical_pts.get(cand_id) {
-                                        let dx = (p.x - q.x).abs();
-                                        let dy = (p.y - q.y).abs();
-                                        let dz = (p.z - q.z).abs();
-                                        if dx <= tol_x && dy <= tol_y && dz <= tol_z {
-                                            let dist2 = dx * dx + dy * dy + dz * dz;
-                                            if matched.is_none_or(|(_, best)| dist2 < best) {
-                                                matched = Some((cand_id, dist2));
-                                            }
-                                        }
+        // Step 3b: union-find over all 27-neighbor pairs satisfying exact per-axis distance <= tol.
+        let mut parent: Vec<usize> = (0..unique_pts.len()).collect();
+        let find_root = |parent: &mut [usize], mut x: usize| -> usize {
+            let mut root = x;
+            while let Some(&p) = parent.get(root) {
+                if p == root {
+                    break;
+                }
+                root = p;
+            }
+            while let Some(&p) = parent.get(x) {
+                if p == root {
+                    break;
+                }
+                if let Some(slot) = parent.get_mut(x) {
+                    *slot = root;
+                }
+                x = p;
+            }
+            root
+        };
+
+        for (u, (&pu, &(cx, cy, cz))) in unique_pts.iter().zip(unique_cells.iter()).enumerate() {
+            for ox in -1_i64..=1 {
+                for oy in -1_i64..=1 {
+                    for oz in -1_i64..=1 {
+                        let (Some(nx), Some(ny), Some(nz)) = (cx.checked_add(ox), cy.checked_add(oy), cz.checked_add(oz)) else {
+                            continue;
+                        };
+                        if let Some(bucket) = grid.get(&(nx, ny, nz)) {
+                            for &v in bucket {
+                                if v <= u {
+                                    continue;
+                                }
+                                if let Some(&pv) = unique_pts.get(v)
+                                    && (pu.x - pv.x).abs() <= tol_x
+                                    && (pu.y - pv.y).abs() <= tol_y
+                                    && (pu.z - pv.z).abs() <= tol_z
+                                {
+                                    let ru = find_root(&mut parent, u);
+                                    let rv = find_root(&mut parent, v);
+                                    if ru != rv
+                                        && let Some(slot) = parent.get_mut(rv)
+                                    {
+                                        *slot = ru;
                                     }
                                 }
                             }
                         }
                     }
                 }
-
-                let vid = match matched {
-                    Some((id, _)) => id,
-                    None => {
-                        let id = canonical_pts.len();
-                        canonical_pts.push(p);
-                        grid.entry((cx, cy, cz)).or_default().push(id);
-                        id
-                    }
-                };
-                idxs[k] = vid;
             }
-            let [a, b, c] = idxs;
+        }
+
+        // Step 3c: verify every connected component's axis span stays within `(tol_x, tol_y, tol_z)`
+        // and assign dense canonical vertex IDs.
+        let mut comp_bounds: HashMap<usize, (Vec3, Vec3)> = HashMap::new();
+        let mut root_to_dense: HashMap<usize, usize> = HashMap::new();
+        let mut uid_to_dense: Vec<usize> = Vec::with_capacity(unique_pts.len());
+        for (u, &pu) in unique_pts.iter().enumerate() {
+            let r = find_root(&mut parent, u);
+            comp_bounds
+                .entry(r)
+                .and_modify(|(mn, mx)| {
+                    mn.x = mn.x.min(pu.x);
+                    mn.y = mn.y.min(pu.y);
+                    mn.z = mn.z.min(pu.z);
+                    mx.x = mx.x.max(pu.x);
+                    mx.y = mx.y.max(pu.y);
+                    mx.z = mx.z.max(pu.z);
+                })
+                .or_insert((pu, pu));
+            let next_dense = root_to_dense.len();
+            let dense = *root_to_dense.entry(r).or_insert(next_dense);
+            uid_to_dense.push(dense);
+        }
+
+        for &(mn, mx) in comp_bounds.values() {
+            if (mx.x - mn.x) > tol_x || (mx.y - mn.y) > tol_y || (mx.z - mn.z) > tol_z {
+                return Err(BrepError::InvalidGeometry("solid mesh contains an ambiguous seam vertex cluster exceeding welding tolerance".into()));
+            }
+        }
+
+        // Step 3d: evaluate manifoldness and consistent orientation over canonical vertex IDs.
+        let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut directed_edges: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut orientation_ok = true;
+
+        for [u0, u1, u2] in tri_exact_ids {
+            let (Some(&a), Some(&b), Some(&c)) = (uid_to_dense.get(u0), uid_to_dense.get(u1), uid_to_dense.get(u2)) else {
+                return Err(BrepError::InvalidGeometry("solid mesh vertex mapping out of bounds".into()));
+            };
             if a == b || b == c || c == a {
                 return Err(BrepError::InvalidGeometry("solid mesh contains a degenerate collapsed triangle".into()));
             }
@@ -419,7 +491,7 @@ impl TriangleMesh {
             }
         }
 
-        let unique_vertex_count = canonical_pts.len();
+        let unique_vertex_count = root_to_dense.len();
         let mut open_edges = 0usize;
         let mut non_manifold_edges = 0usize;
         for &cnt in edge_counts.values() {

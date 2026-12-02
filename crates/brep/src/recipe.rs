@@ -77,7 +77,7 @@ impl EvaluateRecipe for Recipe {
                     solids.insert(feature.id, solid);
                 }
                 FeatureOp::Translation { target_id, delta } => {
-                    if let Some(&(c, r)) = subkernel_spheres.get(target_id) {
+                    if let Some(&(c, r)) = sphere_params.get(target_id) {
                         if !delta.is_finite() {
                             return Err(BrepError::InvalidGeometry("translation delta must be finite".into()));
                         }
@@ -85,24 +85,24 @@ impl EvaluateRecipe for Recipe {
                         if !sphere_params_conditioned(next_c, r) {
                             return Err(BrepError::InvalidGeometry("translated sphere exceeds representable floating-point precision".into()));
                         }
+                        if subkernel_spheres.contains_key(target_id) {
+                            subkernel_spheres.insert(feature.id, (next_c, r));
+                        } else {
+                            let target = solids
+                                .get(target_id)
+                                .ok_or_else(|| BrepError::InvalidGeometry(format!("translation target feature id {target_id} not found")))?;
+                            solids.insert(feature.id, target.translate(*delta)?);
+                        }
                         sphere_params.insert(feature.id, (next_c, r));
-                        subkernel_spheres.insert(feature.id, (next_c, r));
                     } else {
                         let target = solids
                             .get(target_id)
                             .ok_or_else(|| BrepError::InvalidGeometry(format!("translation target feature id {target_id} not found")))?;
-                        let solid = target.translate(*delta)?;
-                        solids.insert(feature.id, solid);
-                        if let Some(&(c, r)) = sphere_params.get(target_id) {
-                            let next_c = c + *delta;
-                            if sphere_params_conditioned(next_c, r) {
-                                sphere_params.insert(feature.id, (next_c, r));
-                            }
-                        }
+                        solids.insert(feature.id, target.translate(*delta)?);
                     }
                 }
                 FeatureOp::Rotation { target_id, origin, axis, angle } => {
-                    if let Some(&(c, r)) = subkernel_spheres.get(target_id) {
+                    if let Some(&(c, r)) = sphere_params.get(target_id) {
                         if !origin.is_finite() || !axis.is_finite() || !angle.is_finite() {
                             return Err(BrepError::InvalidGeometry("rotation parameters must be finite".into()));
                         }
@@ -116,24 +116,20 @@ impl EvaluateRecipe for Recipe {
                         if !sphere_params_conditioned(next_c, r) {
                             return Err(BrepError::InvalidGeometry("rotated sphere exceeds representable floating-point precision".into()));
                         }
+                        if subkernel_spheres.contains_key(target_id) {
+                            subkernel_spheres.insert(feature.id, (next_c, r));
+                        } else {
+                            let target = solids
+                                .get(target_id)
+                                .ok_or_else(|| BrepError::InvalidGeometry(format!("rotation target feature id {target_id} not found")))?;
+                            solids.insert(feature.id, target.rotate(*origin, *axis, *angle)?);
+                        }
                         sphere_params.insert(feature.id, (next_c, r));
-                        subkernel_spheres.insert(feature.id, (next_c, r));
                     } else {
                         let target = solids
                             .get(target_id)
                             .ok_or_else(|| BrepError::InvalidGeometry(format!("rotation target feature id {target_id} not found")))?;
-                        let solid = target.rotate(*origin, *axis, *angle)?;
-                        solids.insert(feature.id, solid);
-                        if let Some(&(c, r)) = sphere_params.get(target_id) {
-                            let axis_len = axis.len();
-                            if axis_len.is_finite() && axis_len > 1e-12 {
-                                let unit_axis = *axis * (1.0 / axis_len);
-                                let next_c = rotate_point_around_axis(c, *origin, unit_axis, normalize_rotation_angle(*angle));
-                                if sphere_params_conditioned(next_c, r) {
-                                    sphere_params.insert(feature.id, (next_c, r));
-                                }
-                            }
-                        }
+                        solids.insert(feature.id, target.rotate(*origin, *axis, *angle)?);
                     }
                 }
                 FeatureOp::Scale { target_id, origin, factor } => {
@@ -166,7 +162,7 @@ impl EvaluateRecipe for Recipe {
                     }
                 }
                 FeatureOp::Mirror { target_id, origin, normal } => {
-                    if let Some(&(c, r)) = subkernel_spheres.get(target_id) {
+                    if let Some(&(c, r)) = sphere_params.get(target_id) {
                         if !origin.is_finite() {
                             return Err(BrepError::InvalidGeometry("mirror origin must be finite".into()));
                         }
@@ -176,22 +172,20 @@ impl EvaluateRecipe for Recipe {
                         if !sphere_params_conditioned(next_c, r) {
                             return Err(BrepError::InvalidGeometry("mirrored sphere exceeds representable floating-point precision".into()));
                         }
+                        if subkernel_spheres.contains_key(target_id) {
+                            subkernel_spheres.insert(feature.id, (next_c, r));
+                        } else {
+                            let target = solids
+                                .get(target_id)
+                                .ok_or_else(|| BrepError::InvalidGeometry(format!("mirror target feature id {target_id} not found")))?;
+                            solids.insert(feature.id, target.mirror(*origin, *normal)?);
+                        }
                         sphere_params.insert(feature.id, (next_c, r));
-                        subkernel_spheres.insert(feature.id, (next_c, r));
                     } else {
                         let target = solids
                             .get(target_id)
                             .ok_or_else(|| BrepError::InvalidGeometry(format!("mirror target feature id {target_id} not found")))?;
-                        let solid = target.mirror(*origin, *normal)?;
-                        solids.insert(feature.id, solid);
-                        if let Some(&(c, r)) = sphere_params.get(target_id)
-                            && let Some(unit_n) = normalize_mirror_normal(*normal)
-                        {
-                            let next_c = reflect_point_across_plane(c, *origin, unit_n);
-                            if sphere_params_conditioned(next_c, r) {
-                                sphere_params.insert(feature.id, (next_c, r));
-                            }
-                        }
+                        solids.insert(feature.id, target.mirror(*origin, *normal)?);
                     }
                 }
             }
