@@ -1740,6 +1740,64 @@ mod tests {
                 "deferred COPY continuation must never overwrite an active LINE prompt"
             );
             assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 1, "stale COPY must not mutate drawing while LINE is active");
+            app.session.cancel();
+            app.session.set_selection(Vec::new());
+
+            // (c4) R5 #4: Interleaved `UNDO Control None` over the control channel while a 2nd cold
+            //      COPY step is in flight must NOT be reverted by restoring provisional history.
+            app.brep_jobs.set_worker(Arc::new(execute_job));
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            app.start("copy");
+            let _ = app.session.input(cadcraft_engine::Input::Pick(vec![sub_h]));
+            let _ = app.session.input(cadcraft_engine::Input::Enter);
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(0.0, 0.0)));
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(15.0, 0.0)));
+            assert!(app.launch_pending_brep_job().is_some(), "COPY step #1 must defer cold");
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 2);
+            assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copy"));
+
+            // Hold step #2 worker while sending `UNDO Control None` over the control channel.
+            let (rel2_tx, rel2_rx) = channel::<()>();
+            let rel2_rx = Arc::new(Mutex::new(rel2_rx));
+            let started2 = Arc::new(Barrier::new(2));
+            let started2_w = Arc::clone(&started2);
+            app.brep_jobs.set_worker(Arc::new(move |spec, cancel| {
+                started2_w.wait();
+                if let Ok(rx) = rel2_rx.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                execute_job(spec, cancel)
+            }));
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(30.0, 0.0)));
+            assert!(app.launch_pending_brep_job().is_some(), "COPY step #2 must defer cold");
+            started2.wait();
+
+            let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+            app = app.with_control(ctrl_rx);
+            let (undo_req, undo_pend) =
+                ControlRequest::new("engine.execute", json!({"command": "undo", "params": {"mode": "control", "control": "none"}}));
+            let _ = ctrl_tx.send(undo_req);
+            pump_frame(&mut app, &ctx);
+            let undo_resp = undo_pend.wait(Duration::from_secs(2));
+            assert_eq!(undo_resp["ok"], true, "interleaved UNDO Control None must succeed: {undo_resp}");
+            assert!(
+                app.session
+                    .state()
+                    .is_ok_and(|s| { s.undo_ctl.control == cadcraft_engine::undoctl::Control::None && s.undo.is_empty() && s.redo.is_empty() })
+            );
+
+            let _ = rel2_tx.send(());
+            wait_until_idle(&mut app, &ctx);
+            assert!(
+                app.session
+                    .state()
+                    .is_ok_and(|s| { s.undo_ctl.control == cadcraft_engine::undoctl::Control::None && s.undo.is_empty() && s.redo.is_empty() }),
+                "stale COPY step #2 must not revert interleaved UNDO Control None or restore cleared history"
+            );
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 2, "stale COPY step #2 must be discarded without mutating doc");
+            assert!(app.session.running.is_none(), "stale COPY step #2 must not reinstall prompt");
         }
     }
 

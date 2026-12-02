@@ -107,6 +107,14 @@ pub struct ContinuationTx {
     pub before_doc: Arc<Drawing>,
     pub before_sel: Vec<Handle>,
     pub provisional_history: Option<crate::HistoryBackup>,
+    /// Undo/redo/control state observed immediately after yielding the deferred step.
+    /// If any interleaved `UNDO` / `REDO` / `UNDO Control` / `UNDO Mark` / `UNDO Begin/End` /
+    /// `UNDO Auto` command mutates history while the worker is in flight, the stale continuation
+    /// is discarded so interleaved history changes are never reverted.
+    pub post_yield_history_gen: u64,
+    pub post_yield_undo_ctl: crate::undoctl::UndoCtl,
+    pub post_yield_undo_len: usize,
+    pub post_yield_redo_len: usize,
 }
 
 /// Optional interactive prompt continuation installed ONLY after a deferred transform commits
@@ -123,6 +131,12 @@ impl InteractiveContinuation {
     pub(crate) fn set_tx(&mut self, value: ContinuationTx) {
         match self {
             InteractiveContinuation::Copy { tx, .. } | InteractiveContinuation::Mocoro { tx, .. } => *tx = Some(Box::new(value)),
+        }
+    }
+
+    pub(crate) fn tx(&self) -> Option<&ContinuationTx> {
+        match self {
+            InteractiveContinuation::Copy { tx, .. } | InteractiveContinuation::Mocoro { tx, .. } => tx.as_deref(),
         }
     }
 }
@@ -879,8 +893,19 @@ fn commit_job_inner(session: &mut Session, origin: &OriginDoc, result: BrepJobRe
             }
         }
         BrepJobOutcome::PrewarmThenTransform { cmd, label, transform, pinned, continuation } => {
-            if continuation.is_some() && (session.running.is_some() || session.suspended.is_some()) {
-                return Err("another interactive command is active; discarded stale B-Rep continuation".into());
+            if let Some(ref cont) = continuation {
+                if session.running.is_some() || session.suspended.is_some() {
+                    return Err("another interactive command is active; discarded stale B-Rep continuation".into());
+                }
+                if let Some(tx) = cont.tx()
+                    && let Ok(st) = session.state()
+                    && (st.history_gen != tx.post_yield_history_gen
+                        || st.undo_ctl != tx.post_yield_undo_ctl
+                        || st.undo.len() != tx.post_yield_undo_len
+                        || st.redo.len() != tx.post_yield_redo_len)
+                {
+                    return Err("undo history or control changed during B-Rep computation; discarded stale continuation".into());
+                }
             }
             let (before_doc, before_sel, uid) =
                 session.state().map_err(|e| e.to_string()).map(|st| (st.doc.clone(), st.selection.clone(), st.uid))?;

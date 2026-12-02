@@ -163,7 +163,9 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
         }
         UndoMode::Auto => {
             let on = on_param(p, "on").ok_or_else(|| bad("undo", "`on` (true/false) is required for mode auto"))?;
-            s.state_mut()?.undo_ctl.auto = on;
+            let st = s.state_mut()?;
+            st.undo_ctl.auto = on;
+            st.history_gen = st.history_gen.wrapping_add(1);
             undo_state(s, format!("UNDO Auto {}", if on { "on" } else { "off" }))
         }
         UndoMode::Control => {
@@ -184,10 +186,12 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 "combine" => {
                     st.undo_ctl.combine_view = on_param(p, "on").unwrap_or(true);
+                    st.history_gen = st.history_gen.wrapping_add(1);
                     "UNDO Control Combine set"
                 }
                 "layer" => {
                     st.undo_ctl.combine_layer = on_param(p, "on").unwrap_or(true);
+                    st.history_gen = st.history_gen.wrapping_add(1);
                     "UNDO Control Layer set"
                 }
                 _ => return Err(bad("undo", "control: all, none, one, combine or layer")),
@@ -205,7 +209,10 @@ fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
     let depth = st.undo.len();
     st.undo_ctl.marks.retain(|m| *m <= depth);
     let target = match st.undo_ctl.marks.pop() {
-        Some(m) => m,
+        Some(m) => {
+            st.history_gen = st.history_gen.wrapping_add(1);
+            m
+        }
         None if confirm => 0,
         None => return undo_state(s, "Nothing undone"),
     };

@@ -155,6 +155,8 @@ pub struct DocState {
     pub revision: u64,
     /// Monotonic counter incremented only when the drawing data itself is mutated (never by view-only `touch()`).
     pub doc_mutation_gen: u64,
+    /// Monotonic counter incremented whenever undo/redo stacks or `undo_ctl` metadata change.
+    pub history_gen: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -199,6 +201,7 @@ impl DocState {
             title: title.into(),
             revision: 1,
             doc_mutation_gen: 0,
+            history_gen: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -1973,18 +1976,30 @@ impl Session {
             }
             Ok(Step::Done) => {
                 let has_cont = matches!(self.pending_brep_job, Some(brep_async::BrepJobSpec::PrewarmThenTransform { continuation: Some(_), .. }));
-                let tx_capture = if has_cont {
+                let tx_parts = if has_cont {
                     let already_mutated = self.state().is_ok_and(|st| !Arc::ptr_eq(&run.before, &st.doc));
                     let provisional_history = if already_mutated { self.capture_history_backup().ok() } else { None };
-                    Some(brep_async::ContinuationTx { before_doc: run.before.clone(), before_sel: run.selection_before.clone(), provisional_history })
+                    Some((run.before.clone(), run.selection_before.clone(), provisional_history))
                 } else {
                     None
                 };
                 self.finish(run, false);
-                if let (Some(tx), Some(brep_async::BrepJobSpec::PrewarmThenTransform { continuation: Some(cont), .. })) =
-                    (tx_capture, self.pending_brep_job.as_mut())
+                let post_hist = self.state().ok().map(|st| (st.history_gen, st.undo_ctl.clone(), st.undo.len(), st.redo.len()));
+                if let (
+                    Some((before_doc, before_sel, provisional_history)),
+                    Some((post_yield_history_gen, post_yield_undo_ctl, post_yield_undo_len, post_yield_redo_len)),
+                    Some(brep_async::BrepJobSpec::PrewarmThenTransform { continuation: Some(cont), .. }),
+                ) = (tx_parts, post_hist, self.pending_brep_job.as_mut())
                 {
-                    cont.set_tx(tx);
+                    cont.set_tx(brep_async::ContinuationTx {
+                        before_doc,
+                        before_sel,
+                        provisional_history,
+                        post_yield_history_gen,
+                        post_yield_undo_ctl,
+                        post_yield_undo_len,
+                        post_yield_redo_len,
+                    });
                 }
                 self.resume_suspended();
                 Ok(())
@@ -2738,6 +2753,7 @@ impl Session {
         st.redo.push(cur);
         st.revision += 1;
         st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
+        st.history_gen = st.history_gen.wrapping_add(1);
         Ok(Some(snap.label))
     }
     pub fn redo(&mut self) -> Result<Option<String>> {
@@ -2750,6 +2766,7 @@ impl Session {
         st.undo.push(cur);
         st.revision += 1;
         st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
+        st.history_gen = st.history_gen.wrapping_add(1);
         Ok(Some(snap.label))
     }
 
