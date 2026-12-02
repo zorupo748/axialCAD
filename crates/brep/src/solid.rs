@@ -555,8 +555,10 @@ impl BrepSolid {
 
     fn metrics_mesh(&self) -> Result<TriangleMesh, BrepError> {
         let scale = self.curved_characteristic_scale();
+        // Preserve exact 0.02 chordal accuracy up to R=50 (including B2 oblique cylinder contracts)
+        // while keeping large curved solids (R=500..1e6) O(1) bounded in time and memory.
         let base = {
-            let rel = scale * 0.002;
+            let rel = scale * 0.0004;
             if rel.is_finite() && rel > 0.02 * (1.0 + 1e-9) { rel } else { 0.02 }
         };
         let t1 = base;
@@ -567,7 +569,7 @@ impl BrepSolid {
 
     /// Compute the 3D bounding box by triangulating with a scale-bounded coarse tolerance.
     pub fn bounding_box(&self) -> Bounds3 {
-        let rel = self.curved_characteristic_scale() * 0.01;
+        let rel = self.curved_characteristic_scale() * 0.004;
         let tol = if rel.is_finite() && rel > 0.1 * (1.0 + 1e-9) { rel } else { 0.1 };
         match self.triangulate(tol) {
             Ok(mesh) => mesh.bounding_box(),
