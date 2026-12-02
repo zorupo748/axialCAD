@@ -634,6 +634,33 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// Tessellate an evaluated B-Rep solid and require strict closed-manifold validation (`0` open
+/// edges, `0` non-manifold edges, `0` degenerate faces, consistent outward orientation, positive
+/// signed volume). Prefers `0.05` model units first; for boolean trim shells where Truck's `0.05`
+/// intersection curve tolerance triggers CDT seam cracks at `0.05`, falls back strictly to coarser
+/// tessellation (`0.1`, `0.25`) ONLY if it still passes full `validate_closed_manifold()`.
+fn triangulate_closed_manifold(eval: &BrepSolid, cmd: &'static str, context: &str) -> Result<TriangleMesh> {
+    let mut first_err: Option<String> = None;
+    for tol in [0.05_f64, 0.1, 0.25] {
+        match eval.triangulate(tol) {
+            Ok(mesh) => match mesh.validate_closed_manifold() {
+                Ok(_) => return Ok(mesh),
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(format!("{context} failed closed-manifold validation: {e}"));
+                    }
+                }
+            },
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("{context} mesh tessellation failed: {e}"));
+                }
+            }
+        }
+    }
+    Err(bad(cmd, first_err.unwrap_or_else(|| format!("{context} failed closed-manifold validation"))))
+}
+
 /// Validate a candidate `Solid3d` after a rigid transform, re-evaluating B-Rep geometry and
 /// unifying its mesh faces and bounding box atomically.
 fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result<()> {
@@ -648,8 +675,7 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
         if !eval_bbox.is_finite() || !eval_span.is_finite() || eval_span.x <= 0.0 || eval_span.y <= 0.0 || eval_span.z <= 0.0 {
             return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
         }
-        let mesh = eval.triangulate(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
-        mesh.validate_closed_manifold().map_err(|e| bad(cmd, format!("transformed solid failed closedness validation: {e}")))?;
+        let mesh = triangulate_closed_manifold(&eval, cmd, "transformed solid")?;
         let faces = mesh.to_face3d_mesh();
         if faces.is_empty() {
             return Err(bad(cmd, "transformed solid produced an empty mesh"));
@@ -1557,8 +1583,7 @@ fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKi
         return Err(bad(cmd, "boolean operation produced an empty solid (no common volume)"));
     }
 
-    let mesh = evaluated.triangulate(0.05).map_err(|e| bad(cmd, format!("boolean result mesh tessellation failed: {e}")))?;
-    mesh.validate_closed_manifold().map_err(|e| bad(cmd, format!("boolean result failed closed-manifold validation (operands preserved): {e}")))?;
+    let mesh = triangulate_closed_manifold(&evaluated, cmd, "boolean result (operands preserved)")?;
     let bbox = mesh.bounding_box();
     let span = bbox.size();
     if !bbox.is_finite() || !span.is_finite() || span.x <= 0.0 || span.y <= 0.0 || span.z <= 0.0 {

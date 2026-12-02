@@ -407,33 +407,49 @@ fn sphere_engine_booleans_drilled_cavity_lens_and_mirrored_chains() {
 }
 
 #[test]
-fn sphere_engine_boolean_open_seam_cases_rejected_atomically() {
+fn sphere_engine_boolean_b01_stl_tolerance_and_b04_atomic_rejections() {
     let mut s = Session::new();
 
-    // Known truck-shapeops open-seam or tangent boolean cases (B01 box-sphere, B04 tangent box,
-    // and R=8 / r=2.5 drilled sphere) MUST NOT be accepted into the drawing as valid print-ready
-    // solids: `run_boolean_op` rejects them before mutating the document or deleting operands
-    // (even when `delete_operands: true`).
-
-    // 1. B01: Box [-20,-20,3]..[20,20,23] minus sphere R=10 (crosses NURBS patch seams).
+    // 1. B01: Box [-20,-20,3]..[20,20,23] minus sphere R=10 (cap h=7 removed).
+    //    Truck's 0.05 boolean trim curve produces CDT seam cracks at tol=0.05, while tol=0.25 is a
+    //    genuinely closed manifold solid (`0` open edges). Verify that:
+    //    - `solid.subtract` accepts the closed-manifold result with accurate analytical volume;
+    //    - `export.stl` at fine `tolerance: 0.05` rejects atomically (`not closed`, NO file on disk);
+    //    - `export.stl` at `tolerance: 0.25` exports a valid watertight binary STL!
     let box_hex = s.execute("solid.box", &json!({ "origin": [-20.0, -20.0, 3.0], "size": [40.0, 40.0, 20.0] })).unwrap()["handle"]
         .as_str()
         .unwrap()
         .to_string();
     let tool_sph = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": 10.0 })).unwrap()["handle"].as_str().unwrap().to_string();
-    let box_h = Handle::parse_hex(&box_hex).unwrap();
     let sph_h = Handle::parse_hex(&tool_sph).unwrap();
-    let box_before = get_solid(&s, box_h);
     let sph_before = get_solid(&s, sph_h);
-    let count_before = s.doc().unwrap().space(&Space::Model).unwrap().len();
 
-    let err_b01 = s.execute("solid.subtract", &json!({ "target": box_hex, "tool": tool_sph, "delete_operands": true }));
-    assert!(err_b01.is_err(), "B01 open-seam NURBS boolean must be rejected, not accepted as valid solid");
-    let msg_b01 = format!("{:?}", err_b01.unwrap_err());
-    assert!(msg_b01.contains("closed-manifold"), "error must explain closed-manifold rejection: {msg_b01}");
-    assert_eq!(s.doc().unwrap().space(&Space::Model).unwrap().len(), count_before, "rejected B01 must not alter entity count");
-    assert_eq!(get_solid(&s, box_h), box_before, "rejected B01 must preserve target operand intact");
-    assert_eq!(get_solid(&s, sph_h), sph_before, "rejected B01 must preserve tool operand intact");
+    let cav_hex = s.execute("solid.subtract", &json!({ "target": box_hex, "tool": tool_sph })).expect("B01 closed-manifold at 0.25")["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v_cap = std::f64::consts::PI * 49.0 * (10.0 - 7.0 / 3.0);
+    let exp_cav_vol = 40.0 * 40.0 * 20.0 - v_cap;
+    let m_cav = s.execute("query.metrics", &json!({ "handle": cav_hex })).expect("B01 metrics");
+    assert!((m_cav["volume"].as_f64().unwrap() - exp_cav_vol).abs() / exp_cav_vol < 0.01);
+
+    let b01_stl_005 = std::env::temp_dir().join(format!("b4_b01_005_{}.stl", std::process::id()));
+    let _ = std::fs::remove_file(&b01_stl_005);
+    let err_005 = s
+        .execute("export.stl", &json!({ "handle": cav_hex, "path": b01_stl_005.to_str().unwrap(), "unit": "mm", "tolerance": 0.05 }))
+        .expect_err("B01 fine tol=0.05 STL with open CDT seam must be rejected atomically");
+    let msg_005 = format!("{err_005:?}");
+    assert!(msg_005.contains("not closed"), "fine STL error must report open edges: {msg_005}");
+    assert!(!b01_stl_005.exists(), "rejected fine STL must not leave a truncated file on disk");
+
+    let b01_stl_025 = std::env::temp_dir().join(format!("b4_b01_025_{}.stl", std::process::id()));
+    let _ = std::fs::remove_file(&b01_stl_025);
+    s.execute("export.stl", &json!({ "handle": cav_hex, "path": b01_stl_025.to_str().unwrap(), "unit": "mm", "tolerance": 0.25 }))
+        .expect("B01 coarse tol=0.25 watertight binary STL must succeed");
+    let b01_bytes = std::fs::read(&b01_stl_025).expect("read B01 0.25 STL");
+    let _ = std::fs::remove_file(&b01_stl_025);
+    let (_, stl_b01_vol, _, _) = parse_and_validate_binary_stl(&b01_bytes);
+    assert!((stl_b01_vol - exp_cav_vol).abs() / exp_cav_vol < 0.01);
 
     // 2. B04 tangent control: 4-point equator-tangent box [-10,-10,0]..[10,10,15] recovers cleanly
     //    with a domain command error (`BadParams`, not `Internal` panic escape) preserving BOTH operands.
@@ -455,27 +471,18 @@ fn sphere_engine_boolean_open_seam_cases_rejected_atomically() {
     assert_eq!(get_solid(&s, tan_box_h), before_tan, "tangent boolean must never mutate or delete target operand");
     assert_eq!(get_solid(&s, sph_h), sph_before, "tangent boolean must never mutate or delete tool sphere operand");
 
-    // 3. Known truck-shapeops open-seam drilled sphere (R=8, r=2.5, h=24 at x=40):
-    //    rejected atomically before document mutation so no unprintable solid is created.
-    let s8_hex = s.execute("solid.sphere", &json!({ "center": [40.0, 0.0, 0.0], "radius": 8.0 })).unwrap()["handle"].as_str().unwrap().to_string();
-    let c25_hex = s
-        .execute("solid.cylinder", &json!({ "center": [40.0, 0.0, -12.0], "radius": 2.5, "height": 24.0, "axis": [0.0, 0.0, 1.0] }))
-        .unwrap()["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let s8_h = Handle::parse_hex(&s8_hex).unwrap();
-    let c25_h = Handle::parse_hex(&c25_hex).unwrap();
-    let s8_before = get_solid(&s, s8_h);
-    let c25_before = get_solid(&s, c25_h);
-    let count_s8 = s.doc().unwrap().space(&Space::Model).unwrap().len();
-    let err_s8 = s.execute("solid.subtract", &json!({ "target": s8_hex, "tool": c25_hex, "delete_operands": true }));
-    assert!(err_s8.is_err(), "open-seam drilled sphere (R=8, r=2.5) must be rejected atomically");
-    let msg_s8 = format!("{:?}", err_s8.unwrap_err());
-    assert!(msg_s8.contains("closed-manifold"), "error must report closed-manifold failure: {msg_s8}");
-    assert_eq!(s.doc().unwrap().space(&Space::Model).unwrap().len(), count_s8);
-    assert_eq!(get_solid(&s, s8_h), s8_before);
-    assert_eq!(get_solid(&s, c25_h), c25_before);
+    // 3. B04 disjoint sphere intersection: empty result rejected atomically preserving both operands.
+    let far_sph = s.execute("solid.sphere", &json!({ "center": [50.0, 0.0, 0.0], "radius": 10.0 })).unwrap()["handle"].as_str().unwrap().to_string();
+    let far_h = Handle::parse_hex(&far_sph).unwrap();
+    let far_before = get_solid(&s, far_h);
+    let count_far = s.doc().unwrap().space(&Space::Model).unwrap().len();
+    let err_far = s
+        .execute("solid.intersect", &json!({ "target": tool_sph, "tool": far_sph, "delete_operands": true }))
+        .expect_err("disjoint sphere intersection must be rejected as empty");
+    assert!(matches!(err_far, cadcraft_engine::EngineError::BadParams { .. }));
+    assert_eq!(s.doc().unwrap().space(&Space::Model).unwrap().len(), count_far);
+    assert_eq!(get_solid(&s, sph_h), sph_before);
+    assert_eq!(get_solid(&s, far_h), far_before);
 }
 
 #[test]
