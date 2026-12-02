@@ -1356,19 +1356,340 @@ fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, strok
 /// poligonales), las aristas topológicas reales se conservan sin importar su ángulo diedro.
 const CREASE_ANGLE_DOT_HEURISTIC: f64 = 0.866_025_403_784_438_6;
 
-fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
-    let quantize = |v: Vec3| -> (i64, i64, i64) { ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64) };
+/// Exact-bit + budget-bounded 27-neighbor Union-Find vertex welding for `Solid3d` visual edge
+/// classification and smooth vertex normals.
+///
+/// 1. Deduplicates vertices by normalized IEEE-754 bit identity (`-0.0 -> +0.0`) in O(F).
+/// 2. If all exact-bit edges already have >= 2 incident faces (already closed shells), returns
+///    Pass 1 exact IDs directly in O(F) without spatial hashing (never merges nearby separate
+///    closed shells).
+/// 3. Otherwise runs a strictly budgeted 27-neighbor Union-Find pass (`MAX_BUCKET_OCCUPANCY = 32`,
+///    bounded candidate visits and pair vector <= 64k pairs) with per-axis tolerance capped at
+///    `min_edge * 0.01`; if any cap or `span / (2 * tol) > 1e15` triggers, falls back cleanly
+///    to Pass 1 exact IDs in linear time and memory.
+struct SolidVertexWeld {
+    bit_to_id: std::collections::HashMap<[u64; 3], usize>,
+    vertex_count: usize,
+    #[cfg(test)]
+    used_exact_fallback: bool,
+}
 
+impl SolidVertexWeld {
+    const MAX_BUCKET_OCCUPANCY: usize = 32;
+    const MAX_WELD_VISITS: usize = 256_000;
+    const MAX_WELD_PAIRS: usize = 64_000;
+
+    #[inline]
+    fn bit_key(v: Vec3) -> [u64; 3] {
+        let nb = |x: f64| if x == 0.0 { 0.0_f64.to_bits() } else { x.to_bits() };
+        [nb(v.x), nb(v.y), nb(v.z)]
+    }
+
+    fn exact_result(bit_to_id: std::collections::HashMap<[u64; 3], usize>, vertex_count: usize, _fallback: bool) -> Self {
+        Self {
+            bit_to_id,
+            vertex_count,
+            #[cfg(test)]
+            used_exact_fallback: _fallback,
+        }
+    }
+
+    fn from_solid(s: &cadcraft_doc::Solid3d) -> Self {
+        let mut bit_to_unique: std::collections::HashMap<[u64; 3], usize> = std::collections::HashMap::with_capacity(s.faces.len().saturating_mul(2));
+        let mut unique_pts: Vec<Vec3> = Vec::with_capacity(s.faces.len());
+        let mut exact_edge_counts: std::collections::HashMap<(usize, usize), u8> =
+            std::collections::HashMap::with_capacity(s.faces.len().saturating_mul(2));
+        let mut fbox = cadcraft_doc::Bounds3::EMPTY;
+        let mut min_edge = f64::INFINITY;
+
+        for f in &s.faces {
+            let c = &f.corners;
+            let is_triangle = c[2] == c[3];
+            let edge_count = if is_triangle { 3 } else { 4 };
+            let mut face_ids = [None; 4];
+            for i in 0..edge_count {
+                let p1 = c[i];
+                if p1.is_finite() {
+                    fbox.add_point(p1);
+                    let bk = Self::bit_key(p1);
+                    let id = *bit_to_unique.entry(bk).or_insert_with(|| {
+                        let id = unique_pts.len();
+                        unique_pts.push(p1);
+                        id
+                    });
+                    if let Some(slot) = face_ids.get_mut(i) {
+                        *slot = Some(id);
+                    }
+                }
+                let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
+                let p2 = c[next];
+                let d = (p2 - p1).len();
+                if d.is_finite() && d > 0.0 && d < min_edge {
+                    min_edge = d;
+                }
+            }
+            for i in 0..edge_count {
+                let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
+                if let (Some(Some(id1)), Some(Some(id2))) = (face_ids.get(i), face_ids.get(next))
+                    && id1 != id2
+                {
+                    let ek = if id1 < id2 { (*id1, *id2) } else { (*id2, *id1) };
+                    let cnt = exact_edge_counts.entry(ek).or_insert(0);
+                    *cnt = cnt.saturating_add(1);
+                }
+            }
+        }
+
+        let u_len = unique_pts.len();
+        if u_len <= 1 || fbox.is_empty() || !fbox.is_finite() || !min_edge.is_finite() || min_edge <= 0.0 {
+            return Self::exact_result(bit_to_unique, u_len, false);
+        }
+
+        // Fast linear path: if every exact-bit edge is already shared by >= 2 faces, the mesh has
+        // no open seams to reconcile; keep exact IDs so distinct nearby closed shells never merge.
+        let has_open_exact_edge = exact_edge_counts.values().any(|&cnt| cnt < 2);
+        if !has_open_exact_edge {
+            return Self::exact_result(bit_to_unique, u_len, false);
+        }
+
+        let sz = fbox.size();
+        if !sz.is_finite() {
+            return Self::exact_result(bit_to_unique, u_len, true);
+        }
+        let spans = [sz.x.abs(), sz.y.abs(), sz.z.abs()];
+        let edge_cap = min_edge * 0.01;
+        if !edge_cap.is_finite() || edge_cap <= 0.0 {
+            return Self::exact_result(bit_to_unique, u_len, true);
+        }
+
+        let axis_tol = |sp: f64| -> f64 {
+            let base = if sp > 0.0 { (min_edge * 1e-3).min(sp * 1e-6).max(sp * 1e-13) } else { min_edge * 1e-3 };
+            base.min(edge_cap)
+        };
+        let tols = [axis_tol(spans[0]), axis_tol(spans[1]), axis_tol(spans[2])];
+        let pitches = [2.0 * tols[0], 2.0 * tols[1], 2.0 * tols[2]];
+        if pitches.iter().any(|&p| !p.is_finite() || p <= 0.0)
+            || spans.iter().zip(pitches.iter()).any(|(&sp, &p)| !(sp / p).is_finite() || (sp / p) > 1.0e15)
+        {
+            return Self::exact_result(bit_to_unique, u_len, true);
+        }
+
+        let origin = fbox.min;
+        let cell_of = |p: Vec3| -> (i64, i64, i64) {
+            (
+                ((p.x - origin.x) / pitches[0]).floor() as i64,
+                ((p.y - origin.y) / pitches[1]).floor() as i64,
+                ((p.z - origin.z) / pitches[2]).floor() as i64,
+            )
+        };
+
+        let mut grid: std::collections::HashMap<(i64, i64, i64), Vec<usize>> = std::collections::HashMap::with_capacity(u_len);
+        for (i, &pt) in unique_pts.iter().enumerate() {
+            let bucket = grid.entry(cell_of(pt)).or_default();
+            if bucket.len() >= Self::MAX_BUCKET_OCCUPANCY {
+                return Self::exact_result(bit_to_unique, u_len, true);
+            }
+            bucket.push(i);
+        }
+
+        let visit_budget = u_len.saturating_mul(64).min(Self::MAX_WELD_VISITS);
+        let pair_budget = u_len.saturating_mul(4).min(Self::MAX_WELD_PAIRS);
+        let mut visits = 0usize;
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for (i, &pi) in unique_pts.iter().enumerate() {
+            let (cx, cy, cz) = cell_of(pi);
+            for dx in -1..=1_i64 {
+                for dy in -1..=1_i64 {
+                    for dz in -1..=1_i64 {
+                        if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                            for &j in bucket {
+                                visits = visits.saturating_add(1);
+                                if visits > visit_budget {
+                                    return Self::exact_result(bit_to_unique, u_len, true);
+                                }
+                                if j <= i {
+                                    continue;
+                                }
+                                if let Some(&pj) = unique_pts.get(j)
+                                    && (pi.x - pj.x).abs() <= tols[0]
+                                    && (pi.y - pj.y).abs() <= tols[1]
+                                    && (pi.z - pj.z).abs() <= tols[2]
+                                {
+                                    if pairs.len() >= pair_budget {
+                                        return Self::exact_result(bit_to_unique, u_len, true);
+                                    }
+                                    pairs.push((i, j));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if pairs.is_empty() {
+            return Self::exact_result(bit_to_unique, u_len, false);
+        }
+        pairs.sort_unstable();
+
+        let mut parent: Vec<usize> = (0..u_len).collect();
+        let mut cmin: Vec<Vec3> = unique_pts.clone();
+        let mut cmax: Vec<Vec3> = unique_pts;
+
+        let find = |parent: &mut [usize], mut x: usize| -> usize {
+            while let Some(&p) = parent.get(x) {
+                if p == x {
+                    break;
+                }
+                if let Some(&gp) = parent.get(p)
+                    && let Some(slot) = parent.get_mut(x)
+                {
+                    *slot = gp;
+                }
+                x = p;
+            }
+            x
+        };
+
+        for (a, b) in pairs {
+            let ra = find(&mut parent, a);
+            let rb = find(&mut parent, b);
+            if ra == rb {
+                continue;
+            }
+            let (Some(&mina), Some(&maxa), Some(&minb), Some(&maxb)) = (cmin.get(ra), cmax.get(ra), cmin.get(rb), cmax.get(rb)) else {
+                continue;
+            };
+            let nmin = Vec3::new(mina.x.min(minb.x), mina.y.min(minb.y), mina.z.min(minb.z));
+            let nmax = Vec3::new(maxa.x.max(maxb.x), maxa.y.max(maxb.y), maxa.z.max(maxb.z));
+            if (nmax.x - nmin.x) <= tols[0] && (nmax.y - nmin.y) <= tols[1] && (nmax.z - nmin.z) <= tols[2] {
+                let (keep, drop) = if ra < rb { (ra, rb) } else { (rb, ra) };
+                if let Some(slot) = parent.get_mut(drop) {
+                    *slot = keep;
+                }
+                if let Some(slot) = cmin.get_mut(keep) {
+                    *slot = nmin;
+                }
+                if let Some(slot) = cmax.get_mut(keep) {
+                    *slot = nmax;
+                }
+            }
+        }
+
+        let mut root_to_compact: Vec<usize> = vec![usize::MAX; u_len];
+        let mut next_id = 0usize;
+        let mut u_to_compact: Vec<usize> = vec![0; u_len];
+        for i in 0..u_len {
+            let r = find(&mut parent, i);
+            let cid = match root_to_compact.get(r).copied() {
+                Some(id) if id != usize::MAX => id,
+                _ => {
+                    let id = next_id;
+                    next_id += 1;
+                    if let Some(slot) = root_to_compact.get_mut(r) {
+                        *slot = id;
+                    }
+                    id
+                }
+            };
+            if let Some(slot) = u_to_compact.get_mut(i) {
+                *slot = cid;
+            }
+        }
+
+        for id in bit_to_unique.values_mut() {
+            if let Some(&cid) = u_to_compact.get(*id) {
+                *id = cid;
+            }
+        }
+        Self::exact_result(bit_to_unique, next_id, false)
+    }
+
+    #[inline]
+    fn id(&self, v: Vec3) -> Option<usize> {
+        if !v.is_finite() {
+            return None;
+        }
+        self.bit_to_id.get(&Self::bit_key(v)).copied()
+    }
+}
+
+/// Inline crease-respecting incident face-normal bucket per welded vertex (zero per-vertex heap
+/// allocations). Used for smooth Conceptual Gouraud shading on curved solids (`Sphere`, `Cylinder`)
+/// while preserving crisp creases where dihedral angle exceeds 30°.
+#[derive(Clone, Copy)]
+struct SmoothVertexBucket {
+    entries: [(Vec3, f64); 16],
+    count: usize,
+}
+
+impl SmoothVertexBucket {
+    fn empty() -> Self {
+        Self { entries: [(Vec3::ZERO, 0.0); 16], count: 0 }
+    }
+
+    fn push(&mut self, unit_normal: Vec3, area_weight: f64) {
+        if let Some(slot) = self.entries.get_mut(self.count) {
+            *slot = (unit_normal, area_weight);
+            self.count += 1;
+        }
+    }
+
+    fn smooth_normal(&self, face_normal: Vec3) -> Vec3 {
+        let mut acc = Vec3::ZERO;
+        let slice = self.entries.get(..self.count).unwrap_or(&[]);
+        for &(ni, w) in slice {
+            if ni.dot(face_normal) >= CREASE_ANGLE_DOT_HEURISTIC {
+                acc = acc + ni * w;
+            }
+        }
+        let len = acc.len();
+        if len.is_finite() && len > 1e-12 { acc * (1.0 / len) } else { face_normal }
+    }
+}
+
+fn build_smooth_vertex_normals(s: &cadcraft_doc::Solid3d, weld: &SolidVertexWeld) -> Vec<SmoothVertexBucket> {
+    let mut buckets: Vec<SmoothVertexBucket> = vec![SmoothVertexBucket::empty(); weld.vertex_count];
+    for f in &s.faces {
+        let c = &f.corners;
+        let is_triangle = c[2] == c[3];
+        let v1 = c[1] - c[0];
+        let v2 = c[2] - c[0];
+        let n = v1.cross(v2);
+        let area2 = n.len();
+        if !area2.is_finite() || area2 <= 1e-18 {
+            continue;
+        }
+        let unit_n = n * (1.0 / area2);
+        let vert_count = if is_triangle { 3 } else { 4 };
+        for &pt in c.iter().take(vert_count) {
+            if let Some(vid) = weld.id(pt)
+                && let Some(bucket) = buckets.get_mut(vid)
+            {
+                bucket.push(unit_n, area2);
+            }
+        }
+    }
+    buckets
+}
+
+fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
+    let weld = SolidVertexWeld::from_solid(s);
+    classify_solid_edges_with_weld(s, &weld, view_dir)
+}
+
+fn classify_solid_edges_with_weld(s: &cadcraft_doc::Solid3d, weld: &SolidVertexWeld, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
     let is_smooth_curved =
         s.recipe.features.iter().any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
 
     struct EdgeRecord {
         p1: Vec3,
         p2: Vec3,
-        normals: Vec<Vec3>,
+        normals: [Vec3; 8],
+        normal_count: usize,
     }
 
-    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), EdgeRecord> = std::collections::HashMap::new();
+    let mut edges: std::collections::HashMap<(usize, usize), EdgeRecord> = std::collections::HashMap::with_capacity(s.faces.len().saturating_mul(2));
 
     for f in &s.faces {
         let c = &f.corners;
@@ -1377,10 +1698,11 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
         let v1 = c[1] - c[0];
         let v2 = c[2] - c[0];
         let n = v1.cross(v2);
-        if n.len() <= 1e-9 {
+        let nlen = n.len();
+        if !nlen.is_finite() || nlen <= 1e-18 {
             continue;
         }
-        let normal = n.normalized();
+        let normal = n * (1.0 / nlen);
 
         for i in 0..edge_count {
             let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
@@ -1389,15 +1711,17 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
             if p1 == p2 {
                 continue;
             }
-            let q1 = quantize(p1);
-            let q2 = quantize(p2);
+            let (Some(q1), Some(q2)) = (weld.id(p1), weld.id(p2)) else {
+                continue;
+            };
             if q1 == q2 {
                 continue;
             }
             let key = if q1 < q2 { (q1, q2) } else { (q2, q1) };
-            let rec = edges.entry(key).or_insert_with(|| EdgeRecord { p1, p2, normals: Vec::with_capacity(2) });
-            if rec.normals.len() < 8 {
-                rec.normals.push(normal);
+            let rec = edges.entry(key).or_insert_with(|| EdgeRecord { p1, p2, normals: [Vec3::ZERO; 8], normal_count: 0 });
+            if let Some(slot) = rec.normals.get_mut(rec.normal_count) {
+                *slot = normal;
+                rec.normal_count += 1;
             }
         }
     }
@@ -1405,7 +1729,8 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
     let mut result = Vec::new();
 
     for rec in edges.values() {
-        let draw_this_edge = match rec.normals.len() {
+        let normals = rec.normals.get(..rec.normal_count).unwrap_or(&[]);
+        let draw_this_edge = match normals.len() {
             0 => false,
             1 => {
                 // Open boundary edge: edge belongs to only 1 face (open sheet / unclosed mesh). Always draw.
@@ -1416,7 +1741,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                     // Sólido facetado (e.g. extrusión de polígono, prisma o caja):
                     // Todas las aristas topológicas reales se conservan, incluso si el ángulo diedro es <= 30°.
                     // Solo se descartan diagonales coplanares idénticas (diedro 0°, n1 . n2 > 0.9999) fruto de triangulación plana.
-                    let coplanar = rec.normals.windows(2).all(|w| w[0].dot(w[1]) > 0.9999);
+                    let coplanar = normals.windows(2).all(|w| w[0].dot(w[1]) > 0.9999);
                     !coplanar
                 } else {
                     // Superficie analítica curva discretizada (cilindro / esfera):
@@ -1426,8 +1751,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                     let mut has_back = false;
 
                     // Robusto para 2 o más normales (incidencias no manifold)
-                    for i in 0..rec.normals.len() {
-                        let ni = rec.normals[i];
+                    for (i, &ni) in normals.iter().enumerate() {
                         let dot_cam = ni.dot(view_dir);
                         // Tolerancia de 1e-5 para estados casi tangentes de cámara (grazing angles)
                         if dot_cam > 1e-5 {
@@ -1436,7 +1760,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                             has_back = true;
                         }
 
-                        for nj in rec.normals.iter().skip(i + 1) {
+                        for nj in normals.iter().skip(i + 1) {
                             if ni.dot(*nj) < CREASE_ANGLE_DOT_HEURISTIC {
                                 is_crease = true;
                                 break;
@@ -1624,43 +1948,71 @@ pub(crate) fn build_3d_mesh(
                 if s.faces.is_empty() {
                     continue;
                 }
+                let weld = SolidVertexWeld::from_solid(s);
                 // 1. Filled faces in Conceptual mode
                 if is_conceptual {
+                    let is_smooth_curved = s
+                        .recipe
+                        .features
+                        .iter()
+                        .any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
+                    let smooth_buckets = if is_smooth_curved { Some(build_smooth_vertex_normals(s, &weld)) } else { None };
+                    let shade = |n: Vec3, smooth: bool| -> [u8; 4] {
+                        let factor = if smooth {
+                            let half_lambert = (0.5 + 0.5 * n.dot(light)) as f32;
+                            0.35 + 0.65 * half_lambert
+                        } else {
+                            let diff = n.dot(light).abs() as f32;
+                            0.4 + 0.6 * diff
+                        };
+                        let r = ((f32::from(color_r) * factor).clamp(0.0, 255.0)) as u8;
+                        let g = ((f32::from(color_g) * factor).clamp(0.0, 255.0)) as u8;
+                        let b = ((f32::from(color_b) * factor).clamp(0.0, 255.0)) as u8;
+                        crate::gpu::premultiplied_u8([r, g, b], alpha)
+                    };
+
                     for f in &s.faces {
                         let c = &f.corners;
                         let is_triangle = c[2] == c[3];
                         let v1 = c[1] - c[0];
                         let v2 = c[2] - c[0];
                         let n = v1.cross(v2);
-                        if n.len() <= 1e-9 {
+                        let nlen = n.len();
+                        if !nlen.is_finite() || nlen <= 1e-18 {
                             continue;
                         }
-                        let normal = n.normalized();
-                        let diff = normal.dot(light).abs() as f32;
-                        let factor = 0.4 + 0.6 * diff;
-                        let r = ((f32::from(color_r) * factor).clamp(0.0, 255.0)) as u8;
-                        let g = ((f32::from(color_g) * factor).clamp(0.0, 255.0)) as u8;
-                        let b = ((f32::from(color_b) * factor).clamp(0.0, 255.0)) as u8;
-                        let fill_col = crate::gpu::premultiplied_u8([r, g, b], alpha);
+                        let normal = n * (1.0 / nlen);
+                        let vert_col = |pt: Vec3| -> [u8; 4] {
+                            if let Some(ref buckets) = smooth_buckets {
+                                let sn = weld.id(pt).and_then(|vid| buckets.get(vid)).map_or(normal, |b| b.smooth_normal(normal));
+                                shade(sn, true)
+                            } else {
+                                shade(normal, false)
+                            }
+                        };
 
+                        let c0 = vert_col(c[0]);
+                        let c1 = vert_col(c[1]);
+                        let c2 = vert_col(c[2]);
                         let p0 = [(c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32];
                         let p1 = [(c[1].x - origin.x) as f32, (c[1].y - origin.y) as f32, (c[1].z - origin.z) as f32];
                         let p2 = [(c[2].x - origin.x) as f32, (c[2].y - origin.y) as f32, (c[2].z - origin.z) as f32];
 
-                        crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
-                        crate::gpu::push_vertex3d(&mut m.tris, p1, fill_col);
-                        crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
+                        crate::gpu::push_vertex3d(&mut m.tris, p0, c0);
+                        crate::gpu::push_vertex3d(&mut m.tris, p1, c1);
+                        crate::gpu::push_vertex3d(&mut m.tris, p2, c2);
 
                         if !is_triangle {
+                            let c3 = vert_col(c[3]);
                             let p3 = [(c[3].x - origin.x) as f32, (c[3].y - origin.y) as f32, (c[3].z - origin.z) as f32];
-                            crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
-                            crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
-                            crate::gpu::push_vertex3d(&mut m.tris, p3, fill_col);
+                            crate::gpu::push_vertex3d(&mut m.tris, p0, c0);
+                            crate::gpu::push_vertex3d(&mut m.tris, p2, c2);
+                            crate::gpu::push_vertex3d(&mut m.tris, p3, c3);
                         }
                     }
                 }
                 // 2. Classified edges
-                let edges = classify_solid_edges(s, view_dir);
+                let edges = classify_solid_edges_with_weld(s, &weld, view_dir);
                 for (p1, p2) in edges {
                     let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
                     let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
@@ -8954,5 +9306,203 @@ mod hatch_pick_tests {
         orbit_cam.set_view_dir(Vec3::new(0.9, -1.4, 0.6));
         app.session.set_camera(orbit_cam);
         let _ = check_view(&mut app, "arbitrary_orbit");
+    }
+
+    #[test]
+    fn conceptual_curved_solid_uses_smooth_crease_respecting_vertex_colors() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("solid.sphere", &serde_json::json!({"center": [0.0, 0.0, 0.0], "radius": 10.0})).unwrap();
+        let cam = app.session.camera();
+        let sphere_mesh = super::build_3d_mesh(&app.session, Vec3::ZERO, cam.view_dir(), true, None);
+        assert!(sphere_mesh.tris.len() >= 3 * crate::gpu::VERTEX3D_SIZE);
+
+        // Smooth Gouraud shading on a sphere must produce triangles whose 3 vertices do not all share identical RGBA.
+        let stride = crate::gpu::VERTEX3D_SIZE;
+        let tri_stride = 3 * stride;
+        let mut varied_tris = 0usize;
+        let mut total_tris = 0usize;
+        for chunk in sphere_mesh.tris.chunks_exact(tri_stride) {
+            total_tris += 1;
+            let c0 = &chunk[12..16];
+            let c1 = &chunk[stride + 12..stride + 16];
+            let c2 = &chunk[2 * stride + 12..2 * stride + 16];
+            if c0 != c1 || c1 != c2 {
+                varied_tris += 1;
+            }
+        }
+        assert!(total_tris > 100 && total_tris <= 6000, "unexpected sphere tri count {total_tris}");
+        assert!(varied_tris > total_tris / 2, "expected smooth per-vertex shading on sphere, varied={varied_tris}/{total_tris}");
+
+        // Faceted Box must keep flat per-face shading (identical vertex colors per triangle).
+        let mut box_app = CadApp::new(Session::new(), Services::default());
+        box_app.session.execute("solid.box", &serde_json::json!({"origin": [0.0, 0.0, 0.0], "size": [10.0, 10.0, 10.0]})).unwrap();
+        let box_mesh = super::build_3d_mesh(&box_app.session, Vec3::ZERO, cam.view_dir(), true, None);
+        assert!(!box_mesh.tris.is_empty());
+        for chunk in box_mesh.tris.chunks_exact(tri_stride) {
+            let c0 = &chunk[12..16];
+            let c1 = &chunk[stride + 12..stride + 16];
+            let c2 = &chunk[2 * stride + 12..2 * stride + 16];
+            assert_eq!(c0, c1, "box triangle must remain flat-shaded");
+            assert_eq!(c1, c2, "box triangle must remain flat-shaded");
+        }
+    }
+
+    #[test]
+    fn anisotropic_box_preserves_all_12_edges_and_cylinder_caps_preserve_90deg_crease() {
+        // 1. Codex deterministic counterexample: 1_000_000 x 1 x 1 box must keep all 12 edges intact.
+        let mut box_app = CadApp::new(Session::new(), Services::default());
+        box_app.session.execute("solid.box", &serde_json::json!({"origin": [0.0, 0.0, 0.0], "size": [1_000_000.0, 1.0, 1.0]})).unwrap();
+        let st = box_app.session.state().unwrap();
+        let box_solid = st
+            .doc
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Solid3d(s) => Some(s),
+                _ => None,
+            })
+            .expect("box solid");
+        let edges = super::classify_solid_edges(box_solid, Vec3::new(0.5, 0.5, 0.7).normalized());
+        assert_eq!(edges.len(), 12, "anisotropic 1e6 x 1 x 1 box must preserve all 12 edges, got {}", edges.len());
+        let short_edges = edges.iter().filter(|(a, b)| (*b - *a).len() <= 1.5).count();
+        let long_edges = edges.iter().filter(|(a, b)| (*b - *a).len() >= 999_999.0).count();
+        assert_eq!(short_edges, 8, "all 8 short end edges must be preserved");
+        assert_eq!(long_edges, 4, "all 4 long edges must be preserved");
+
+        // 2. Curved tall thin cylinder (r=0.5, h=500) must keep flat 90° caps crisp (no normal bleed from side wall)
+        // while side wall triangles get smooth per-vertex Gouraud shading.
+        let mut cyl_app = CadApp::new(Session::new(), Services::default());
+        cyl_app
+            .session
+            .execute("solid.cylinder", &serde_json::json!({"center": [0.0, 0.0, 0.0], "radius": 0.5, "height": 500.0, "axis": [0.0, 0.0, 1.0]}))
+            .unwrap();
+        let cst = cyl_app.session.state().unwrap();
+        let cyl_solid = cst
+            .doc
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Solid3d(s) => Some(s),
+                _ => None,
+            })
+            .expect("cylinder solid");
+        let weld = super::SolidVertexWeld::from_solid(cyl_solid);
+        let smooth_buckets = super::build_smooth_vertex_normals(cyl_solid, &weld);
+        let mut cap_checked = 0usize;
+        for f in &cyl_solid.faces {
+            let c = &f.corners;
+            let n = (c[1] - c[0]).cross(c[2] - c[0]);
+            let nlen = n.len();
+            if nlen <= 1e-18 {
+                continue;
+            }
+            let unit_n = n * (1.0 / nlen);
+            if unit_n.z.abs() > 0.99 {
+                cap_checked += 1;
+                for &pt in c.iter().take(if c[2] == c[3] { 3 } else { 4 }) {
+                    let sn = weld.id(pt).and_then(|vid| smooth_buckets.get(vid)).map_or(unit_n, |b| b.smooth_normal(unit_n));
+                    assert!(sn.dot(unit_n) > 0.999, "90° cylinder cap normal bled across crease: face={unit_n:?}, smooth={sn:?}");
+                }
+            }
+        }
+        assert!(cap_checked > 0, "expected top/bottom cap faces on cylinder");
+    }
+
+    #[test]
+    fn welded_classifier_reconciles_valid_coplanar_seam_and_preserves_oblique_1e13_box() {
+        // 1. Codex Round 8 Counterexample 1: [0,10]^3 triangulated cube where top face diagonal AC
+        // has A=(0,0,10) in one triangle and A'=(6e-7,0,10) in the adjacent coplanar triangle.
+        // The seam is within validate_closed_manifold tolerance (<= 1e-5), so the coplanar diagonal
+        // must be welded and hidden (exactly 12 outer cube edges, 0 false open diagonal edges).
+        let tri = |a: Vec3, b: Vec3, c: Vec3| cadcraft_doc::Face3d { corners: [a, b, c, c], hidden_edges: 0 };
+        let p000 = Vec3::new(0.0, 0.0, 0.0);
+        let p100 = Vec3::new(10.0, 0.0, 0.0);
+        let p110 = Vec3::new(10.0, 10.0, 0.0);
+        let p010 = Vec3::new(0.0, 10.0, 0.0);
+        let p001 = Vec3::new(0.0, 0.0, 10.0);
+        let p001_seam = Vec3::new(6e-7, 0.0, 10.0);
+        let p101 = Vec3::new(10.0, 0.0, 10.0);
+        let p111 = Vec3::new(10.0, 10.0, 10.0);
+        let p011 = Vec3::new(0.0, 10.0, 10.0);
+        let cube_faces = vec![
+            tri(p001, p101, p111),
+            tri(p001_seam, p111, p011),
+            tri(p000, p110, p100),
+            tri(p000, p010, p110),
+            tri(p000, p100, p101),
+            tri(p000, p101, p001),
+            tri(p010, p111, p110),
+            tri(p010, p011, p111),
+            tri(p000, p001, p011),
+            tri(p000, p011, p010),
+            tri(p100, p110, p111),
+            tri(p100, p111, p101),
+        ];
+        let mut r = cadcraft_doc::Recipe::new();
+        r.add_feature(1, cadcraft_doc::FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(10.0, 10.0, 10.0) });
+        let seam_cube = cadcraft_doc::Solid3d::with_faces(r.clone(), cadcraft_doc::Bounds3::new(p000, p111), cube_faces);
+        let seam_edges = super::classify_solid_edges(&seam_cube, Vec3::new(0.5, 0.5, 0.7).normalized());
+        assert_eq!(seam_edges.len(), 12, "valid 6e-7 coplanar seam diagonal must be hidden (expected 12 cube edges, got {})", seam_edges.len());
+
+        // 2. Codex Round 8 Counterexample 2: oblique orthogonal box with edge vectors
+        // u=(1e13, 1e13, 0), v=(1, -1, 0), w=(0, 0, 1). All 8 integer corners are exact in f64
+        // and all 12 edges (including the short (0,0,0)->(1,-1,0) edges) must be preserved.
+        let o = Vec3::ZERO;
+        let u = Vec3::new(1.0e13, 1.0e13, 0.0);
+        let v = Vec3::new(1.0, -1.0, 0.0);
+        let w = Vec3::new(0.0, 0.0, 1.0);
+        let quad = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| cadcraft_doc::Face3d { corners: [a, b, c, d], hidden_edges: 0 };
+        let oblique_faces = vec![
+            quad(o, o + v, o + u + v, o + u),
+            quad(o + w, o + u + w, o + u + v + w, o + v + w),
+            quad(o, o + u, o + u + w, o + w),
+            quad(o + v, o + v + w, o + u + v + w, o + u + v),
+            quad(o, o + w, o + v + w, o + v),
+            quad(o + u, o + u + v, o + u + v + w, o + u + w),
+        ];
+        let mut ob_bb = cadcraft_doc::Bounds3::EMPTY;
+        for f in &oblique_faces {
+            for pt in f.corners {
+                ob_bb.add_point(pt);
+            }
+        }
+        let oblique_box = cadcraft_doc::Solid3d::with_faces(r.clone(), ob_bb, oblique_faces);
+        let ob_edges = super::classify_solid_edges(&oblique_box, Vec3::new(0.3, -0.5, 0.8).normalized());
+        assert_eq!(ob_edges.len(), 12, "oblique 1e13 x sqrt(2) x 1 box must preserve all 12 edges, got {}", ob_edges.len());
+
+        // 3. Codex Round 9 dense-bucket counterexample (10,000 open triangles sharing clustered
+        // vertices shifted by i * 1e-11 in X): must hit the linear bucket budget and fall back to
+        // exact bit identity without quadratic pair allocation.
+        let mut dense_faces = Vec::with_capacity(10_000);
+        for i in 0..10_000usize {
+            let dx = (i as f64) * 1.0e-11;
+            dense_faces.push(tri(Vec3::new(dx, 0.0, 0.0), Vec3::new(1.0 + dx, 0.0, 0.0), Vec3::new(dx, 1.0, 1.0)));
+        }
+        let dense_solid = cadcraft_doc::Solid3d::with_faces(r.clone(), cadcraft_doc::Bounds3::new(Vec3::ZERO, Vec3::new(2.0, 1.0, 1.0)), dense_faces);
+        let dense_weld = super::SolidVertexWeld::from_solid(&dense_solid);
+        assert!(dense_weld.used_exact_fallback, "dense clustered open mesh must trigger linear exact fallback");
+        assert_eq!(dense_weld.vertex_count, 30_000, "exact fallback must preserve all 30,000 distinct bit vertices");
+
+        // 4. Two closed 10x10x1 boxes separated by 1e-6 in Z: already closed under exact-bit
+        // identity, so Pass 1 fast path returns immediately without merging the two shells (24 edges).
+        let make_box_quads = |z0: f64, z1: f64| {
+            let a = Vec3::new(0.0, 0.0, z0);
+            let b = Vec3::new(10.0, 0.0, z0);
+            let c = Vec3::new(10.0, 10.0, z0);
+            let d = Vec3::new(0.0, 10.0, z0);
+            let e = Vec3::new(0.0, 0.0, z1);
+            let f = Vec3::new(10.0, 0.0, z1);
+            let g = Vec3::new(10.0, 10.0, z1);
+            let h = Vec3::new(0.0, 10.0, z1);
+            vec![quad(a, d, c, b), quad(e, f, g, h), quad(a, b, f, e), quad(b, c, g, f), quad(c, d, h, g), quad(d, a, e, h)]
+        };
+        let mut two_boxes = make_box_quads(0.0, 1.0);
+        two_boxes.extend(make_box_quads(1.0 + 1.0e-6, 2.0 + 1.0e-6));
+        let close_shells = cadcraft_doc::Solid3d::with_faces(r, cadcraft_doc::Bounds3::new(Vec3::ZERO, Vec3::new(10.0, 10.0, 2.1)), two_boxes);
+        let close_weld = super::SolidVertexWeld::from_solid(&close_shells);
+        assert!(!close_weld.used_exact_fallback);
+        assert_eq!(close_weld.vertex_count, 16, "two closed boxes separated by 1e-6 must not merge vertices");
+        let close_edges = super::classify_solid_edges(&close_shells, Vec3::new(0.5, 0.5, 0.7).normalized());
+        assert_eq!(close_edges.len(), 24, "two separate closed boxes must preserve all 24 edges");
     }
 }

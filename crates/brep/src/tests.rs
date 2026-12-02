@@ -1339,3 +1339,689 @@ fn test_brep_mirror_b04_boolean_classification_and_hostiles() {
     assert!(plate.mirror(Vec3::new(0.0, 0.0, 1e14), Vec3::Z).is_err(), "far Z plane 1e14 collapses 0.01 thickness");
     assert!(plate.mirror(Vec3::ZERO, Vec3::new(0.6, 0.0, 0.8)).is_err(), "oblique mirror mixing 1e12 into 0.01 thickness must fail");
 }
+
+#[test]
+fn test_brep_sphere_g01_exact_nurbs_surfaces_and_k49() {
+    use truck_modeling::{ParametricSurface, ParametricSurface3D, Surface};
+
+    // G01 / K49: R = 3 at origin via both direct API and EvaluateRecipe.
+    let s_api = BrepSolid::sphere(Vec3::ZERO, 3.0).expect("BrepSolid::sphere K49");
+    let mut rec = Recipe::new();
+    rec.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 3.0 });
+    let s_rec = BrepSolid::evaluate_recipe(&rec).expect("EvaluateRecipe Sphere K49");
+
+    for sol in [&s_api, &s_rec] {
+        assert_eq!(sol.boundaries_count(), 1, "sphere must have 1 closed boundary shell");
+        let shell = &sol.inner.boundaries()[0];
+        assert_eq!(shell.len(), 6, "exact cubed-sphere B-Rep must have 6 congruent NURBS faces independent of mesh tolerance");
+
+        // Sample underlying B-Rep NURBS surfaces directly (independent of tessellation!) across
+        // corners, edges, and interiors of all 6 faces: exact radius 3.0 and unit outward normal!
+        let sample_params = [0.0, 0.25, 0.5, 0.75, 1.0];
+        for (f_idx, face) in shell.face_iter().enumerate() {
+            let surf = face.oriented_surface();
+            assert!(matches!(surf, Surface::NurbsSurface(_)), "face {f_idx} must be an exact Surface::NurbsSurface, not planar facets");
+            for &u in &sample_params {
+                for &v in &sample_params {
+                    let p = surf.subs(u, v);
+                    let pv = Vec3::new(p.x, p.y, p.z);
+                    let r_err = (pv.len() - 3.0).abs();
+                    assert!(r_err < 1e-13, "face {f_idx} ({u},{v}) deviated from exact sphere by {r_err:.3e}");
+                    let n = surf.normal(u, v);
+                    let nv = Vec3::new(n.x, n.y, n.z);
+                    assert!(nv.is_finite() && (nv.len() - 1.0).abs() < 1e-12, "face {f_idx} ({u},{v}) normal must be finite unit");
+                    let radial = pv.normalized();
+                    assert!(nv.dot(radial) > 1.0 - 1e-12, "face {f_idx} ({u},{v}) normal {nv:?} must equal outward radial {radial:?}");
+                }
+            }
+        }
+
+        let mesh = sol.triangulate(0.02).expect("triangulate K49 sphere");
+        let rep = mesh.validate_closed_manifold().expect("K49 sphere closed manifold");
+        let stl = mesh.validate_for_stl(1e-5).expect("K49 sphere STL valid");
+        assert_eq!(rep.open_edges, 0);
+        assert_eq!(rep.non_manifold_edges, 0);
+        assert_eq!(stl.degenerate_faces, 0);
+
+        let bb = mesh.bounding_box();
+        assert!((bb.min.x + 3.0).abs() < 1e-7 && (bb.max.x - 3.0).abs() < 1e-7);
+        assert!((bb.min.y + 3.0).abs() < 1e-7 && (bb.max.y - 3.0).abs() < 1e-7);
+        assert!((bb.min.z + 3.0).abs() < 1e-7 && (bb.max.z - 3.0).abs() < 1e-7);
+
+        let v_exact = 36.0 * std::f64::consts::PI;
+        let a_exact = 36.0 * std::f64::consts::PI;
+        assert!((mesh.signed_volume() - v_exact).abs() <= 0.01 * v_exact);
+        assert!((mesh.surface_area() - a_exact).abs() <= 0.01 * a_exact);
+        assert_convex_outward_mesh(&mesh, Vec3::ZERO);
+    }
+}
+
+#[test]
+fn test_brep_sphere_g02_refinement_convergence() {
+    let c = Vec3::new(3.0, -2.0, 5.0);
+    let r = 10.0;
+    let s = BrepSolid::sphere(c, r).expect("sphere R=10");
+    let v_exact = (4.0 / 3.0) * std::f64::consts::PI * r * r * r;
+    let a_exact = 4.0 * std::f64::consts::PI * r * r;
+
+    let mut prev_v_err = f64::INFINITY;
+    let mut prev_a_err = f64::INFINITY;
+    for tol in [0.5, 0.1, 0.05, 0.02, 0.01] {
+        let mesh = s.triangulate(tol).expect("triangulate sphere");
+        let rep = mesh.validate_closed_manifold().expect("closed manifold");
+        mesh.validate_for_stl(1e-5).expect("stl valid");
+        assert_eq!(rep.open_edges, 0);
+        assert_eq!(rep.non_manifold_edges, 0);
+        assert_eq!(rep.degenerate_faces, 0);
+        for p in &mesh.positions {
+            assert!(((*p - c).len() - r).abs() < 1e-12, "vertex must lie on exact sphere surface");
+        }
+        assert_convex_outward_mesh(&mesh, c);
+
+        let v_err = (mesh.signed_volume() - v_exact).abs() / v_exact;
+        let a_err = (mesh.surface_area() - a_exact).abs() / a_exact;
+        assert!(v_err < prev_v_err, "volume error must decrease on refinement tol={tol}: {v_err} vs {prev_v_err}");
+        assert!(a_err < prev_a_err, "area error must decrease on refinement tol={tol}: {a_err} vs {prev_a_err}");
+        prev_v_err = v_err;
+        prev_a_err = a_err;
+    }
+    assert!(prev_v_err < 0.002, "fine volume error at t=0.01 must be < 0.2%, got {prev_v_err}");
+    assert!(prev_a_err < 0.001, "fine area error at t=0.01 must be < 0.1%, got {prev_a_err}");
+
+    // Explicit rejection of invalid tolerances.
+    assert!(s.triangulate(0.005).is_err());
+    assert!(s.triangulate(0.0).is_err());
+    assert!(s.triangulate(f64::NAN).is_err());
+}
+
+#[test]
+fn test_brep_sphere_g03_transforms_step_and_snapshot() {
+    let c0 = Vec3::new(3.0, -2.0, 5.0);
+    let r0 = 10.0;
+    let s0 = BrepSolid::sphere(c0, r0).expect("sphere R=10");
+    let v0 = (4.0 / 3.0) * std::f64::consts::PI * r0 * r0 * r0;
+    let a0 = 4.0 * std::f64::consts::PI * r0 * r0;
+
+    // 1. Translate (12, -7, 4) -> center (15, -9, 9)
+    let s_tr = s0.translate(Vec3::new(12.0, -7.0, 4.0)).expect("translate sphere");
+    // 2. Rotate +90 deg around Z through (1,1,1) -> center (4, 3, 5)
+    let s_rot = s0.rotate(Vec3::new(1.0, 1.0, 1.0), Vec3::Z, std::f64::consts::FRAC_PI_2).expect("rotate sphere");
+    // 3. Scale by 2.5 about (1,1,1) -> center (6, -6.5, 11), r = 25
+    let s_sc_up = s0.scale(Vec3::new(1.0, 1.0, 1.0), 2.5).expect("scale up sphere");
+    // 4. Scale by 0.4 about (1,1,1) -> center (1.8, -0.2, 2.6), r = 4
+    let s_sc_dn = s0.scale(Vec3::new(1.0, 1.0, 1.0), 0.4).expect("scale down sphere");
+    // 5. Oblique mirror across o=(1,1,1), n=(1,2,2) (n·n = 9)
+    let o_m = Vec3::new(1.0, 1.0, 1.0);
+    let n_m = Vec3::new(1.0, 2.0, 2.0);
+    let c_mir = c0 - n_m * (2.0 * (c0 - o_m).dot(n_m) / 9.0);
+    let s_mir = s0.mirror(o_m, n_m).expect("mirror sphere");
+    let s_mir2 = s_mir.mirror(o_m, n_m).expect("double mirror sphere");
+
+    let cases: [(&str, &BrepSolid, Vec3, f64); 6] = [
+        ("translate", &s_tr, Vec3::new(15.0, -9.0, 9.0), r0),
+        ("rotate", &s_rot, Vec3::new(4.0, 3.0, 5.0), r0),
+        ("scale_up", &s_sc_up, Vec3::new(6.0, -6.5, 11.0), r0 * 2.5),
+        ("scale_dn", &s_sc_dn, Vec3::new(1.8, -0.2, 2.6), r0 * 0.4),
+        ("mirror", &s_mir, c_mir, r0),
+        ("mirror2", &s_mir2, c0, r0),
+    ];
+
+    for (label, sol, exp_c, exp_r) in cases {
+        let mesh = sol.triangulate(0.05).expect(label);
+        mesh.validate_closed_manifold().expect(label);
+        mesh.validate_for_stl(1e-5).expect(label);
+        for p in &mesh.positions {
+            assert!(((*p - exp_c).len() - exp_r).abs() < 1e-10 * exp_r, "{label}: vertex radius error");
+        }
+        assert_convex_outward_mesh(&mesh, exp_c);
+        let scale = exp_r / r0;
+        let exp_v = v0 * scale.powi(3);
+        let exp_a = a0 * scale.powi(2);
+        let chord_ratio = 1.0 - (0.05 / exp_r);
+        let min_v = exp_v * chord_ratio.powi(3) * (1.0 - 1e-6);
+        let min_a = exp_a * chord_ratio.powi(2) * (1.0 - 1e-6);
+        assert!(
+            mesh.signed_volume() >= min_v && mesh.signed_volume() <= exp_v * (1.0 + 1e-6),
+            "{label}: vol {} outside inscribed chordal bound [{min_v}, {exp_v}]",
+            mesh.signed_volume()
+        );
+        assert!(
+            mesh.surface_area() >= min_a && mesh.surface_area() <= exp_a * (1.0 + 1e-6),
+            "{label}: area {} outside inscribed chordal bound [{min_a}, {exp_a}]",
+            mesh.surface_area()
+        );
+
+        // P02 STEP export + real ISO 10303-21 Part-21 re-import check on every transformed sphere (including det=-1 mirror!).
+        let step_path = std::env::temp_dir().join(format!("b4_step_{label}_{}.step", std::process::id()));
+        sol.export_step(&step_path).expect("export_step");
+        let step_txt = std::fs::read_to_string(&step_path).expect("read step");
+        let _ = std::fs::remove_file(&step_path);
+        assert!(step_txt.contains("ISO-10303-21;"), "{label}: STEP header");
+        assert!(step_txt.contains("RATIONAL_B_SPLINE_SURFACE"), "{label}: STEP must export exact rational B-spline surfaces");
+        assert!(step_txt.contains("CLOSED_SHELL"), "{label}: STEP must contain CLOSED_SHELL");
+        assert!(!step_txt.contains("Transform is not regular"), "{label}: STEP transform must succeed cleanly");
+        assert_step_reimport_valid(label, &step_txt, 6, min_v, exp_v * (1.0 + 1e-6));
+
+        // P03 Snapshot round-trip preserves exact 6-face NURBS topology and outward metrics.
+        let snap = sol.to_snapshot().expect("to_snapshot");
+        let restored = BrepSolid::from_snapshot(&snap).expect("from_snapshot");
+        assert_eq!(restored.boundaries_count(), 1);
+        assert_eq!(restored.inner.boundaries()[0].len(), 6);
+        let rmesh = restored.triangulate(0.05).expect("restored mesh");
+        rmesh.validate_closed_manifold().expect("restored closed");
+        assert!((rmesh.signed_volume() - mesh.signed_volume()).abs() <= 1e-9 * exp_v);
+    }
+
+    // Combined recipe chain re-evaluates identically and leaves original s0 intact.
+    let mut chain = Recipe::new();
+    chain.add_feature(1, FeatureOp::Sphere { center: c0, radius: r0 });
+    chain.add_feature(2, FeatureOp::Translation { target_id: 1, delta: Vec3::new(12.0, -7.0, 4.0) });
+    chain.add_feature(3, FeatureOp::Mirror { target_id: 2, origin: o_m, normal: n_m });
+    let eval_chain = BrepSolid::evaluate_recipe(&chain).expect("evaluate sphere chain");
+    let cmesh = eval_chain.triangulate(0.05).expect("chain mesh");
+    cmesh.validate_closed_manifold().expect("chain closed");
+    assert!((cmesh.signed_volume() - v0).abs() <= 0.01 * v0);
+    assert!((s0.bounding_box().min.x - (c0.x - r0)).abs() < 0.05, "original s0 untouched");
+}
+
+#[test]
+fn test_brep_sphere_g04_scale_precision_and_h01_hostiles() {
+    // Below MIN_BREP_SPHERE_RADIUS -> explicit InvalidGeometry (not silent mesh proxy in B-Rep).
+    for small_r in [1e-10, 1e-6, 5e-5] {
+        assert!(BrepSolid::sphere(Vec3::ZERO, small_r).is_err(), "r={small_r} must fail B-Rep minimum");
+        let mut r = Recipe::new();
+        r.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: small_r });
+        assert!(BrepSolid::evaluate_recipe(&r).is_err());
+    }
+
+    // Boundary radius r = 1e-4 and r = 0.01 succeed cleanly.
+    for ok_r in [cadcraft_doc::solid3d::MIN_BREP_SPHERE_RADIUS, 0.01] {
+        let s = BrepSolid::sphere(Vec3::ZERO, ok_r).expect("valid B-Rep sphere");
+        let m = s.triangulate(0.05).expect("mesh");
+        m.validate_closed_manifold().expect("closed");
+        assert!(m.signed_volume() > 0.0);
+    }
+
+    // Georeferenced sphere at 1e9 with R = 10 preserves exact shifted signed volume.
+    let geo_c = Vec3::new(1e9, -2e9, 3e9);
+    let geo_s = BrepSolid::sphere(geo_c, 10.0).expect("georeferenced sphere");
+    let geo_m = geo_s.triangulate(0.05).expect("georeferenced mesh");
+    geo_m.validate_closed_manifold().expect("georeferenced closed");
+    let v_exact = (4.0 / 3.0) * std::f64::consts::PI * 1000.0;
+    assert!((geo_m.signed_volume() - v_exact).abs() <= 0.01 * v_exact);
+
+    // Hostile parameters: zero, negative, NaN, Inf, huge radius, extreme 1e17 center.
+    let bad = [
+        (Vec3::ZERO, 0.0),
+        (Vec3::ZERO, -3.0),
+        (Vec3::ZERO, f64::NAN),
+        (Vec3::ZERO, f64::INFINITY),
+        (Vec3::new(f64::NAN, 0.0, 0.0), 5.0),
+        (Vec3::new(f64::INFINITY, 0.0, 0.0), 5.0),
+        (Vec3::ZERO, 1e308),
+        (Vec3::new(1e17, 0.0, 0.0), 5.0),
+    ];
+    for (c, r) in bad {
+        assert!(BrepSolid::sphere(c, r).is_err(), "hostile sphere({c:?}, {r}) must fail");
+    }
+}
+
+#[test]
+fn test_brep_sphere_b02_drilled_and_b05_mirrored() {
+    let s = BrepSolid::sphere(Vec3::ZERO, 10.0).expect("sphere R=10");
+
+    // B02: Sphere R=10 minus vertical through-cylinder r=3, Z=[-20,20] -> V = 4*pi*(100-9)^(3/2)/3.
+    let cyl = BrepSolid::cylinder(Vec3::new(0.0, 0.0, -20.0), 3.0, 40.0, Vec3::Z).expect("drill cyl");
+    let drilled = s.subtract(&cyl, SubtractOptions::default()).expect("B02 sphere minus cyl");
+    let d_mesh = drilled.triangulate(0.05).expect("B02 mesh");
+    d_mesh.validate_closed_manifold().expect("B02 drilled sphere must be closed manifold");
+    d_mesh.validate_for_stl(1e-5).expect("B02 drilled sphere must pass STL validation");
+    let v_drilled = 4.0 * std::f64::consts::PI * (91.0_f64).powf(1.5) / 3.0;
+    assert!((d_mesh.signed_volume() - v_drilled).abs() <= 0.01 * v_drilled, "B02 vol {} vs {v_drilled}", d_mesh.signed_volume());
+    // Check cylindrical hole wall normals point INWARD toward Z axis.
+    let mut hole_tris = 0usize;
+    for (idx, tri) in d_mesh.triangles.iter().enumerate() {
+        let p0 = d_mesh.positions[tri[0]];
+        let p1 = d_mesh.positions[tri[1]];
+        let p2 = d_mesh.positions[tri[2]];
+        let c = (p0 + p1 + p2) * (1.0 / 3.0);
+        let r_xy = c.x.hypot(c.y);
+        if (r_xy - 3.0).abs() < 0.15 && c.z.abs() < 8.5 {
+            hole_tris += 1;
+            let to_axis = Vec3::new(-c.x, -c.y, 0.0).normalized();
+            assert!(d_mesh.normals[idx].dot(to_axis) > 0.9, "B02 hole wall normal must point toward axis");
+        }
+    }
+    assert!(hole_tris > 0, "expected cylindrical hole wall triangles in B02");
+
+    // B05: Mirror the drilled sphere (off-center translation + mirror + STEP export) and verify orientation & closure!
+    let shifted_drilled = drilled.translate(Vec3::new(20.0, 0.0, 0.0)).expect("shift B02");
+    let mirrored_drilled = shifted_drilled.mirror(Vec3::new(50.0, 0.0, 0.0), Vec3::X).expect("B05 mirror drilled sphere");
+    let md_mesh = mirrored_drilled.triangulate(0.05).expect("B05 mesh");
+    md_mesh.validate_closed_manifold().expect("B05 mirrored drilled sphere must be closed manifold");
+    md_mesh.validate_for_stl(1e-5).expect("B05 mirrored drilled sphere STL valid");
+    assert!((md_mesh.signed_volume() - v_drilled).abs() <= 0.01 * v_drilled);
+    let md_bb = md_mesh.bounding_box();
+    assert!((md_bb.min.x - 70.0).abs() < 0.05 && (md_bb.max.x - 90.0).abs() < 0.05, "B05 mirrored center at x=80: {md_bb:?}");
+    let step_path = std::env::temp_dir().join(format!("b4_b05_mirrored_drilled_{}.step", std::process::id()));
+    mirrored_drilled.export_step(&step_path).expect("B05 STEP export");
+    let step_txt = std::fs::read_to_string(&step_path).expect("read B05 step");
+    let _ = std::fs::remove_file(&step_path);
+    assert!(step_txt.contains("CLOSED_SHELL") && step_txt.contains("RATIONAL_B_SPLINE_SURFACE"));
+    assert_step_unique_ids("B05_mirrored_drilled", &step_txt);
+    assert!(truck_stepio::r#in::Table::from_step(&step_txt).is_some(), "B05 mirrored drilled STEP must parse cleanly with ISO 10303-21 parser");
+}
+
+fn assert_step_unique_ids(label: &str, step_txt: &str) {
+    let mut ids = HashSet::new();
+    for line in step_txt.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#')
+            && let Some((id_str, _)) = trimmed.split_once('=')
+        {
+            assert!(ids.insert(id_str.trim().to_string()), "{label}: duplicate STEP entity id {id_str}");
+        }
+    }
+    assert!(!ids.is_empty(), "{label}: STEP file has no entity instances");
+}
+
+/// Parses an exported ISO 10303-21 STEP text using `truck_stepio::r#in::Table::from_step`,
+/// converts its `CLOSED_SHELL` back to a `CompressedShell`, triangulates the re-imported shell,
+/// and verifies positive signed volume within `[min_vol, max_vol]`.
+fn assert_step_reimport_valid(label: &str, step_txt: &str, expected_faces: usize, min_vol: f64, max_vol: f64) {
+    use truck_meshalgo::prelude::{MeshableShape, MeshedShape};
+
+    assert_step_unique_ids(label, step_txt);
+    let table = truck_stepio::r#in::Table::from_step(step_txt).unwrap_or_else(|| panic!("{label}: ISO 10303-21 parse failed"));
+    let step_shell = table.shell.values().next().unwrap_or_else(|| panic!("{label}: no CLOSED_SHELL in parsed STEP table"));
+    let cshell = table.to_compressed_shell(step_shell).unwrap_or_else(|e| panic!("{label}: STEP shell conversion failed: {e:?}"));
+    assert_eq!(cshell.faces.len(), expected_faces, "{label}: STEP re-imported face count mismatch");
+    let poly = cshell.triangulation(0.05).to_polygon();
+    let positions: Vec<Vec3> = poly.positions().iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect();
+    let mut triangles = Vec::new();
+    let mut normals = Vec::new();
+    for face in poly.faces().face_iter() {
+        if face.len() == 3 {
+            let (i0, i1, i2) = (face[0].pos, face[1].pos, face[2].pos);
+            triangles.push([i0, i1, i2]);
+            normals.push((positions[i1] - positions[i0]).cross(positions[i2] - positions[i0]).normalized());
+        } else if face.len() == 4 {
+            let (i0, i1, i2, i3) = (face[0].pos, face[1].pos, face[2].pos, face[3].pos);
+            triangles.push([i0, i1, i2]);
+            triangles.push([i0, i2, i3]);
+            normals.push((positions[i1] - positions[i0]).cross(positions[i2] - positions[i0]).normalized());
+            normals.push((positions[i2] - positions[i0]).cross(positions[i3] - positions[i0]).normalized());
+        }
+    }
+    let reimported = TriangleMesh { positions, triangles, normals };
+    reimported.validate_closed_manifold().unwrap_or_else(|e| panic!("{label}: STEP re-imported mesh not closed manifold: {e}"));
+    let vol = reimported.signed_volume();
+    assert!(
+        vol >= min_vol && vol <= max_vol,
+        "{label}: STEP re-imported signed volume {vol} outside [{min_vol}, {max_vol}] (check det=-1 orientation!)"
+    );
+}
+
+#[test]
+fn test_brep_sphere_b01_box_cuts() {
+    let s = BrepSolid::sphere(Vec3::ZERO, 10.0).expect("sphere R=10");
+
+    // B01: Sphere R=10 and box cutting at z=3 (cap height h=7, V_cap = pi*49*(10 - 7/3)).
+    let box_cap = BrepSolid::box_dimensions(Vec3::new(-20.0, -20.0, 3.0), Vec3::new(40.0, 40.0, 20.0)).expect("cap box");
+    let v_cap = std::f64::consts::PI * 49.0 * (10.0 - 7.0 / 3.0);
+    let cap_and = s.intersect(&box_cap).expect("B01 cap intersect");
+    assert_eq!(cap_and.boundaries_count(), 1);
+    let cap_vol = cap_and.volume().expect("B01 cap vol");
+    assert!((cap_vol - v_cap).abs() <= 0.015 * v_cap, "B01 cap vol {cap_vol} vs {v_cap}");
+    let box_minus_s = box_cap.subtract(&s, SubtractOptions::default()).expect("B01 box minus sphere");
+    assert_eq!(box_minus_s.boundaries_count(), 1);
+    let bms_exp = 40.0 * 40.0 * 20.0 - v_cap;
+    assert!((box_minus_s.volume().expect("bms vol") - bms_exp).abs() <= 0.01 * bms_exp);
+}
+
+#[test]
+fn test_brep_sphere_b03_lens_b04_limits_and_recipe_dag_transitions() {
+    let s = BrepSolid::sphere(Vec3::ZERO, 10.0).expect("sphere R=10");
+    let v_sphere = (4.0 / 3.0) * std::f64::consts::PI * 1000.0;
+
+    // B03: Sphere-sphere lens (two R=10 separated by d=8 -> V_lens = pi*(4R+d)*(2R-d)^2/12 = 576*pi).
+    let s2 = BrepSolid::sphere(Vec3::new(8.0, 0.0, 0.0), 10.0).expect("sphere 2");
+    let lens = s.intersect(&s2).expect("B03 sphere-sphere lens");
+    let v_lens = std::f64::consts::PI * 48.0 * 144.0 / 12.0;
+    assert!((lens.volume().expect("lens vol") - v_lens).abs() <= 0.015 * v_lens);
+
+    // B04 limits: disjoint intersection -> empty solid; contained -> recoverable without panic; operands intact.
+    let s_far = BrepSolid::sphere(Vec3::new(30.0, 0.0, 0.0), 10.0).expect("disjoint sphere");
+    let inter_far = s.intersect(&s_far);
+    assert!(inter_far.is_err() || inter_far.as_ref().is_ok_and(|x| x.is_empty()), "disjoint spheres must yield empty or error");
+    let s_inner = BrepSolid::sphere(Vec3::ZERO, 3.0).expect("contained sphere");
+    let _ = s.intersect(&s_inner); // Must never panic (recoverable Ok or Err)
+    assert!((s.volume().expect("s intact") - v_sphere).abs() <= 0.01 * v_sphere);
+
+    // Recipe DAG validation: disconnected multi-root [Sphere(1), Box(2)] rejected.
+    let mut bad = Recipe::new();
+    bad.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 5.0 });
+    bad.add_feature(2, FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(5.0, 5.0, 5.0) });
+    assert!(BrepSolid::evaluate_recipe(&bad).is_err());
+
+    // Demote-then-re-promote round-trip: 10 -> 1e-10 -> 10 evaluates cleanly to exact B-Rep sphere.
+    let mut bounce = Recipe::new();
+    bounce.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 10.0 });
+    bounce.add_feature(2, FeatureOp::Scale { target_id: 1, origin: Vec3::ZERO, factor: 1e-11 });
+    bounce.add_feature(3, FeatureOp::Scale { target_id: 2, origin: Vec3::ZERO, factor: 1e11 });
+    let bounced = BrepSolid::evaluate_recipe(&bounce).expect("10 -> 1e-10 -> 10 round-trip");
+    assert!((bounced.volume().expect("bounced vol") - v_sphere).abs() <= 0.01 * v_sphere);
+
+    // Promoted tiny sphere feeds a boolean cleanly: Sphere(1e-10) -> Scale(1e11) -> Subtract(Cylinder).
+    let mut prom_bool = Recipe::new();
+    prom_bool.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1e-10 });
+    prom_bool.add_feature(2, FeatureOp::Scale { target_id: 1, origin: Vec3::ZERO, factor: 1e11 });
+    prom_bool.add_feature(3, FeatureOp::Cylinder { center: Vec3::new(0.0, 0.0, -20.0), radius: 3.0, height: 40.0, axis: Vec3::Z });
+    prom_bool.add_feature(4, FeatureOp::Boolean { kind: BooleanKind::Difference, target_id: 2, tool_id: 3, oversized: false });
+    let drilled_prom = BrepSolid::evaluate_recipe(&prom_bool).expect("promoted tiny sphere boolean");
+    let v_drilled = 4.0 * std::f64::consts::PI * (91.0_f64).powf(1.5) / 3.0;
+    assert!((drilled_prom.volume().expect("drilled promoted vol") - v_drilled).abs() <= 0.01 * v_drilled);
+}
+
+#[test]
+fn test_validate_closed_manifold_order_invariant_across_quantization_boundary() {
+    // Construct a closed unit cube whose split seam vertices differ by 1e-9 (<< axis_tol = 1e-6)
+    // and sit at arbitrary offsets that would straddle a single-grid `.round()` cell wall under
+    // different `origin_ref` choices. 27-neighbor exact-distance seam welding must accept every
+    // cyclic vertex/triangle permutation while still rejecting a genuinely open cube.
+    let cube = BrepSolid::box_dimensions(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).expect("cube");
+    let base = cube.triangulate(0.05).expect("mesh");
+    assert_eq!(base.triangles.len(), 12);
+
+    // Duplicate all triangle vertices so each face has independent vertex indices, then perturb
+    // every duplicate on face >= 1 by 1e-9 along X/Y/Z so Pass 2 exact bit equality misses and
+    // Pass 3 seam welding is exercised across shifting `origin_ref` positions.
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    let mut normals = Vec::new();
+    for (ti, tri) in base.triangles.iter().enumerate() {
+        let base_idx = positions.len();
+        let jitter = if ti % 2 == 0 { 0.0 } else { 1e-9 };
+        for &vi in tri {
+            let p = base.positions[vi];
+            positions.push(Vec3::new(p.x + jitter, p.y - jitter, p.z + 0.5 * jitter));
+        }
+        triangles.push([base_idx, base_idx + 1, base_idx + 2]);
+        normals.push(base.normals[ti]);
+    }
+    for shift in 0..triangles.len() {
+        let mut rot_tris = triangles.clone();
+        rot_tris.rotate_left(shift);
+        let mut rot_pos = positions.clone();
+        rot_pos.rotate_left(shift * 3);
+        let mapped_tris: Vec<[usize; 3]> = (0..rot_tris.len()).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect();
+        let mesh = TriangleMesh { positions: rot_pos, triangles: mapped_tris, normals: normals.clone() };
+        let rep = mesh.validate_closed_manifold().expect("sub-tolerance seam must weld deterministically regardless of origin_ref");
+        assert_eq!(rep.open_edges, 0);
+        assert_eq!(rep.unique_vertex_count, 8);
+    }
+
+    // Removing one triangle must still be rejected as open.
+    let mut open = TriangleMesh { positions, triangles, normals };
+    open.triangles.pop();
+    assert!(open.validate_closed_manifold().is_err());
+
+    // Codex Finding 1 regression: 4-face tetrahedron with 3 corner samples
+    // A=(0,0,0), B=(0.75e-6,0,0), C=(1.5e-6,0,0) (tol_x = 1e-6): |A-B|<=tol and |B-C|<=tol
+    // but |A-C|=1.5e-6 > tol. Every one of the 24 face permutations must agree (rejecting the
+    // over-diameter cluster deterministically), while a tightened 3-sample corner within tol
+    // (0, 0.4e-6, 0.8e-6) must accept all 24 permutations with 4 canonical vertices.
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let build_tet = |a: Vec3, b: Vec3, c: Vec3, order: [usize; 4]| -> TriangleMesh {
+        let faces = [[a, y, x], [b, x, z], [c, z, y], [x, y, z]];
+        let mut pos = Vec::with_capacity(12);
+        let mut tris = Vec::with_capacity(4);
+        let mut norms = Vec::with_capacity(4);
+        for (idx, &fi) in order.iter().enumerate() {
+            let [p0, p1, p2] = faces[fi];
+            pos.push(p0);
+            pos.push(p1);
+            pos.push(p2);
+            tris.push([idx * 3, idx * 3 + 1, idx * 3 + 2]);
+            norms.push((p1 - p0).cross(p2 - p0).normalized());
+        }
+        TriangleMesh { positions: pos, triangles: tris, normals: norms }
+    };
+
+    let mut perms = Vec::with_capacity(24);
+    for i in 0..4 {
+        for j in 0..4 {
+            if j == i {
+                continue;
+            }
+            for k in 0..4 {
+                if k == i || k == j {
+                    continue;
+                }
+                let l = 6 - i - j - k;
+                perms.push([i, j, k, l]);
+            }
+        }
+    }
+    assert_eq!(perms.len(), 24);
+
+    let amb_a = Vec3::ZERO;
+    let amb_b = Vec3::new(0.75e-6, 0.0, 0.0);
+    let amb_c = Vec3::new(1.5e-6, 0.0, 0.0);
+    for &perm in &perms {
+        let tet = build_tet(amb_a, amb_b, amb_c, perm);
+        assert!(
+            tet.validate_closed_manifold().is_err(),
+            "over-diameter corner cluster (1.5e-6 > 1e-6) must fail deterministically for perm {perm:?}"
+        );
+    }
+
+    let ok_a = Vec3::ZERO;
+    let ok_b = Vec3::new(0.4e-6, 0.0, 0.0);
+    let ok_c = Vec3::new(0.8e-6, 0.0, 0.0);
+    for &perm in &perms {
+        let tet = build_tet(ok_a, ok_b, ok_c, perm);
+        let rep = tet.validate_closed_manifold().unwrap_or_else(|e| panic!("within-tolerance corner cluster must weld for perm {perm:?}: {e}"));
+        assert_eq!(rep.unique_vertex_count, 4);
+        assert_eq!(rep.open_edges, 0);
+    }
+
+    // Codex Round-2 Finding 1 regression: exact IEEE-754 f64 pair whose distance <= tol_x yet
+    // whose naive `floor((v - bb.min) / tol_x)` values differed by 2 cells (`903910` vs `903912`).
+    let min_x = -0.432_892_114_416_956_5_f64;
+    let max_x = 0.512_229_413_135_739_8_f64;
+    let px = 0.421_413_630_674_728_65_f64;
+    let qx = 0.421_414_575_796_256_2_f64;
+    let tol_expected = (max_x - min_x) * 1e-6;
+    assert!((qx - px) <= tol_expected, "pair must satisfy qx - px <= tol_x");
+    let r2_a = Vec3::new(px, 0.0, 0.0);
+    let r2_b = Vec3::new(qx, 0.0, 0.0);
+    let r2_x = Vec3::new(min_x, 0.0, 0.0);
+    let r2_y = Vec3::new(max_x, 1.0, 0.0);
+    let r2_z = Vec3::new(max_x, 0.0, 1.0);
+    let r2_faces = [[r2_a, r2_x, r2_y], [r2_b, r2_z, r2_x], [r2_a, r2_y, r2_z], [r2_x, r2_z, r2_y]];
+    let mut r2_pos = Vec::with_capacity(12);
+    let mut r2_tris = Vec::with_capacity(4);
+    let mut r2_norms = Vec::with_capacity(4);
+    for (idx, &[p0, p1, p2]) in r2_faces.iter().enumerate() {
+        r2_pos.push(p0);
+        r2_pos.push(p1);
+        r2_pos.push(p2);
+        r2_tris.push([idx * 3, idx * 3 + 1, idx * 3 + 2]);
+        r2_norms.push((p1 - p0).cross(p2 - p0).normalized());
+    }
+    let r2_mesh = TriangleMesh { positions: r2_pos, triangles: r2_tris, normals: r2_norms };
+    let r2_rep = r2_mesh.validate_closed_manifold().expect("f64 cell-rounding boundary seam pair <= tol_x must weld");
+    assert_eq!(r2_rep.unique_vertex_count, 4);
+    assert_eq!(r2_rep.open_edges, 0);
+}
+
+#[test]
+fn test_brep_sphere_recipe_rejects_collapsed_transforms_direct_and_in_boolean() {
+    // Codex Finding 2 regression: pure sphere transforms whose destination center breaks f64 ULP
+    // conditioning must be rejected explicitly by `Recipe::evaluate()` (both directly and when
+    // feeding subsequent scale or boolean ops) instead of silently dropping analytic tracking.
+    let mut r_tr = Recipe::new();
+    r_tr.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_tr.add_feature(2, FeatureOp::Translation { target_id: 1, delta: Vec3::new(1e17, 0.0, 0.0) });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_tr), Err(BrepError::InvalidGeometry(_))));
+
+    let mut r_tr_scale = r_tr.clone();
+    r_tr_scale.add_feature(3, FeatureOp::Scale { target_id: 2, origin: Vec3::new(1e17, 0.0, 0.0), factor: 2.0 });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_tr_scale), Err(BrepError::InvalidGeometry(_))));
+
+    let mut r_tr_bool = r_tr;
+    r_tr_bool.add_feature(3, FeatureOp::Box { origin: Vec3::new(1e17, 0.0, 0.0), size: Vec3::new(10.0, 10.0, 10.0) });
+    r_tr_bool.add_feature(4, FeatureOp::Boolean { kind: BooleanKind::Difference, target_id: 2, tool_id: 3, oversized: false });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_tr_bool), Err(BrepError::InvalidGeometry(_))));
+
+    let mut r_rot = Recipe::new();
+    r_rot.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_rot.add_feature(2, FeatureOp::Rotation { target_id: 1, origin: Vec3::new(1e17, 0.0, 0.0), axis: Vec3::Z, angle: std::f64::consts::PI });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_rot), Err(BrepError::InvalidGeometry(_))));
+
+    let mut r_mir = Recipe::new();
+    r_mir.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_mir.add_feature(2, FeatureOp::Mirror { target_id: 1, origin: Vec3::new(1e17, 0.0, 0.0), normal: Vec3::X });
+    assert!(matches!(BrepSolid::evaluate_recipe(&r_mir), Err(BrepError::InvalidGeometry(_))));
+
+    // Codex Round-2 Finding 2 regression: effective-zero rotation (`|eff_angle| <= 1e-15`) and
+    // effective-unit scale (`|factor - 1| <= 1e-15`) about a huge pivot (1e17, 0, 0) are no-ops
+    // in B-Rep; analytic sphere tracking and subsequent demote/re-promote MUST stay at origin
+    // instead of drifting to y ~= -100.
+    let mut r_noop_rot = Recipe::new();
+    r_noop_rot.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_noop_rot.add_feature(2, FeatureOp::Rotation { target_id: 1, origin: Vec3::new(1e17, 0.0, 0.0), axis: Vec3::Z, angle: 1e-15 });
+    r_noop_rot.add_feature(3, FeatureOp::Scale { target_id: 2, origin: Vec3::ZERO, factor: 1e-10 });
+    r_noop_rot.add_feature(4, FeatureOp::Scale { target_id: 3, origin: Vec3::ZERO, factor: 1e10 });
+    let doc_rot = cadcraft_doc::Solid3d::new(r_noop_rot.clone());
+    let (c_rot, rad_rot) = doc_rot.evaluated_sphere_params().expect("noop rot analytic params");
+    assert!(c_rot.len() < 1e-12 && (rad_rot - 1.0).abs() < 1e-12, "noop rot drifted analytic params: ({c_rot:?}, {rad_rot})");
+    let eval_rot = BrepSolid::evaluate_recipe(&r_noop_rot).expect("noop rot + demote + re-promote");
+    let bb_rot = eval_rot.triangulate(0.05).expect("mesh noop rot").bounding_box();
+    assert!(bb_rot.center().len() < 1e-9, "noop rot B-Rep center drifted to {:?}", bb_rot.center());
+
+    let mut r_noop_scale = Recipe::new();
+    r_noop_scale.add_feature(1, FeatureOp::Sphere { center: Vec3::ZERO, radius: 1.0 });
+    r_noop_scale.add_feature(2, FeatureOp::Scale { target_id: 1, origin: Vec3::new(1e17, 0.0, 0.0), factor: 1.0 + 5e-16 });
+    r_noop_scale.add_feature(3, FeatureOp::Scale { target_id: 2, origin: Vec3::ZERO, factor: 1e-10 });
+    r_noop_scale.add_feature(4, FeatureOp::Scale { target_id: 3, origin: Vec3::ZERO, factor: 1e10 });
+    let doc_sc = cadcraft_doc::Solid3d::new(r_noop_scale.clone());
+    let (c_sc, rad_sc) = doc_sc.evaluated_sphere_params().expect("noop scale analytic params");
+    assert!(c_sc.len() < 1e-12 && (rad_sc - 1.0).abs() < 1e-12, "noop scale drifted analytic params: ({c_sc:?}, {rad_sc})");
+    let eval_sc = BrepSolid::evaluate_recipe(&r_noop_scale).expect("noop scale + demote + re-promote");
+    let bb_sc = eval_sc.triangulate(0.05).expect("mesh noop scale").bounding_box();
+    assert!(bb_sc.center().len() < 1e-9, "noop scale B-Rep center drifted to {:?}", bb_sc.center());
+}
+
+#[test]
+fn test_brep_sphere_scale_bounded_display_and_metrics() {
+    for &r in &[10.0_f64, 100.0, 500.0, 2000.0, 10_000.0] {
+        let s = BrepSolid::sphere(Vec3::ZERO, r).expect("sphere B-Rep");
+        let tol = s.display_tolerance();
+        let mesh = s.triangulate(tol).expect("display tessellation");
+        mesh.validate_closed_manifold().expect("display mesh must be closed manifold");
+        assert!(
+            mesh.triangles.len() <= 6000,
+            "display tessellation for R={r} must remain O(1) bounded, got {} triangles (tol={tol})",
+            mesh.triangles.len()
+        );
+        let (vol, area, bb) = s.metrics().expect("single-pass metrics");
+        let exp_v = (4.0 / 3.0) * std::f64::consts::PI * r * r * r;
+        let exp_a = 4.0 * std::f64::consts::PI * r * r;
+        assert!((vol - exp_v).abs() / exp_v < 0.006, "R={r} volume mismatch: got {vol}, exp {exp_v}");
+        assert!((area - exp_a).abs() / exp_a < 0.006, "R={r} area mismatch: got {area}, exp {exp_a}");
+        assert!((bb.min.x + r).abs() < r * 0.02 && (bb.max.x - r).abs() < r * 0.02, "R={r} bbox mismatch: {bb:?}");
+    }
+
+    // Explicit fine tessellation (used by STL export) must still honor caller-requested tolerance.
+    let s10 = BrepSolid::sphere(Vec3::ZERO, 10.0).expect("R=10 sphere");
+    let coarse = s10.triangulate(0.05).expect("0.05 mesh");
+    let fine = s10.triangulate(0.02).expect("0.02 mesh");
+    assert!(
+        fine.triangles.len() > coarse.triangles.len(),
+        "explicit fine tolerance 0.02 must still refine beyond 0.05 ({} vs {})",
+        fine.triangles.len(),
+        coarse.triangles.len()
+    );
+}
+
+#[test]
+fn test_brep_boolean_recipe_cache_reuses_prefix_deterministically() {
+    let mut r_sub = Recipe::new();
+    r_sub.add_feature(1, FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(20.0, 20.0, 20.0) });
+    r_sub.add_feature(2, FeatureOp::Box { origin: Vec3::new(5.0, 5.0, -5.0), size: Vec3::new(10.0, 10.0, 30.0) });
+    r_sub.add_feature(3, FeatureOp::Boolean { kind: BooleanKind::Difference, target_id: 1, tool_id: 2, oversized: true });
+
+    let a = BrepSolid::evaluate_recipe(&r_sub).expect("first boolean eval");
+    let b = BrepSolid::evaluate_recipe(&r_sub).expect("cached boolean eval");
+    let (va, aa, _) = a.metrics().expect("metrics a");
+    let (vb, ab, _) = b.metrics().expect("metrics b");
+    assert!((va - vb).abs() < 1e-9 && (aa - ab).abs() < 1e-9, "cached boolean diverged: ({va},{aa}) vs ({vb},{ab})");
+
+    // Downstream transform recipe reuses the cached boolean prefix and mirrors deterministically.
+    let mut r_mir = r_sub.clone();
+    r_mir.add_feature(4, FeatureOp::Mirror { target_id: 3, origin: Vec3::new(30.0, 0.0, 0.0), normal: Vec3::X });
+    let m = BrepSolid::evaluate_recipe(&r_mir).expect("mirrored boolean via cached prefix");
+    let (vm, am, bb_m) = m.metrics().expect("metrics mirrored");
+    assert!((vm - va).abs() < 1e-6 && (am - aa).abs() < 1e-6, "mirrored metrics mismatch");
+    assert!((bb_m.min.x - 40.0).abs() < 0.2 && (bb_m.max.x - 60.0).abs() < 0.2, "mirrored bbox wrong: {bb_m:?}");
+}
+
+#[test]
+fn test_brep_curvature_scale_rotation_axial_and_mixed_scale_boolean_precision() {
+    // 1. Rotation invariance on R=10 sphere (45 deg Z and oblique 3D rotation preserve exact 0.05 floor).
+    let s10 = BrepSolid::sphere(Vec3::ZERO, 10.0).expect("R=10 sphere");
+    let s10_rot45 = s10.rotate(Vec3::ZERO, Vec3::Z, std::f64::consts::FRAC_PI_4).expect("rot 45 Z");
+    let s10_oblique = s10.rotate(Vec3::new(100.0, -50.0, 25.0), Vec3::new(1.0, 2.0, 3.0), 1.1).expect("oblique rot");
+    assert!((s10.curved_characteristic_scale() - 10.0).abs() < 1e-6, "aligned R=10 scale");
+    assert!((s10_rot45.curved_characteristic_scale() - 10.0).abs() < 1e-6, "rot45 R=10 scale");
+    assert!((s10_oblique.curved_characteristic_scale() - 10.0).abs() < 1e-6, "oblique R=10 scale");
+    assert_eq!(s10.display_tolerance(), 0.05);
+    assert_eq!(s10_rot45.display_tolerance(), 0.05);
+    assert_eq!(s10_oblique.display_tolerance(), 0.05);
+
+    // 2. Axial-length invariance on tall thin cylinder (R=1, H=10_000): straight generatrix must not inflate scale.
+    let tall_cyl = BrepSolid::cylinder(Vec3::ZERO, 1.0, 10_000.0, Vec3::Z).expect("tall thin cylinder");
+    let cyl_scale = tall_cyl.curved_characteristic_scale();
+    assert!((cyl_scale - 1.0).abs() < 0.05, "tall thin cylinder scale must match R=1, got {cyl_scale}");
+    assert_eq!(tall_cyl.display_tolerance(), 0.05, "tall thin cylinder display tolerance must stay 0.05");
+    let cyl_100 = BrepSolid::cylinder(Vec3::ZERO, 1.0, 100.0, Vec3::Z).expect("R=1 H=100 cylinder");
+    assert!((cyl_100.curved_characteristic_scale() - 1.0).abs() < 0.05);
+    let (cyl_vol, _, cyl_bb) = cyl_100.metrics().expect("R=1 H=100 cylinder metrics");
+    let exp_cyl_vol = std::f64::consts::PI * 1.0 * 1.0 * 100.0;
+    assert!((cyl_vol - exp_cyl_vol).abs() / exp_cyl_vol < 0.02, "cylinder vol mismatch: {cyl_vol} vs {exp_cyl_vol}");
+    assert!((cyl_bb.max.z - 100.0).abs() < 0.2 && (cyl_bb.max.x - 1.0).abs() < 0.05);
+
+    // 3. Explicit SubtractOptions { tolerance: 0.02 } contract on boxes and mixed-scale detail cut
+    // (plate 200x200x20 minus small 2x2x30 slot, plus plate 100x100x20 minus r=2 cylinder) must keep
+    // the small feature present and accurately represented in both metrics and STL.
+    let big_plate = BrepSolid::box_dimensions(Vec3::new(-100.0, -100.0, 0.0), Vec3::new(200.0, 200.0, 20.0)).expect("big plate");
+    let small_slot = BrepSolid::box_dimensions(Vec3::new(-1.0, -1.0, -5.0), Vec3::new(2.0, 2.0, 30.0)).expect("small 2x2 slot");
+    let slotted = big_plate.subtract(&small_slot, SubtractOptions { tolerance: 0.02 }).expect("box subtract at 0.02");
+    let slotted_mesh = slotted.triangulate(0.02).expect("triangulate slotted plate at 0.02");
+    slotted_mesh.validate_closed_manifold().expect("slotted plate must be watertight");
+    slotted_mesh.validate_for_stl(1e-5).expect("slotted plate must be STL-valid");
+    let exp_slot_vol = 200.0 * 200.0 * 20.0 - 2.0 * 2.0 * 20.0;
+    let slot_vol = slotted_mesh.signed_volume();
+    assert!((slot_vol - exp_slot_vol).abs() < 1.0, "mixed-scale 2x2 slot volume lost: got {slot_vol}, exp {exp_slot_vol} (undrilled=800_000)");
+    let slot_stl = slotted_mesh.to_stl_binary_bytes().expect("slotted STL binary bytes");
+    assert_eq!(slot_stl.len(), 84 + 50 * slotted_mesh.triangles.len());
+
+    let plate100 = BrepSolid::box_dimensions(Vec3::new(-50.0, -50.0, 0.0), Vec3::new(100.0, 100.0, 20.0)).expect("plate 100");
+    let small_drill = BrepSolid::cylinder(Vec3::new(0.0, 0.0, -5.0), 2.0, 30.0, Vec3::Z).expect("small r=2 drill");
+    let drilled = plate100.subtract(&small_drill, SubtractOptions::default()).expect("mixed-scale cyl subtract");
+    let drilled_mesh = drilled.triangulate(0.05).expect("triangulate mixed-scale drilled plate");
+    drilled_mesh.validate_closed_manifold().expect("mixed-scale drilled plate must be watertight");
+    drilled_mesh.validate_for_stl(1e-5).expect("mixed-scale drilled plate must be STL-valid");
+    let exp_plate_vol = 100.0 * 100.0 * 20.0 - std::f64::consts::PI * 4.0 * 20.0;
+    let drilled_vol = drilled_mesh.signed_volume();
+    assert!(
+        (drilled_vol - exp_plate_vol).abs() < 15.0,
+        "mixed-scale r=2 drill volume lost or inaccurate: got {drilled_vol}, exp {exp_plate_vol} (undrilled=200_000)"
+    );
+    let stl_bytes = drilled_mesh.to_stl_binary_bytes().expect("STL binary bytes");
+    assert_eq!(stl_bytes.len(), 84 + 50 * drilled_mesh.triangles.len());
+}

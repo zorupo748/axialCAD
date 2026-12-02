@@ -30,6 +30,14 @@ use serde::{Deserialize, Serialize};
 /// Current persistent schema version for 3D solids.
 pub const SOLID3D_SCHEMA_VERSION: u32 = 1;
 
+/// Minimum sphere radius (in drawing units) evaluated through the B-Rep NURBS kernel (`100×` above
+/// the kernel's `1e-6` geometric coincidence tolerance to prevent NURBS corner/edge collapse).
+/// This is an axialCAD sphere-domain policy rather than a universal kernel tolerance: spheres
+/// strictly smaller than this threshold (e.g. `r = 1e-10`) remain editable as outward-oriented mesh
+/// proxies while returning an explicit typed error from B-Rep-only operations (`query.metrics`,
+/// booleans, STL, STEP).
+pub const MIN_BREP_SPHERE_RADIUS: f64 = 1e-4;
+
 /// Type of boolean combination between 3D solids.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BooleanKind {
@@ -361,36 +369,64 @@ impl Solid3d {
         true
     }
 
-    /// Whether the recipe is non-empty, has strictly unique feature IDs, and every antecedent
-    /// feature reference points to an earlier feature ID.
+    /// Whether the recipe is non-empty, has strictly unique feature IDs, every antecedent feature
+    /// reference points to an earlier feature ID, every feature is reachable from the final
+    /// feature (no disconnected multi-root graphs), and primitive parameters are valid.
     pub fn has_valid_recipe_references(&self) -> bool {
         if self.recipe.features.is_empty() {
             return false;
         }
         let mut seen = std::collections::HashSet::with_capacity(self.recipe.features.len());
+        let mut deps: std::collections::HashMap<u64, (Option<u64>, Option<u64>)> =
+            std::collections::HashMap::with_capacity(self.recipe.features.len());
         for node in &self.recipe.features {
-            let valid = match &node.op {
-                FeatureOp::Box { .. } | FeatureOp::Cylinder { .. } | FeatureOp::Sphere { .. } | FeatureOp::Extrusion { .. } => true,
-                FeatureOp::Translation { target_id, .. } | FeatureOp::Rotation { target_id, .. } => seen.contains(target_id),
+            let (valid, d1, d2) = match &node.op {
+                FeatureOp::Box { .. } | FeatureOp::Cylinder { .. } | FeatureOp::Extrusion { .. } => (true, None, None),
+                FeatureOp::Sphere { center, radius } => (center.is_finite() && radius.is_finite() && *radius > 0.0, None, None),
+                FeatureOp::Translation { target_id, .. } | FeatureOp::Rotation { target_id, .. } => {
+                    (seen.contains(target_id), Some(*target_id), None)
+                }
                 FeatureOp::Scale { target_id, origin, factor } => {
-                    seen.contains(target_id) && origin.is_finite() && factor.is_finite() && *factor > 0.0
+                    (seen.contains(target_id) && origin.is_finite() && factor.is_finite() && *factor > 0.0, Some(*target_id), None)
                 }
                 FeatureOp::Mirror { target_id, origin, normal } => {
-                    seen.contains(target_id) && origin.is_finite() && normalize_mirror_normal(*normal).is_some()
+                    (seen.contains(target_id) && origin.is_finite() && normalize_mirror_normal(*normal).is_some(), Some(*target_id), None)
                 }
-                FeatureOp::Boolean { target_id, tool_id, .. } => seen.contains(target_id) && seen.contains(tool_id),
+                FeatureOp::Boolean { target_id, tool_id, .. } => {
+                    (seen.contains(target_id) && seen.contains(tool_id), Some(*target_id), Some(*tool_id))
+                }
             };
             if !valid || !seen.insert(node.id) {
                 return false;
             }
+            deps.insert(node.id, (d1, d2));
         }
-        true
+
+        // Verify all nodes are reachable from the final feature (rejects disconnected hybrid graphs
+        // such as `[Sphere(1), Box(2)]` while allowing connected booleans `[Sphere(1), Box(2), Boolean(3)]`).
+        let Some(last_id) = self.recipe.features.last().map(|f| f.id) else {
+            return false;
+        };
+        let mut reachable = std::collections::HashSet::with_capacity(self.recipe.features.len());
+        let mut stack = vec![last_id];
+        while let Some(id) = stack.pop() {
+            if reachable.insert(id)
+                && let Some(&(d1, d2)) = deps.get(&id)
+            {
+                if let Some(a) = d1 {
+                    stack.push(a);
+                }
+                if let Some(b) = d2 {
+                    stack.push(b);
+                }
+            }
+        }
+        reachable.len() == self.recipe.features.len()
     }
 
-    /// Whether this solid's recipe is a valid mesh-only sphere root followed strictly by a chain of
-    /// rigid, mirror, or positive uniform scale transforms (`Translation` / `Rotation` / `Scale` /
-    /// `Mirror`) targeting the preceding feature.
-    pub fn is_mesh_only_sphere(&self) -> bool {
+    /// Whether this solid's recipe is a pure sphere transform chain (`Sphere` followed strictly by
+    /// `Translation` / `Rotation` / `Scale` / `Mirror` targeting the preceding feature).
+    pub fn is_sphere_transform_chain(&self) -> bool {
         if !self.has_valid_recipe_references() {
             return false;
         }
@@ -425,13 +461,28 @@ impl Solid3d {
         true
     }
 
-    /// Whether this solid's recipe is a valid B-Rep recipe evaluated through the kernel.
+    /// Whether this solid is a sub-kernel mesh-only sphere proxy (a pure sphere transform chain
+    /// whose final evaluated radius is strictly smaller than [`MIN_BREP_SPHERE_RADIUS`]).
+    /// Ordinary spheres (`radius >= MIN_BREP_SPHERE_RADIUS`) are evaluated through the exact B-Rep
+    /// NURBS kernel instead.
+    pub fn is_mesh_only_sphere(&self) -> bool {
+        self.evaluated_sphere_params().is_some_and(|(_, radius)| radius < MIN_BREP_SPHERE_RADIUS)
+    }
+
+    /// Whether this solid's recipe is evaluated through the B-Rep kernel (including ordinary B-Rep
+    /// spheres with `radius >= MIN_BREP_SPHERE_RADIUS` and booleans involving spheres).
     pub fn uses_brep_evaluation(&self) -> bool {
-        self.has_valid_recipe_references() && !self.recipe.features.iter().any(|f| matches!(f.op, FeatureOp::Sphere { .. }))
+        if !self.has_valid_recipe_references() {
+            return false;
+        }
+        if self.is_sphere_transform_chain() {
+            return self.evaluated_sphere_params().is_some_and(|(_, radius)| radius >= MIN_BREP_SPHERE_RADIUS);
+        }
+        true
     }
 
     /// Whether this solid's recipe is supported by either B-Rep kernel evaluation or the
-    /// mesh-only sphere pipeline (excluding invalid hybrid Sphere+primitive histories).
+    /// sub-kernel sphere proxy pipeline.
     pub fn has_evaluable_recipe(&self) -> bool {
         self.uses_brep_evaluation() || self.is_mesh_only_sphere()
     }
@@ -595,11 +646,10 @@ impl Solid3d {
             return false;
         };
 
-        // For mesh-only sphere solids, evaluate the analytic recipe sphere parameters first so
-        // legacy inward caches, mismatched-radius caches, and incomplete face stubs are repaired
-        // cleanly without false rejection against stale cached bounds, while still enforcing
-        // coordinate ULP conditioning on the destination sphere.
-        if self.is_mesh_only_sphere() {
+        // For pure sphere transform chains, evaluate the analytic recipe sphere parameters first so
+        // preview and sub-kernel proxies repair legacy inward caches, mismatched-radius caches, and
+        // incomplete face stubs cleanly while still enforcing ULP conditioning on the destination.
+        if self.is_sphere_transform_chain() {
             let Some((orig_center, radius)) = self.evaluated_sphere_params() else {
                 return false;
             };
@@ -681,11 +731,11 @@ impl Solid3d {
         true
     }
 
-    /// If this solid is a valid mesh-only sphere chain (`Sphere` followed strictly by
+    /// If this solid is a pure sphere transform chain (`Sphere` followed strictly by
     /// `Translation` / `Rotation` / `Scale` / `Mirror`), analytically evaluate its current
     /// `(center, radius)` in WCS. Returns `None` for non-sphere recipes or on overflow/collapse.
     pub fn evaluated_sphere_params(&self) -> Option<(Vec3, f64)> {
-        if !self.is_mesh_only_sphere() {
+        if !self.is_sphere_transform_chain() {
             return None;
         }
         let FeatureOp::Sphere { mut center, mut radius } = self.recipe.features.first()?.op else {
@@ -707,15 +757,20 @@ impl Solid3d {
                     if !origin.is_finite() || !axis.is_finite() || !angle.is_finite() || !axis_len.is_finite() || axis_len <= 1e-12 {
                         return None;
                     }
-                    let unit_axis = axis * (1.0 / axis_len);
-                    center = rotate_point_around_axis(center, origin, unit_axis, normalize_rotation_angle(angle));
+                    let eff = normalize_rotation_angle(angle);
+                    if eff.abs() > 1e-15 {
+                        let unit_axis = axis * (1.0 / axis_len);
+                        center = rotate_point_around_axis(center, origin, unit_axis, eff);
+                    }
                 }
                 FeatureOp::Scale { origin, factor, .. } => {
                     if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
                         return None;
                     }
-                    center = scale_point_about(center, origin, factor);
-                    radius *= factor;
+                    if (factor - 1.0).abs() > 1e-15 {
+                        center = scale_point_about(center, origin, factor);
+                        radius *= factor;
+                    }
                 }
                 FeatureOp::Mirror { origin, normal, .. } => {
                     let unit_normal = normalize_mirror_normal(normal)?;

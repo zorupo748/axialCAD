@@ -314,7 +314,7 @@ fn sphere_ordinary_and_tiny_scale_preserve_evaluated_geometry() {
     s.execute("solid.scale", &json!({ "handle": hex, "origin": [4.0, 2.0, 10.0], "factor": 2.0 })).expect("scale sphere");
     let scaled = get_solid(&s, h);
     assert_eq!(scaled.status, Solid3dStatus::Evaluated);
-    assert!(scaled.is_mesh_only_sphere());
+    assert!(scaled.uses_brep_evaluation(), "ordinary scaled sphere (r=6) must use B-Rep evaluation");
     assert!(!scaled.faces.is_empty());
     let exp_center = Vec3::new(0.0, 6.0, 2.0);
     for f in &scaled.faces {
@@ -325,7 +325,16 @@ fn sphere_ordinary_and_tiny_scale_preserve_evaluated_geometry() {
     }
     assert_bbox_near(scaled.bbox, [-6.0, 0.0, -4.0], [6.0, 12.0, 8.0], 1e-7);
     let area_after = faces_surface_area(&scaled);
-    assert!((area_after / area_before - 4.0).abs() <= 1e-8 * 4.0, "sphere proxy area ratio must be 4, got {}", area_after / area_before);
+    assert!(
+        (area_after / area_before - 4.0).abs() <= 0.02 * 4.0,
+        "B-Rep sphere area ratio must be ~4 within chordal tolerance, got {}",
+        area_after / area_before
+    );
+    let metrics = s.execute("query.metrics", &json!({ "handle": hex })).expect("metrics on B-Rep sphere");
+    let v_exp = (4.0 / 3.0) * std::f64::consts::PI * 216.0;
+    let a_exp = 4.0 * std::f64::consts::PI * 36.0;
+    assert!((metrics["volume"].as_f64().unwrap() - v_exp).abs() <= 0.01 * v_exp);
+    assert!((metrics["surface_area"].as_f64().unwrap() - a_exp).abs() <= 0.01 * a_exp);
 
     // C12: tiny valid sphere center (1e-9,0,0), r=1e-10, s=0.4 about origin -> center (4e-10,0,0), r'=4e-11.
     let tiny_res = s.execute("solid.sphere", &json!({ "center": [1e-9, 0.0, 0.0], "radius": 1e-10 })).expect("tiny sphere");

@@ -180,7 +180,10 @@ fn run_cylinder(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_sphere(s: &mut Session, p: &Value) -> Result<Value> {
-    let center = p.get("center").and_then(parse_vec3).unwrap_or(Vec3::ZERO);
+    let center = match p.get("center") {
+        None => Vec3::ZERO,
+        Some(v) => parse_vec3_exact(v).ok_or_else(|| bad("sphere", "`center` must be [x, y, z] with 3 finite numbers"))?,
+    };
     let radius = p
         .get("radius")
         .and_then(Value::as_f64)
@@ -214,8 +217,20 @@ fn create_and_add_cylinder(s: &mut Session, center: Vec3, radius: f64, height: f
 }
 
 fn create_and_add_sphere(s: &mut Session, center: Vec3, radius: f64) -> Result<Handle> {
+    if !cadcraft_doc::solid3d::sphere_params_conditioned(center, radius) {
+        return Err(bad("sphere", "sphere center and radius must be finite, positive, and well-conditioned"));
+    }
     let mut recipe = Recipe::new();
     recipe.add_feature(1, FeatureOp::Sphere { center, radius });
+
+    if radius >= cadcraft_doc::solid3d::MIN_BREP_SPHERE_RADIUS {
+        let evaluated = BrepSolid::evaluate_recipe(&recipe).map_err(|e| bad("sphere", format!("evaluation failed: {e}")))?;
+        let mesh = triangulate_closed_manifold(&evaluated, "sphere", "sphere")?;
+        let bbox = mesh.bounding_box();
+        let faces = mesh.to_face3d_mesh();
+        let solid = Solid3d::with_faces(recipe, bbox, faces);
+        return s.add_entity(EntityKind::Solid3d(solid));
+    }
 
     let r_vec = Vec3::new(radius, radius, radius);
     let bbox = Bounds3::new(center - r_vec, center + r_vec);
@@ -618,6 +633,35 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// Tessellate an evaluated B-Rep solid and require strict closed-manifold validation (`0` open
+/// edges, `0` non-manifold edges, `0` degenerate faces, consistent outward orientation, positive
+/// signed volume). Uses the solid's scale-bounded `display_tolerance()` (`0.05` for `R <= 14` and
+/// planar solids, scaling proportionally on large curved solids so display/DXF caches stay O(1)).
+/// For boolean trim shells where the finest step triggers CDT seam cracks, falls back strictly to
+/// coarser multiples (`2x`, `5x`) ONLY if the mesh still passes full `validate_closed_manifold()`.
+fn triangulate_closed_manifold(eval: &BrepSolid, cmd: &'static str, context: &str) -> Result<TriangleMesh> {
+    let base = eval.display_tolerance();
+    let mut first_err: Option<String> = None;
+    for tol in [base, base * 2.0, base * 5.0] {
+        match eval.triangulate(tol) {
+            Ok(mesh) => match mesh.validate_closed_manifold() {
+                Ok(_) => return Ok(mesh),
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(format!("{context} failed closed-manifold validation: {e}"));
+                    }
+                }
+            },
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("{context} mesh tessellation failed: {e}"));
+                }
+            }
+        }
+    }
+    Err(bad(cmd, first_err.unwrap_or_else(|| format!("{context} failed closed-manifold validation"))))
+}
+
 /// Validate a candidate `Solid3d` after a rigid transform, re-evaluating B-Rep geometry and
 /// unifying its mesh faces and bounding box atomically.
 fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result<()> {
@@ -632,8 +676,7 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
         if !eval_bbox.is_finite() || !eval_span.is_finite() || eval_span.x <= 0.0 || eval_span.y <= 0.0 || eval_span.z <= 0.0 {
             return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
         }
-        let mesh = eval.triangulate(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
-        mesh.validate_closed_manifold().map_err(|e| bad(cmd, format!("transformed solid failed closedness validation: {e}")))?;
+        let mesh = triangulate_closed_manifold(&eval, cmd, "transformed solid")?;
         let faces = mesh.to_face3d_mesh();
         if faces.is_empty() {
             return Err(bad(cmd, "transformed solid produced an empty mesh"));
@@ -1021,9 +1064,7 @@ fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
 
     let evaluated = BrepSolid::evaluate_recipe(&solid.recipe).map_err(|e| bad("query.metrics", format!("failed to evaluate solid: {e}")))?;
 
-    let volume = evaluated.volume().map_err(|e| bad("query.metrics", format!("failed volume calculation: {e}")))?;
-    let surface_area = evaluated.surface_area().map_err(|e| bad("query.metrics", format!("failed surface area calculation: {e}")))?;
-    let bbox = evaluated.bounding_box();
+    let (volume, surface_area, bbox) = evaluated.metrics().map_err(|e| bad("query.metrics", format!("failed metrics calculation: {e}")))?;
     let boundaries = evaluated.boundaries_count();
 
     Ok(json!({
@@ -1541,8 +1582,16 @@ fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKi
         return Err(bad(cmd, "boolean operation produced an empty solid (no common volume)"));
     }
 
-    let bbox = evaluated.bounding_box();
-    let faces = evaluated.to_face3d_mesh(0.05).unwrap_or_default();
+    let mesh = triangulate_closed_manifold(&evaluated, cmd, "boolean result (operands preserved)")?;
+    let bbox = mesh.bounding_box();
+    let span = bbox.size();
+    if !bbox.is_finite() || !span.is_finite() || span.x <= 0.0 || span.y <= 0.0 || span.z <= 0.0 {
+        return Err(bad(cmd, "boolean operation produced invalid or degenerate bounds"));
+    }
+    let faces = mesh.to_face3d_mesh();
+    if faces.is_empty() {
+        return Err(bad(cmd, "boolean operation produced an empty mesh"));
+    }
 
     let solid = Solid3d::with_faces(combined_recipe, bbox, faces);
 

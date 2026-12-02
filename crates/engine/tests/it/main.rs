@@ -133,6 +133,7 @@ mod solid3d_mirror;
 mod solid3d_persistence;
 mod solid3d_rotate;
 mod solid3d_scale;
+mod solid3d_sphere_brep;
 mod space_is_enter;
 mod spline_degree;
 mod spline_options;
