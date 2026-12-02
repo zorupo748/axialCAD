@@ -114,10 +114,7 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
     let ops = list.iter().enumerate().map(|(i, v)| parse_op(i, v)).collect::<Result<Vec<_>>>()?;
     let include_locked = ops.iter().any(|op| matches!(op, Op::Copy(_)));
     let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &objs, include_locked);
-    let (doc_backup, sel_backup) = {
-        let st = s.state()?;
-        (st.doc.clone(), st.selection.clone())
-    };
+    let doc_snap = s.capture_doc_snapshot()?;
     let res: Result<Vec<Handle>> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
         let mut copies = Vec::new();
         for op in ops {
@@ -128,7 +125,7 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
     match res {
         Ok(copies) => Ok(json!({ "handles": copies.iter().map(|h| h.hex()).collect::<Vec<_>>() })),
         Err(e) => {
-            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
+            s.restore_exact_doc_snapshot(doc_snap);
             Err(e)
         }
     }
@@ -215,6 +212,7 @@ impl MocoroM {
                             base_before: b,
                             next_base,
                             history: self.history.clone(),
+                            tx: None,
                         }),
                     });
                     return Ok(Step::Done);

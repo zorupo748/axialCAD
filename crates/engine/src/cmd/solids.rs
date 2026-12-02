@@ -547,10 +547,7 @@ fn extrude_handles_atomic(s: &mut Session, handles: &[Handle], spec: DirectionSp
         profiles.push((*h, extract_extrude_profile(s, *h, cmd)?));
     }
 
-    let (doc_backup, sel_backup) = {
-        let st = s.state()?;
-        (st.doc.clone(), st.selection.clone())
-    };
+    let doc_snap = s.capture_doc_snapshot()?;
     let mut created = Vec::with_capacity(profiles.len());
     let mut first_bbox = Bounds3::EMPTY;
     for (src_h, profile) in profiles {
@@ -562,7 +559,7 @@ fn extrude_handles_atomic(s: &mut Session, handles: &[Handle], spec: DirectionSp
                 created.push((src_h, solid_h));
             }
             Err(e) => {
-                s.restore_exact_doc_snapshot(doc_backup, sel_backup);
+                s.restore_exact_doc_snapshot(doc_snap);
                 return Err(e);
             }
         }
@@ -1716,15 +1713,12 @@ fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKi
     let solid = Solid3d::with_faces(combined_recipe, bbox, faces);
 
     // Snapshot exact Arc<Drawing> before modifying to guarantee complete atomicity without spurious undo
-    let (doc_backup, sel_backup) = {
-        let st = s.state()?;
-        (st.doc.clone(), st.selection.clone())
-    };
+    let doc_snap = s.capture_doc_snapshot()?;
 
     let handle = match s.add_entity(EntityKind::Solid3d(solid)) {
         Ok(h) => h,
         Err(e) => {
-            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
+            s.restore_exact_doc_snapshot(doc_snap);
             return Err(e);
         }
     };
@@ -1734,7 +1728,7 @@ fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKi
         let rm_tool = s.doc_mut()?.remove_entity(params.tool);
         if rm_target.is_none() || rm_tool.is_none() {
             // Revert changes if operand deletion failed
-            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
+            s.restore_exact_doc_snapshot(doc_snap);
             return Err(bad(cmd, "failed to remove operand entities cleanly; document restored"));
         }
     }

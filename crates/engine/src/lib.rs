@@ -128,15 +128,15 @@ pub struct Snapshot {
 
 /// Complete undo/redo/marks backup for atomic rollback of compound commands.
 #[derive(Clone, Debug)]
-pub(crate) struct HistoryBackup {
-    pub uid: u64,
-    pub doc: Arc<Drawing>,
-    pub selection: Vec<Handle>,
-    pub undo: Vec<Snapshot>,
-    pub redo: Vec<Snapshot>,
-    pub undo_ctl: undoctl::UndoCtl,
-    pub revision: u64,
-    pub doc_mutation_gen: u64,
+pub struct HistoryBackup {
+    pub(crate) uid: u64,
+    pub(crate) doc: Arc<Drawing>,
+    pub(crate) selection: Vec<Handle>,
+    pub(crate) undo: Vec<Snapshot>,
+    pub(crate) redo: Vec<Snapshot>,
+    pub(crate) undo_ctl: undoctl::UndoCtl,
+    pub(crate) revision: u64,
+    pub(crate) doc_mutation_gen: u64,
 }
 
 /// One open drawing.
@@ -1192,14 +1192,21 @@ impl Session {
         }
     }
 
-    /// Restore the exact original `Arc<Drawing>` and selection in the active document on a late
+    /// Capture exact `Arc<Drawing>`, selection, and `doc_mutation_gen` before an atomic helper.
+    pub(crate) fn capture_doc_snapshot(&self) -> Result<(Arc<Drawing>, Vec<Handle>, u64)> {
+        let st = self.state()?;
+        Ok((st.doc.clone(), st.selection.clone(), st.doc_mutation_gen))
+    }
+
+    /// Restore the exact original `Arc<Drawing>`, selection, and `doc_mutation_gen` on a late
     /// command error so `Session::execute` sees `Arc::ptr_eq(&before, &st.doc)` and pushes zero
-    /// spurious undo steps (preserving `Control::One`, full-capacity undo stacks, marks, and redo
-    /// on both hot and deferred paths).
-    pub(crate) fn restore_exact_doc_snapshot(&mut self, doc: Arc<Drawing>, selection: Vec<Handle>) {
+    /// spurious undo steps (preserving `Control::One`, full-capacity undo stacks, marks, redo,
+    /// and unrelated in-flight B-Rep jobs on both hot and deferred paths).
+    pub(crate) fn restore_exact_doc_snapshot(&mut self, snap: (Arc<Drawing>, Vec<Handle>, u64)) {
         if let Ok(st) = self.state_mut() {
-            st.doc = doc;
-            st.selection = selection;
+            st.doc = snap.0;
+            st.selection = snap.1;
+            st.doc_mutation_gen = snap.2;
         }
     }
 
@@ -1234,28 +1241,40 @@ impl Session {
     }
 
     /// Validate a deferred interactive step that will continue in an active prompt (`COPY` /
-    /// `MOCORO`) without pushing an intermediate undo step: runs REFEDIT + finite guards, bumps
-    /// `revision` for immediate redraw, and installs `Running` with the original `before_doc` and
-    /// `before_sel` so the entire interactive command commits as one single undo transaction.
+    /// `MOCORO`) without pushing an intermediate undo step: runs REFEDIT + finite guards against
+    /// `step_before_doc`, unwinds any provisional undo pushed when a subsequent step yielded,
+    /// bumps `revision` for immediate redraw, and installs `Running` with the original transaction
+    /// snapshot (`tx.before_doc`, `tx.before_sel`) so multi-step cold/warm interactions commit as
+    /// one single undo transaction.
     pub(crate) fn finish_continuation_step(
         &mut self,
         cmd_id: &str,
-        before_doc: Arc<Drawing>,
-        before_sel: Vec<Handle>,
+        step_before_doc: Arc<Drawing>,
+        step_before_sel: Vec<Handle>,
+        tx: Option<brep_async::ContinuationTx>,
         uid: u64,
         machine: Box<dyn Interactive>,
     ) -> Result<()> {
-        if let Some(msg) = cmd::blocks::refedit::after_command(self, &before_doc, cmd_id) {
-            self.restore_doc_snapshot(uid, before_doc, before_sel);
+        if let Some(msg) = cmd::blocks::refedit::after_command(self, &step_before_doc, cmd_id) {
+            self.restore_doc_snapshot(uid, step_before_doc, step_before_sel);
             return Err(EngineError::Other(msg));
         }
-        self.refuse_non_finite(Some(uid), &before_doc, &before_sel, cmd_id)?;
-        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
-            && !Arc::ptr_eq(&before_doc, &st.doc)
-        {
-            st.revision += 1;
+        self.refuse_non_finite(Some(uid), &step_before_doc, &step_before_sel, cmd_id)?;
+        let (tx_before_doc, tx_before_sel, provisional) = match tx {
+            Some(t) => (t.before_doc, t.before_sel, t.provisional_history),
+            None => (step_before_doc.clone(), step_before_sel, None),
+        };
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
+            if let Some(prev_hist) = provisional {
+                st.undo = prev_hist.undo;
+                st.redo = prev_hist.redo;
+                st.undo_ctl = prev_hist.undo_ctl;
+            }
+            if !Arc::ptr_eq(&step_before_doc, &st.doc) {
+                st.revision += 1;
+            }
         }
-        self.running = Some(Running { id: cmd_id.to_string(), machine, before: before_doc, selection_before: before_sel });
+        self.running = Some(Running { id: cmd_id.to_string(), machine, before: tx_before_doc, selection_before: tx_before_sel });
         Ok(())
     }
 
@@ -1953,7 +1972,20 @@ impl Session {
                 Ok(())
             }
             Ok(Step::Done) => {
+                let has_cont = matches!(self.pending_brep_job, Some(brep_async::BrepJobSpec::PrewarmThenTransform { continuation: Some(_), .. }));
+                let tx_capture = if has_cont {
+                    let already_mutated = self.state().is_ok_and(|st| !Arc::ptr_eq(&run.before, &st.doc));
+                    let provisional_history = if already_mutated { self.capture_history_backup().ok() } else { None };
+                    Some(brep_async::ContinuationTx { before_doc: run.before.clone(), before_sel: run.selection_before.clone(), provisional_history })
+                } else {
+                    None
+                };
                 self.finish(run, false);
+                if let (Some(tx), Some(brep_async::BrepJobSpec::PrewarmThenTransform { continuation: Some(cont), .. })) =
+                    (tx_capture, self.pending_brep_job.as_mut())
+                {
+                    cont.set_tx(tx);
+                }
                 self.resume_suspended();
                 Ok(())
             }

@@ -282,23 +282,20 @@ fn execute_boolean_multi_sync(s: &mut Session, plan: BooleanMultiPlan) -> Result
         })?;
         solids.push(solid);
     }
-    let (doc_backup, sel_backup) = {
-        let st = s.state()?;
-        (st.doc.clone(), st.selection.clone())
-    };
+    let doc_snap = s.capture_doc_snapshot()?;
     let mut handles = Vec::with_capacity(solids.len());
     for solid in solids {
         match s.add_entity(EntityKind::Solid3d(solid)) {
             Ok(h) => handles.push(h.hex()),
             Err(e) => {
-                s.restore_exact_doc_snapshot(doc_backup, sel_backup);
+                s.restore_exact_doc_snapshot(doc_snap);
                 return Err(e);
             }
         }
     }
     for h in &plan.delete_handles {
         if s.doc_mut()?.remove_entity(*h).is_none() {
-            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
+            s.restore_exact_doc_snapshot(doc_snap);
             return Err(other("failed to remove operand entities cleanly; document restored"));
         }
     }

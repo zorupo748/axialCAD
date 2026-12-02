@@ -531,10 +531,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let d = delta_of("copy", p)?;
     let n = p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 10_000);
     let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &hs, true);
-    let (doc_backup, sel_backup) = {
-        let st = s.state()?;
-        (st.doc.clone(), st.selection.clone())
-    };
+    let doc_snap = s.capture_doc_snapshot()?;
     let res: Result<Vec<String>> = cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
         let mut out = Vec::new();
         for k in 1..=n {
@@ -545,7 +542,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     match res {
         Ok(out) => Ok(json!({ "handles": out })),
         Err(e) => {
-            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
+            s.restore_exact_doc_snapshot(doc_snap);
             Err(e)
         }
     }
@@ -3192,7 +3189,11 @@ impl Interactive for SelectThen {
                                 label: "Copy",
                                 recipes,
                                 transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: true },
-                                continuation: Some(crate::brep_async::InteractiveContinuation::Copy { objs: self.objs.clone(), base: base3 }),
+                                continuation: Some(crate::brep_async::InteractiveContinuation::Copy {
+                                    objs: self.objs.clone(),
+                                    base: base3,
+                                    tx: None,
+                                }),
                             });
                             return Ok(Step::Done);
                         }

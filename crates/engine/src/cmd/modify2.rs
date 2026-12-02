@@ -2125,10 +2125,7 @@ pub(crate) fn arraypath(
         std::collections::HashMap::new()
     };
     let pin_recipes = crate::brep_async::collect_all_boolean_recipes(s.doc()?, &objs, true);
-    let (doc_backup, sel_backup) = {
-        let st = s.state()?;
-        (st.doc.clone(), st.selection.clone())
-    };
+    let doc_snap = s.capture_doc_snapshot()?;
     let res: Result<Vec<Handle>> = cadcraft_brep::BrepSolid::with_pinned_recipes(pinned, || {
         cadcraft_brep::BrepSolid::with_cached_boolean_prefixes_pinned(&pin_recipes, || {
             let mut out = Vec::new();
@@ -2141,7 +2138,7 @@ pub(crate) fn arraypath(
     match res {
         Ok(out) => Ok(out),
         Err(e) => {
-            s.restore_exact_doc_snapshot(doc_backup, sel_backup);
+            s.restore_exact_doc_snapshot(doc_snap);
             Err(e)
         }
     }

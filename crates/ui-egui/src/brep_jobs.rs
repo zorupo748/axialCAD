@@ -432,6 +432,7 @@ mod tests {
 
     #[test]
     fn cold_boolean_runs_off_gui_thread_commits_single_undo_step_and_allows_view_changes() {
+        let _cache_guard = lock_cache();
         let (mut app, b1, b2) = make_app_with_two_boxes(1.0);
         let ctx = egui::Context::default();
         let (release_tx, release_rx) = channel::<()>();
@@ -1019,6 +1020,7 @@ mod tests {
 
     #[test]
     fn multi_target_subtract_matches_between_cold_and_warm_paths_with_single_undo() {
+        let _cache_guard = lock_cache();
         // Regression for Blocker #5: subtracting 1 tool from 2 targets works identically whether
         // cold (off-thread) or warm (sync) with exactly 1 undo step and no double-delete failure.
         for warm in [false, true] {
@@ -1515,13 +1517,19 @@ mod tests {
                     && s.undo_ctl.marks == marks0
             }));
 
-            // (a2) Hot path late error (cache is now warm!) also leaves 0 spurious undo entries & preserves redo.
+            // (a2) Hot path late error (cache is now warm!) also leaves 0 spurious undo entries,
+            //      preserves redo, and preserves `doc_mutation_gen`.
+            let gen_before_hot = app.session.state().map(|s| s.doc_mutation_gen).unwrap_or(0);
             let hot_err = app.session.execute("mocoro", &bad_mocoro);
             assert!(hot_err.is_err(), "hot overflowing mocoro must fail");
             let st2 = app.session.state().ok();
-            assert!(
-                st2.is_some_and(|s| { Arc::ptr_eq(&s.doc, &d0) && s.undo.len() == ulen0 && s.redo.len() == rlen0 && s.undo_ctl.marks == marks0 })
-            );
+            assert!(st2.is_some_and(|s| {
+                Arc::ptr_eq(&s.doc, &d0)
+                    && s.undo.len() == ulen0
+                    && s.redo.len() == rlen0
+                    && s.undo_ctl.marks == marks0
+                    && s.doc_mutation_gen == gen_before_hot
+            }));
 
             // (a3) `UNDO Control One`: prior undo entry must survive late failure (both hot & cold).
             assert!(app.session.execute("undo", &json!({"mode": "control", "control": "one"})).is_ok());
@@ -1631,8 +1639,42 @@ mod tests {
             assert!(app.session.execute("undo", &json!({"count": 1})).is_ok());
             assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 1, "single global UNDO must revert both copies");
 
-            // (c2) Interactive MOCORO: cold Move -> internal Undo -> eXit leaves 0 undo entries and
-            //      global UNDO does not re-apply the move.
+            // (c1b) R4 #4: Two consecutive COLD COPY steps (cold #1 -> clear LRU -> cold #2 -> Enter)
+            //       preserve the original transaction snapshot and record 1 single undo step.
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            let doc_before_cc = app.session.state().ok().map(|s| s.doc.clone());
+            let undo_before_cc = app.session.state().map(|s| s.undo.len()).unwrap_or(0);
+            app.start("copy");
+            let _ = app.session.input(cadcraft_engine::Input::Pick(vec![sub_h]));
+            let _ = app.session.input(cadcraft_engine::Input::Enter);
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(0.0, 0.0)));
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(20.0, 0.0)));
+            assert!(app.launch_pending_brep_job().is_some(), "COPY step #1 must defer cold");
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 2);
+            assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copy"));
+            // Evict LRU before step #2 so step #2 is also deferred cold!
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(40.0, 0.0)));
+            assert!(app.launch_pending_brep_job().is_some(), "COPY step #2 must defer cold");
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 3);
+            assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copy"));
+            let _ = app.session.input(cadcraft_engine::Input::Enter);
+            assert_eq!(
+                app.session.state().map(|s| s.undo.len()).unwrap_or(999),
+                undo_before_cc + 1,
+                "cold -> cold COPY must record exactly 1 global undo step"
+            );
+            assert!(app.session.execute("undo", &json!({"count": 1})).is_ok());
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 1, "single UNDO must revert both cold copies");
+            assert!(
+                doc_before_cc.as_ref().is_some_and(|d| app.session.state().is_ok_and(|s| Arc::ptr_eq(&s.doc, d))),
+                "single UNDO after cold->cold COPY must restore original Drawing Arc"
+            );
+
+            // (c2) Interactive MOCORO: cold Move #1 -> clear LRU -> cold Move #2 -> internal Undo x2
+            //      -> eXit leaves 0 global undo entries and restores original geometry.
             let x_of = |s: &Session, h: Handle| -> f64 {
                 match s.doc().ok().and_then(|d| d.entity(h)).map(|e| &e.kind) {
                     Some(EntityKind::Solid3d(sol)) => sol.bbox.min.x,
@@ -1648,18 +1690,28 @@ mod tests {
             let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(0.0, 0.0)));
             let _ = app.session.input(cadcraft_engine::Input::Keyword("Move".into()));
             let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(5.0, 0.0)));
-            let _ = app.launch_pending_brep_job();
+            assert!(app.launch_pending_brep_job().is_some());
             wait_until_idle(&mut app, &ctx);
             assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("mocoro"), "MOCORO must resume prompt");
-            assert!((x_of(&app.session, sub_h) - (orig_x + 5.0)).abs() < 1e-6, "cold MOCORO Move must apply");
+            assert!((x_of(&app.session, sub_h) - (orig_x + 5.0)).abs() < 1e-6, "cold MOCORO Move #1 must apply");
+            // Second consecutive cold Move after evicting LRU!
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            let _ = app.session.input(cadcraft_engine::Input::Keyword("Move".into()));
+            let _ = app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(12.0, 0.0)));
+            assert!(app.launch_pending_brep_job().is_some(), "MOCORO Move #2 must defer cold");
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("mocoro"));
+            assert!((x_of(&app.session, sub_h) - (orig_x + 12.0)).abs() < 1e-6, "cold MOCORO Move #2 must apply");
             let _ = app.session.input(cadcraft_engine::Input::Keyword("Undo".into()));
-            assert!((x_of(&app.session, sub_h) - orig_x).abs() < 1e-6, "internal MOCORO Undo must restore geometry");
+            assert!((x_of(&app.session, sub_h) - (orig_x + 5.0)).abs() < 1e-6, "internal Undo #1 must restore Move #1");
+            let _ = app.session.input(cadcraft_engine::Input::Keyword("Undo".into()));
+            assert!((x_of(&app.session, sub_h) - orig_x).abs() < 1e-6, "internal Undo #2 must restore original geometry");
             let _ = app.session.input(cadcraft_engine::Input::Keyword("eXit".into()));
             assert!(app.session.running.is_none());
             assert_eq!(
                 app.session.state().map(|s| s.undo.len()).unwrap_or(999),
                 undo_before_mocoro,
-                "MOCORO Move -> internal Undo -> eXit must push 0 global undo steps"
+                "cold -> cold MOCORO followed by 2 internal Undos + eXit must push 0 global undo steps"
             );
 
             // (c3) Starting LINE while cold COPY is running must NOT be overwritten by COPY continuation.
@@ -1741,6 +1793,8 @@ mod tests {
         let _ = ctrl_tx.send(cmd_req);
         pump_frame(&mut app, &ctx);
         let cmd_resp = cmd_pending.wait(Duration::from_secs(2));
+        assert_eq!(cmd_resp["ok"], true, "cmdline.input must succeed: {cmd_resp}");
+        assert!(cmd_resp["result"].is_object());
         assert!(
             cmd_resp["result"].get("brepJob").is_none(),
             "cmdline.input that did not launch a job must not attach an unrelated active brepJob: {cmd_resp}"
@@ -1749,6 +1803,8 @@ mod tests {
         let _ = ctrl_tx.send(menu_req);
         pump_frame(&mut app, &ctx);
         let menu_resp = menu_pending.wait(Duration::from_secs(2));
+        assert_eq!(menu_resp["ok"], true, "ui.menu.invoke must succeed: {menu_resp}");
+        assert!(menu_resp["result"].is_object());
         assert!(
             menu_resp["result"].get("brepJob").is_none(),
             "ui.menu.invoke that did not launch a job must not attach an unrelated active brepJob: {menu_resp}"
@@ -1767,13 +1823,11 @@ mod tests {
 
     #[test]
     fn bedit_and_layout_space_transitions_discard_stale_result() {
-        // R2/R3 #6: direct tests for layout switch, BEDIT round-trip, MSPACE/PSPACE, and unlocked
-        // viewport camera edit — verifying both state transitions and stale-discard diagnostics.
-        let has_stale_log = |app: &CadApp| -> bool {
-            app.session.log.iter().any(|l| {
-                let lc = l.to_ascii_lowercase();
-                lc.contains("discard") || lc.contains("changed") || lc.contains("modified") || lc.contains("block editor")
-            })
+        // R2/R3/R4 #6: direct tests for layout switch, BEDIT round-trip, MSPACE/PSPACE, and unlocked
+        // viewport camera edit — verifying state transitions, persisted viewport camera mutation,
+        // and the exact newly-appended `B-Rep result discarded:` diagnostic line + cause.
+        let has_new_discard_with = |app: &CadApp, log_start: usize, cause_substr: &str| -> bool {
+            app.session.log.iter().skip(log_start).any(|l| l.contains("B-Rep result discarded:") && l.to_ascii_lowercase().contains(cause_substr))
         };
 
         // 1) Layout switch (Model -> Layout1) discards stale result.
@@ -1792,10 +1846,15 @@ mod tests {
             assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
             assert!(app.run("layout.set", json!({"name": "Layout1"})).is_ok());
             assert_eq!(app.session.state().map(|s| s.space.clone()).ok(), Some(cadcraft_doc::Space::Paper("Layout1".into())));
+            let log_start = app.session.log.len();
             let _ = release_tx.send(());
             wait_until_idle(&mut app, &ctx);
             assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before);
-            assert!(has_stale_log(&app), "layout switch must report stale discard");
+            assert!(
+                has_new_discard_with(&app, log_start, "context changed"),
+                "layout switch must log exact discard cause: {:?}",
+                &app.session.log[log_start..]
+            );
         }
 
         // 2) BEDIT enter + BCLOSE without saving discards stale result even though Arc returns.
@@ -1825,10 +1884,15 @@ mod tests {
             assert!(app.session.state().is_ok_and(|s| s.block_edit.is_some()));
             assert!(app.run("bclose", json!({"save": false})).is_ok());
             assert!(app.session.state().is_ok_and(|s| s.block_edit.is_none()));
+            let log_start = app.session.log.len();
             let _ = release_tx.send(());
             wait_until_idle(&mut app, &ctx);
             assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before);
-            assert!(has_stale_log(&app), "BEDIT round-trip must report stale discard");
+            assert!(
+                has_new_discard_with(&app, log_start, "modified"),
+                "BEDIT round-trip must log exact discard cause: {:?}",
+                &app.session.log[log_start..]
+            );
         }
 
         // 3) MSPACE -> PSPACE transition inside Layout1 viewport discards stale result.
@@ -1852,20 +1916,33 @@ mod tests {
             assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
             assert!(app.run("pspace", json!({})).is_ok());
             assert!(app.session.state().is_ok_and(|s| s.mspace.is_none()));
+            let log_start = app.session.log.len();
             let _ = release_tx.send(());
             wait_until_idle(&mut app, &ctx);
             assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before);
-            assert!(has_stale_log(&app), "MSPACE->PSPACE transition must report stale discard");
+            assert!(
+                has_new_discard_with(&app, log_start, "context changed"),
+                "MSPACE->PSPACE must log exact discard cause: {:?}",
+                &app.session.log[log_start..]
+            );
         }
 
         // 4) Unlocked viewport camera change (`store_view` via `view.set` in MSPACE) mutates the
-        //    viewport entity inside Drawing and discards a stale B-Rep job.
+        //    persisted Viewport entity inside Drawing and discards a stale B-Rep job.
         {
             let (mut app, b1, b2) = make_app_with_two_boxes(102.0);
             let ctx = egui::Context::default();
             assert!(app.run("layout.set", json!({"name": "Layout1"})).is_ok());
             assert!(app.run("mview", json!({"p1": [0, 0], "p2": [100, 100]})).is_ok());
             assert!(app.run("mspace", json!({})).is_ok());
+            let vp_handle = app.session.state().ok().and_then(|s| s.mspace).unwrap_or(Handle(0));
+            let vp_cam = |s: &Session, h: Handle| -> Option<(cadcraft_geom::Vec2, f64)> {
+                match s.doc().ok().and_then(|d| d.entity(h)).map(|e| &e.kind) {
+                    Some(EntityKind::Viewport(vp)) => Some((vp.view_center, vp.view_height)),
+                    _ => None,
+                }
+            };
+            let cam_before = vp_cam(&app.session, vp_handle);
 
             let (release_tx, release_rx) = channel::<()>();
             let release_rx = Arc::new(Mutex::new(release_rx));
@@ -1878,10 +1955,20 @@ mod tests {
             let before = app.session.doc().map(|d| d.entity_count()).unwrap_or(0);
             assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
             assert!(app.run("view.set", json!({"center": [10.0, 20.0], "height": 50.0})).is_ok());
+            let cam_after = vp_cam(&app.session, vp_handle);
+            assert!(
+                cam_before.is_some() && cam_after.is_some() && cam_after != cam_before,
+                "unlocked viewport view.set must persist new camera into Drawing: before={cam_before:?} after={cam_after:?}"
+            );
+            let log_start = app.session.log.len();
             let _ = release_tx.send(());
             wait_until_idle(&mut app, &ctx);
             assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before);
-            assert!(has_stale_log(&app), "unlocked viewport camera mutation must report stale discard");
+            assert!(
+                has_new_discard_with(&app, log_start, "modified"),
+                "unlocked viewport camera mutation must log exact discard cause: {:?}",
+                &app.session.log[log_start..]
+            );
         }
     }
 }

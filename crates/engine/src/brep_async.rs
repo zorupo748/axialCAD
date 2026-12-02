@@ -100,14 +100,31 @@ impl StretchArea {
     }
 }
 
+/// Original interactive transaction snapshot carried across one or more deferred cold steps
+/// of `COPY` or `MOCORO` so the entire interaction commits as a single atomic undo step.
+#[derive(Clone, Debug)]
+pub struct ContinuationTx {
+    pub before_doc: Arc<Drawing>,
+    pub before_sel: Vec<Handle>,
+    pub provisional_history: Option<crate::HistoryBackup>,
+}
+
 /// Optional interactive prompt continuation installed ONLY after a deferred transform commits
 /// successfully on the UI thread (never on cancel, error, or stale discard).
 #[derive(Clone, Debug)]
 pub enum InteractiveContinuation {
     /// Resume interactive `COPY` at "Specify second point or [Exit]" with the same objects and base.
-    Copy { objs: Vec<Handle>, base: Vec3 },
+    Copy { objs: Vec<Handle>, base: Vec3, tx: Option<Box<ContinuationTx>> },
     /// Resume interactive `MOCORO` at its Options prompt with updated base and internal undo history.
-    Mocoro { objs: Vec<Handle>, base_before: Vec2, next_base: Vec2, history: Vec<(Arc<Drawing>, Vec2)> },
+    Mocoro { objs: Vec<Handle>, base_before: Vec2, next_base: Vec2, history: Vec<(Arc<Drawing>, Vec2)>, tx: Option<Box<ContinuationTx>> },
+}
+
+impl InteractiveContinuation {
+    pub(crate) fn set_tx(&mut self, value: ContinuationTx) {
+        match self {
+            InteractiveContinuation::Copy { tx, .. } | InteractiveContinuation::Mocoro { tx, .. } => *tx = Some(Box::new(value)),
+        }
+    }
 }
 
 /// Top-level interactive entity transform deferred until cold boolean recipes are precomputed
@@ -903,18 +920,18 @@ fn commit_job_inner(session: &mut Session, origin: &OriginDoc, result: BrepJobRe
                 }
             };
             if let Some(cont) = continuation {
-                let before_for_cont = before_doc.clone();
-                let (cont_id, machine) = match cont {
-                    InteractiveContinuation::Copy { objs, base } => ("copy", cmd::modify::resume_copy_machine(objs, base)),
-                    InteractiveContinuation::Mocoro { objs, base_before, next_base, mut history } => {
+                let step_before_for_hist = before_doc.clone();
+                let (cont_id, machine, tx) = match cont {
+                    InteractiveContinuation::Copy { objs, base, tx } => ("copy", cmd::modify::resume_copy_machine(objs, base), tx),
+                    InteractiveContinuation::Mocoro { objs, base_before, next_base, mut history, tx } => {
                         if history.len() >= 1000 {
                             history.remove(0);
                         }
-                        history.push((before_for_cont, base_before));
-                        ("mocoro", cmd::modify2::mocoro::resume_mocoro_machine(objs, next_base, history))
+                        history.push((step_before_for_hist, base_before));
+                        ("mocoro", cmd::modify2::mocoro::resume_mocoro_machine(objs, next_base, history), tx)
                     }
                 };
-                if let Err(e) = guard.0.finish_continuation_step(cont_id, before_doc, before_sel, uid, machine) {
+                if let Err(e) = guard.0.finish_continuation_step(cont_id, before_doc, before_sel, tx.map(|b| *b), uid, machine) {
                     return Err(e.to_string());
                 }
             } else {
