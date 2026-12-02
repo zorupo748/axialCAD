@@ -225,8 +225,7 @@ fn create_and_add_sphere(s: &mut Session, center: Vec3, radius: f64) -> Result<H
 
     if radius >= cadcraft_doc::solid3d::MIN_BREP_SPHERE_RADIUS {
         let evaluated = BrepSolid::evaluate_recipe(&recipe).map_err(|e| bad("sphere", format!("evaluation failed: {e}")))?;
-        let mesh = evaluated.triangulate(0.05).map_err(|e| bad("sphere", format!("mesh tessellation failed: {e}")))?;
-        mesh.validate_closed_manifold().map_err(|e| bad("sphere", format!("sphere failed closedness validation: {e}")))?;
+        let mesh = triangulate_closed_manifold(&evaluated, "sphere", "sphere")?;
         let bbox = mesh.bounding_box();
         let faces = mesh.to_face3d_mesh();
         let solid = Solid3d::with_faces(recipe, bbox, faces);
@@ -636,12 +635,14 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Tessellate an evaluated B-Rep solid and require strict closed-manifold validation (`0` open
 /// edges, `0` non-manifold edges, `0` degenerate faces, consistent outward orientation, positive
-/// signed volume). Prefers `0.05` model units first; for boolean trim shells where Truck's `0.05`
-/// intersection curve tolerance triggers CDT seam cracks at `0.05`, falls back strictly to coarser
-/// tessellation (`0.1`, `0.25`) ONLY if it still passes full `validate_closed_manifold()`.
+/// signed volume). Uses the solid's scale-bounded `display_tolerance()` (`0.05` for `R <= 14` and
+/// planar solids, scaling proportionally on large curved solids so display/DXF caches stay O(1)).
+/// For boolean trim shells where the finest step triggers CDT seam cracks, falls back strictly to
+/// coarser multiples (`2x`, `5x`) ONLY if the mesh still passes full `validate_closed_manifold()`.
 fn triangulate_closed_manifold(eval: &BrepSolid, cmd: &'static str, context: &str) -> Result<TriangleMesh> {
+    let base = eval.display_tolerance();
     let mut first_err: Option<String> = None;
-    for tol in [0.05_f64, 0.1, 0.25] {
+    for tol in [base, base * 2.0, base * 5.0] {
         match eval.triangulate(tol) {
             Ok(mesh) => match mesh.validate_closed_manifold() {
                 Ok(_) => return Ok(mesh),
@@ -1063,9 +1064,7 @@ fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
 
     let evaluated = BrepSolid::evaluate_recipe(&solid.recipe).map_err(|e| bad("query.metrics", format!("failed to evaluate solid: {e}")))?;
 
-    let volume = evaluated.volume().map_err(|e| bad("query.metrics", format!("failed volume calculation: {e}")))?;
-    let surface_area = evaluated.surface_area().map_err(|e| bad("query.metrics", format!("failed surface area calculation: {e}")))?;
-    let bbox = evaluated.bounding_box();
+    let (volume, surface_area, bbox) = evaluated.metrics().map_err(|e| bad("query.metrics", format!("failed metrics calculation: {e}")))?;
     let boundaries = evaluated.boundaries_count();
 
     Ok(json!({

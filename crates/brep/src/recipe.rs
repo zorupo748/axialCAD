@@ -10,9 +10,36 @@ use cadcraft_doc::solid3d::{
     scale_point_about, sphere_params_conditioned,
 };
 use cadcraft_geom::Vec3;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
 
 pub use cadcraft_doc::solid3d::{BooleanKind, FeatureNode, FeatureOp, Recipe, SOLID3D_SCHEMA_VERSION, Solid3d, Solid3dStatus};
+
+const RECIPE_CACHE_CAPACITY: usize = 16;
+
+fn recipe_cache() -> &'static Mutex<VecDeque<(String, BrepSolid)>> {
+    static CACHE: OnceLock<Mutex<VecDeque<(String, BrepSolid)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(RECIPE_CACHE_CAPACITY)))
+}
+
+fn cache_get(key: &str) -> Option<BrepSolid> {
+    let mut guard = recipe_cache().lock().ok()?;
+    let pos = guard.iter().position(|(k, _)| k == key)?;
+    let entry = guard.remove(pos)?;
+    let solid = entry.1.clone();
+    guard.push_back(entry);
+    Some(solid)
+}
+
+fn cache_put(key: String, solid: BrepSolid) {
+    let Ok(mut guard) = recipe_cache().lock() else { return };
+    if let Some(pos) = guard.iter().position(|(k, _)| k == &key) {
+        guard.remove(pos);
+    } else if guard.len() >= RECIPE_CACHE_CAPACITY {
+        guard.pop_front();
+    }
+    guard.push_back((key, solid));
+}
 
 /// Trait to evaluate a parametric recipe into a concrete `BrepSolid`.
 pub trait EvaluateRecipe {
@@ -29,6 +56,14 @@ impl EvaluateRecipe for Recipe {
             return Err(BrepError::InvalidGeometry("recipe contains invalid, duplicate, or disconnected feature references".into()));
         }
 
+        let has_boolean = self.features.iter().any(|f| matches!(f.op, FeatureOp::Boolean { .. }));
+        let full_key = if has_boolean { serde_json::to_string(&self.features).ok() } else { None };
+        if let Some(ref k) = full_key
+            && let Some(cached) = cache_get(k)
+        {
+            return Ok(cached);
+        }
+
         let mut solids: HashMap<u64, BrepSolid> = HashMap::new();
         // Exact analytic `(center, radius)` for pure sphere nodes (both B-Rep and sub-kernel).
         let mut sphere_params: HashMap<u64, (Vec3, f64)> = HashMap::new();
@@ -36,7 +71,7 @@ impl EvaluateRecipe for Recipe {
         let mut subkernel_spheres: HashMap<u64, (Vec3, f64)> = HashMap::new();
         let mut last_id = None;
 
-        for feature in &self.features {
+        for (idx, feature) in self.features.iter().enumerate() {
             match &feature.op {
                 FeatureOp::Box { origin, size } => {
                     solids.insert(feature.id, BrepSolid::box_dimensions(*origin, *size)?);
@@ -64,17 +99,27 @@ impl EvaluateRecipe for Recipe {
                     if let Some(&(_, r)) = subkernel_spheres.get(target_id).or_else(|| subkernel_spheres.get(tool_id)) {
                         return Err(BrepError::InvalidGeometry(format!("sphere radius {r} is below B-Rep kernel minimum {MIN_BREP_SPHERE_RADIUS}")));
                     }
-                    let target = solids
-                        .get(target_id)
-                        .ok_or_else(|| BrepError::InvalidGeometry(format!("boolean target feature id {target_id} not found")))?;
-                    let tool =
-                        solids.get(tool_id).ok_or_else(|| BrepError::InvalidGeometry(format!("boolean tool feature id {tool_id} not found")))?;
-                    let solid = match kind {
-                        BooleanKind::Union => target.union(tool)?,
-                        BooleanKind::Difference => target.subtract(tool, SubtractOptions::default())?,
-                        BooleanKind::Intersection => target.intersect(tool)?,
-                    };
-                    solids.insert(feature.id, solid);
+                    let prefix_key = self.features.get(..=idx).and_then(|prefix| serde_json::to_string(prefix).ok());
+                    if let Some(ref pk) = prefix_key
+                        && let Some(cached) = cache_get(pk)
+                    {
+                        solids.insert(feature.id, cached);
+                    } else {
+                        let target = solids
+                            .get(target_id)
+                            .ok_or_else(|| BrepError::InvalidGeometry(format!("boolean target feature id {target_id} not found")))?;
+                        let tool =
+                            solids.get(tool_id).ok_or_else(|| BrepError::InvalidGeometry(format!("boolean tool feature id {tool_id} not found")))?;
+                        let solid = match kind {
+                            BooleanKind::Union => target.union(tool)?,
+                            BooleanKind::Difference => target.subtract(tool, SubtractOptions::default())?,
+                            BooleanKind::Intersection => target.intersect(tool)?,
+                        };
+                        if let Some(pk) = prefix_key {
+                            cache_put(pk, solid.clone());
+                        }
+                        solids.insert(feature.id, solid);
+                    }
                 }
                 FeatureOp::Translation { target_id, delta } => {
                     if let Some(&(c, r)) = sphere_params.get(target_id) {
@@ -197,7 +242,12 @@ impl EvaluateRecipe for Recipe {
         }
 
         match last_id.and_then(|id| solids.remove(&id)) {
-            Some(solid) => Ok(solid),
+            Some(solid) => {
+                if let Some(k) = full_key {
+                    cache_put(k, solid.clone());
+                }
+                Ok(solid)
+            }
             None => Err(BrepError::InvalidGeometry("empty recipe cannot be evaluated".into())),
         }
     }

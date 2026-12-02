@@ -248,7 +248,7 @@ impl BrepSolid {
 
     /// Compute the boolean union of two solids.
     pub fn union(&self, other: &BrepSolid) -> Result<BrepSolid, BrepError> {
-        let tolerance = 0.05;
+        let tolerance = 0.05_f64.max(self.display_tolerance()).max(other.display_tolerance());
         let self_clone = self.inner.clone();
         let other_clone = other.inner.clone();
 
@@ -263,7 +263,8 @@ impl BrepSolid {
 
     /// Compute the boolean difference (self minus tool).
     pub fn subtract(&self, tool: &BrepSolid, options: SubtractOptions) -> Result<BrepSolid, BrepError> {
-        let tol = if options.tolerance.is_finite() && options.tolerance > 1e-9 { options.tolerance } else { 0.05 };
+        let req = if options.tolerance.is_finite() && options.tolerance > 1e-9 { options.tolerance } else { 0.05 };
+        let tol = req.max(self.display_tolerance()).max(tool.display_tolerance());
 
         let self_clone = self.inner.clone();
         let mut tool_clone = tool.inner.clone();
@@ -286,7 +287,7 @@ impl BrepSolid {
 
     /// Compute the boolean intersection of two solids.
     pub fn intersect(&self, other: &BrepSolid) -> Result<BrepSolid, BrepError> {
-        let tolerance = 0.05;
+        let tolerance = 0.05_f64.max(self.display_tolerance()).max(other.display_tolerance());
         let self_clone = self.inner.clone();
         let other_clone = other.inner.clone();
 
@@ -435,23 +436,108 @@ impl BrepSolid {
         self.inner.boundaries().is_empty()
     }
 
-    /// Compute the 3D bounding box by triangulating with a coarse tolerance.
+    /// Characteristic curvature scale of curved B-Rep faces in model units, computed in O(1)
+    /// without triangulating the solid. Returns `0.0` for purely planar solids.
+    pub fn curved_characteristic_scale(&self) -> f64 {
+        let mut max_scale = 0.0_f64;
+        for shell in self.inner.boundaries() {
+            for face in shell.face_iter() {
+                let surf = face.oriented_surface();
+                if matches!(surf, Surface::Plane(_)) {
+                    continue;
+                }
+                let mut fbox = Bounds3::EMPTY;
+                for wire in face.boundaries() {
+                    for v in wire.vertex_iter() {
+                        let p = v.point();
+                        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+                            fbox.add_point(Vec3::new(p.x, p.y, p.z));
+                        }
+                    }
+                }
+                let (u_range, v_range) = surf.parameter_range();
+                let bound_val = |b: std::ops::Bound<f64>| match b {
+                    std::ops::Bound::Included(x) | std::ops::Bound::Excluded(x) if x.is_finite() => Some(x),
+                    _ => None,
+                };
+                if let (Some(u0), Some(u1), Some(v0), Some(v1)) =
+                    (bound_val(u_range.0), bound_val(u_range.1), bound_val(v_range.0), bound_val(v_range.1))
+                {
+                    for iu in 0..5usize {
+                        let u = u0 + (u1 - u0) * (iu as f64 / 4.0);
+                        for iv in 0..5usize {
+                            let v = v0 + (v1 - v0) * (iv as f64 / 4.0);
+                            let p = surf.subs(u, v);
+                            if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+                                fbox.add_point(Vec3::new(p.x, p.y, p.z));
+                            }
+                        }
+                    }
+                }
+                if !fbox.is_empty() && fbox.is_finite() {
+                    let s = fbox.size();
+                    if s.is_finite() {
+                        let mut dims = [s.x.abs(), s.y.abs(), s.z.abs()];
+                        dims.sort_by(f64::total_cmp);
+                        let face_scale = dims[1].max(dims[2] * 0.15);
+                        if face_scale.is_finite() && face_scale > max_scale {
+                            max_scale = face_scale;
+                        }
+                    }
+                }
+            }
+        }
+        max_scale
+    }
+
+    /// Scale-relative chordal tolerance for display / DXF cache meshes (`Solid3d::faces`).
+    ///
+    /// Keeps small/medium solids (`R <= 14`) and planar solids at `0.05` model units while
+    /// preventing O(R) triangle and memory explosion on large curved B-Rep solids (`R >= 50..1e6`).
+    /// Export paths (`export_stl_binary` / `export.stl`) ignore this and honor their explicit
+    /// physical tolerance.
+    pub fn display_tolerance(&self) -> f64 {
+        let rel = self.curved_characteristic_scale() * 0.0035;
+        if rel.is_finite() && rel > 0.05 { rel } else { 0.05 }
+    }
+
+    fn metrics_mesh(&self) -> Result<TriangleMesh, BrepError> {
+        let scale = self.curved_characteristic_scale();
+        let base = {
+            let rel = scale * 0.0014;
+            if rel.is_finite() && rel > 0.02 { rel } else { 0.02 }
+        };
+        let t1 = base;
+        let t2 = (base * 5.0).max(0.1);
+        let t3 = (base * 12.5).max(0.25);
+        self.triangulate(t1).or_else(|_| self.triangulate(t2)).or_else(|_| self.triangulate(t3))
+    }
+
+    /// Compute the 3D bounding box by triangulating with a scale-bounded coarse tolerance.
     pub fn bounding_box(&self) -> Bounds3 {
-        match self.triangulate(0.1) {
+        let rel = self.curved_characteristic_scale() * 0.007;
+        let tol = if rel.is_finite() && rel > 0.1 { rel } else { 0.1 };
+        match self.triangulate(tol) {
             Ok(mesh) => mesh.bounding_box(),
             Err(_) => Bounds3::EMPTY,
         }
     }
 
-    /// Compute volume by fine tessellation divergence theorem.
+    /// Compute `(volume, surface_area, bounding_box)` from a single fine scale-bounded tessellation.
+    pub fn metrics(&self) -> Result<(f64, f64, Bounds3), BrepError> {
+        let mesh = self.metrics_mesh()?;
+        Ok((mesh.signed_volume().abs(), mesh.surface_area(), mesh.bounding_box()))
+    }
+
+    /// Compute volume by fine scale-bounded tessellation divergence theorem.
     pub fn volume(&self) -> Result<f64, BrepError> {
-        let mesh = self.triangulate(0.02).or_else(|_| self.triangulate(0.1)).or_else(|_| self.triangulate(0.25))?;
+        let mesh = self.metrics_mesh()?;
         Ok(mesh.signed_volume().abs())
     }
 
-    /// Compute total surface area by summing triangle areas of a fine tessellation.
+    /// Compute total surface area by summing triangle areas of a fine scale-bounded tessellation.
     pub fn surface_area(&self) -> Result<f64, BrepError> {
-        let mesh = self.triangulate(0.02).or_else(|_| self.triangulate(0.1)).or_else(|_| self.triangulate(0.25))?;
+        let mesh = self.metrics_mesh()?;
         Ok(mesh.surface_area())
     }
 

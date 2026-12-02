@@ -1356,19 +1356,89 @@ fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, strok
 /// poligonales), las aristas topológicas reales se conservan sin importar su ángulo diedro.
 const CREASE_ANGLE_DOT_HEURISTIC: f64 = 0.866_025_403_784_438_6;
 
-fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
-    let quantize = |v: Vec3| -> (i64, i64, i64) { ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64) };
+/// Quantize a vertex coordinate relative to a solid's bounding box so edge classification and
+/// smooth vertex-normal accumulation remain scale-invariant across tiny (`1e-4`), large (`1e4`),
+/// and georeferenced (`1e9`) solids without `i64` overflow or vertex collapse.
+fn solid_vertex_key(bbox: &cadcraft_doc::Bounds3, v: Vec3) -> (i64, i64, i64) {
+    let origin = if bbox.is_empty() || !bbox.min.is_finite() { Vec3::ZERO } else { bbox.min };
+    let span = if bbox.is_empty() || !bbox.is_finite() {
+        1.0
+    } else {
+        let s = bbox.size();
+        s.x.abs().max(s.y.abs()).max(s.z.abs()).max(1e-9)
+    };
+    let inv_cell = 100_000.0 / span;
+    let q = |d: f64| -> i64 {
+        let scaled = d * inv_cell;
+        if scaled.is_finite() { scaled.clamp(-4.0e15, 4.0e15).round() as i64 } else { 0 }
+    };
+    (q(v.x - origin.x), q(v.y - origin.y), q(v.z - origin.z))
+}
 
+/// Inline crease-respecting incident face-normal bucket per quantized vertex (zero per-vertex heap
+/// allocations). Used for smooth Conceptual Gouraud shading on curved solids (`Sphere`, `Cylinder`)
+/// while preserving crisp creases where dihedral angle exceeds 30°.
+struct SmoothVertexBucket {
+    entries: [(Vec3, f64); 16],
+    count: usize,
+}
+
+impl SmoothVertexBucket {
+    fn push(&mut self, unit_normal: Vec3, area_weight: f64) {
+        if let Some(slot) = self.entries.get_mut(self.count) {
+            *slot = (unit_normal, area_weight);
+            self.count += 1;
+        }
+    }
+
+    fn smooth_normal(&self, face_normal: Vec3) -> Vec3 {
+        let mut acc = Vec3::ZERO;
+        let slice = self.entries.get(..self.count).unwrap_or(&[]);
+        for &(ni, w) in slice {
+            if ni.dot(face_normal) >= CREASE_ANGLE_DOT_HEURISTIC {
+                acc = acc + ni * w;
+            }
+        }
+        if acc.len() > 1e-12 { acc.normalized() } else { face_normal }
+    }
+}
+
+fn build_smooth_vertex_normals(s: &cadcraft_doc::Solid3d) -> std::collections::HashMap<(i64, i64, i64), SmoothVertexBucket> {
+    let mut map: std::collections::HashMap<(i64, i64, i64), SmoothVertexBucket> = std::collections::HashMap::with_capacity(s.faces.len());
+    for f in &s.faces {
+        let c = &f.corners;
+        let is_triangle = c[2] == c[3];
+        let v1 = c[1] - c[0];
+        let v2 = c[2] - c[0];
+        let n = v1.cross(v2);
+        let area2 = n.len();
+        if area2 <= 1e-18 || !area2.is_finite() {
+            continue;
+        }
+        let unit_n = n * (1.0 / area2);
+        let vert_count = if is_triangle { 3 } else { 4 };
+        for &pt in c.iter().take(vert_count) {
+            let key = solid_vertex_key(&s.bbox, pt);
+            let bucket = map.entry(key).or_insert_with(|| SmoothVertexBucket { entries: [(Vec3::ZERO, 0.0); 16], count: 0 });
+            bucket.push(unit_n, area2);
+        }
+    }
+    map
+}
+
+fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
     let is_smooth_curved =
         s.recipe.features.iter().any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
 
     struct EdgeRecord {
         p1: Vec3,
         p2: Vec3,
-        normals: Vec<Vec3>,
+        normals: [Vec3; 8],
+        normal_count: usize,
     }
 
-    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), EdgeRecord> = std::collections::HashMap::new();
+    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), EdgeRecord> =
+        std::collections::HashMap::with_capacity(s.faces.len().saturating_mul(2));
 
     for f in &s.faces {
         let c = &f.corners;
@@ -1377,7 +1447,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
         let v1 = c[1] - c[0];
         let v2 = c[2] - c[0];
         let n = v1.cross(v2);
-        if n.len() <= 1e-9 {
+        if n.len() <= 1e-18 {
             continue;
         }
         let normal = n.normalized();
@@ -1389,15 +1459,16 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
             if p1 == p2 {
                 continue;
             }
-            let q1 = quantize(p1);
-            let q2 = quantize(p2);
+            let q1 = solid_vertex_key(&s.bbox, p1);
+            let q2 = solid_vertex_key(&s.bbox, p2);
             if q1 == q2 {
                 continue;
             }
             let key = if q1 < q2 { (q1, q2) } else { (q2, q1) };
-            let rec = edges.entry(key).or_insert_with(|| EdgeRecord { p1, p2, normals: Vec::with_capacity(2) });
-            if rec.normals.len() < 8 {
-                rec.normals.push(normal);
+            let rec = edges.entry(key).or_insert_with(|| EdgeRecord { p1, p2, normals: [Vec3::ZERO; 8], normal_count: 0 });
+            if let Some(slot) = rec.normals.get_mut(rec.normal_count) {
+                *slot = normal;
+                rec.normal_count += 1;
             }
         }
     }
@@ -1405,7 +1476,8 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
     let mut result = Vec::new();
 
     for rec in edges.values() {
-        let draw_this_edge = match rec.normals.len() {
+        let normals = rec.normals.get(..rec.normal_count).unwrap_or(&[]);
+        let draw_this_edge = match normals.len() {
             0 => false,
             1 => {
                 // Open boundary edge: edge belongs to only 1 face (open sheet / unclosed mesh). Always draw.
@@ -1416,7 +1488,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                     // Sólido facetado (e.g. extrusión de polígono, prisma o caja):
                     // Todas las aristas topológicas reales se conservan, incluso si el ángulo diedro es <= 30°.
                     // Solo se descartan diagonales coplanares idénticas (diedro 0°, n1 . n2 > 0.9999) fruto de triangulación plana.
-                    let coplanar = rec.normals.windows(2).all(|w| w[0].dot(w[1]) > 0.9999);
+                    let coplanar = normals.windows(2).all(|w| w[0].dot(w[1]) > 0.9999);
                     !coplanar
                 } else {
                     // Superficie analítica curva discretizada (cilindro / esfera):
@@ -1426,8 +1498,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                     let mut has_back = false;
 
                     // Robusto para 2 o más normales (incidencias no manifold)
-                    for i in 0..rec.normals.len() {
-                        let ni = rec.normals[i];
+                    for (i, &ni) in normals.iter().enumerate() {
                         let dot_cam = ni.dot(view_dir);
                         // Tolerancia de 1e-5 para estados casi tangentes de cámara (grazing angles)
                         if dot_cam > 1e-5 {
@@ -1436,7 +1507,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
                             has_back = true;
                         }
 
-                        for nj in rec.normals.iter().skip(i + 1) {
+                        for nj in normals.iter().skip(i + 1) {
                             if ni.dot(*nj) < CREASE_ANGLE_DOT_HEURISTIC {
                                 is_crease = true;
                                 break;
@@ -1626,36 +1697,62 @@ pub(crate) fn build_3d_mesh(
                 }
                 // 1. Filled faces in Conceptual mode
                 if is_conceptual {
+                    let is_smooth_curved = s
+                        .recipe
+                        .features
+                        .iter()
+                        .any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
+                    let smooth_normals = if is_smooth_curved { Some(build_smooth_vertex_normals(s)) } else { None };
+                    let shade = |n: Vec3, smooth: bool| -> [u8; 4] {
+                        let factor = if smooth {
+                            let half_lambert = (0.5 + 0.5 * n.dot(light)) as f32;
+                            0.35 + 0.65 * half_lambert
+                        } else {
+                            let diff = n.dot(light).abs() as f32;
+                            0.4 + 0.6 * diff
+                        };
+                        let r = ((f32::from(color_r) * factor).clamp(0.0, 255.0)) as u8;
+                        let g = ((f32::from(color_g) * factor).clamp(0.0, 255.0)) as u8;
+                        let b = ((f32::from(color_b) * factor).clamp(0.0, 255.0)) as u8;
+                        crate::gpu::premultiplied_u8([r, g, b], alpha)
+                    };
+
                     for f in &s.faces {
                         let c = &f.corners;
                         let is_triangle = c[2] == c[3];
                         let v1 = c[1] - c[0];
                         let v2 = c[2] - c[0];
                         let n = v1.cross(v2);
-                        if n.len() <= 1e-9 {
+                        if n.len() <= 1e-18 {
                             continue;
                         }
                         let normal = n.normalized();
-                        let diff = normal.dot(light).abs() as f32;
-                        let factor = 0.4 + 0.6 * diff;
-                        let r = ((f32::from(color_r) * factor).clamp(0.0, 255.0)) as u8;
-                        let g = ((f32::from(color_g) * factor).clamp(0.0, 255.0)) as u8;
-                        let b = ((f32::from(color_b) * factor).clamp(0.0, 255.0)) as u8;
-                        let fill_col = crate::gpu::premultiplied_u8([r, g, b], alpha);
+                        let vert_col = |pt: Vec3| -> [u8; 4] {
+                            if let Some(ref map) = smooth_normals {
+                                let sn = map.get(&solid_vertex_key(&s.bbox, pt)).map_or(normal, |b| b.smooth_normal(normal));
+                                shade(sn, true)
+                            } else {
+                                shade(normal, false)
+                            }
+                        };
 
+                        let c0 = vert_col(c[0]);
+                        let c1 = vert_col(c[1]);
+                        let c2 = vert_col(c[2]);
                         let p0 = [(c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32];
                         let p1 = [(c[1].x - origin.x) as f32, (c[1].y - origin.y) as f32, (c[1].z - origin.z) as f32];
                         let p2 = [(c[2].x - origin.x) as f32, (c[2].y - origin.y) as f32, (c[2].z - origin.z) as f32];
 
-                        crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
-                        crate::gpu::push_vertex3d(&mut m.tris, p1, fill_col);
-                        crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
+                        crate::gpu::push_vertex3d(&mut m.tris, p0, c0);
+                        crate::gpu::push_vertex3d(&mut m.tris, p1, c1);
+                        crate::gpu::push_vertex3d(&mut m.tris, p2, c2);
 
                         if !is_triangle {
+                            let c3 = vert_col(c[3]);
                             let p3 = [(c[3].x - origin.x) as f32, (c[3].y - origin.y) as f32, (c[3].z - origin.z) as f32];
-                            crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
-                            crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
-                            crate::gpu::push_vertex3d(&mut m.tris, p3, fill_col);
+                            crate::gpu::push_vertex3d(&mut m.tris, p0, c0);
+                            crate::gpu::push_vertex3d(&mut m.tris, p2, c2);
+                            crate::gpu::push_vertex3d(&mut m.tris, p3, c3);
                         }
                     }
                 }
@@ -8954,5 +9051,44 @@ mod hatch_pick_tests {
         orbit_cam.set_view_dir(Vec3::new(0.9, -1.4, 0.6));
         app.session.set_camera(orbit_cam);
         let _ = check_view(&mut app, "arbitrary_orbit");
+    }
+
+    #[test]
+    fn conceptual_curved_solid_uses_smooth_crease_respecting_vertex_colors() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("solid.sphere", &serde_json::json!({"center": [0.0, 0.0, 0.0], "radius": 10.0})).unwrap();
+        let cam = app.session.camera();
+        let sphere_mesh = super::build_3d_mesh(&app.session, Vec3::ZERO, cam.view_dir(), true, None);
+        assert!(sphere_mesh.tris.len() >= 3 * crate::gpu::VERTEX3D_SIZE);
+
+        // Smooth Gouraud shading on a sphere must produce triangles whose 3 vertices do not all share identical RGBA.
+        let stride = crate::gpu::VERTEX3D_SIZE;
+        let tri_stride = 3 * stride;
+        let mut varied_tris = 0usize;
+        let mut total_tris = 0usize;
+        for chunk in sphere_mesh.tris.chunks_exact(tri_stride) {
+            total_tris += 1;
+            let c0 = &chunk[12..16];
+            let c1 = &chunk[stride + 12..stride + 16];
+            let c2 = &chunk[2 * stride + 12..2 * stride + 16];
+            if c0 != c1 || c1 != c2 {
+                varied_tris += 1;
+            }
+        }
+        assert!(total_tris > 100 && total_tris <= 6000, "unexpected sphere tri count {total_tris}");
+        assert!(varied_tris > total_tris / 2, "expected smooth per-vertex shading on sphere, varied={varied_tris}/{total_tris}");
+
+        // Faceted Box must keep flat per-face shading (identical vertex colors per triangle).
+        let mut box_app = CadApp::new(Session::new(), Services::default());
+        box_app.session.execute("solid.box", &serde_json::json!({"origin": [0.0, 0.0, 0.0], "size": [10.0, 10.0, 10.0]})).unwrap();
+        let box_mesh = super::build_3d_mesh(&box_app.session, Vec3::ZERO, cam.view_dir(), true, None);
+        assert!(!box_mesh.tris.is_empty());
+        for chunk in box_mesh.tris.chunks_exact(tri_stride) {
+            let c0 = &chunk[12..16];
+            let c1 = &chunk[stride + 12..stride + 16];
+            let c2 = &chunk[2 * stride + 12..2 * stride + 16];
+            assert_eq!(c0, c1, "box triangle must remain flat-shaded");
+            assert_eq!(c1, c2, "box triangle must remain flat-shaded");
+        }
     }
 }

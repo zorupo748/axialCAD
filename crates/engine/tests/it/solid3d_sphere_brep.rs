@@ -660,3 +660,49 @@ fn sphere_hostile_inputs_strict_validation_and_atomicity() {
     };
     assert!(s.execute("query.metrics", &json!({ "handle": bad_h.hex() })).is_err());
 }
+
+#[test]
+fn sphere_large_radius_display_cache_bounded_and_stl_independent() {
+    let mut s = Session::new();
+
+    for &r in &[500.0_f64, 2000.0, 10_000.0] {
+        let res = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": r })).expect("large sphere create");
+        let h = Handle::parse_hex(res["handle"].as_str().unwrap()).unwrap();
+        let sol = get_solid(&s, h);
+        assert!(sol.faces.len() <= 6000, "large sphere R={r} display cache must stay O(1) bounded, got {} faces", sol.faces.len());
+        let m = s.execute("query.metrics", &json!({ "handle": h.hex() })).expect("large sphere metrics");
+        let vol = m["volume"].as_f64().unwrap();
+        let area = m["surface_area"].as_f64().unwrap();
+        let exp_v = (4.0 / 3.0) * std::f64::consts::PI * r * r * r;
+        let exp_a = 4.0 * std::f64::consts::PI * r * r;
+        assert!((vol - exp_v).abs() / exp_v < 0.006, "R={r} vol mismatch: {vol} vs {exp_v}");
+        assert!((area - exp_a).abs() / exp_a < 0.006, "R={r} area mismatch: {area} vs {exp_a}");
+
+        // Mirror + UNDO/REDO on large sphere stays bounded and responsive.
+        let mir =
+            s.execute("mirror", &json!({ "handles": [h.hex()], "p1": [r * 2.0, 0.0], "p2": [r * 2.0, 10.0], "erase": false })).expect("mirror large");
+        let mh = Handle::parse_hex(mir["handles"][0].as_str().unwrap()).unwrap();
+        assert!(get_solid(&s, mh).faces.len() <= 6000);
+        s.execute("undo", &json!({})).expect("undo large mirror");
+        s.execute("redo", &json!({})).expect("redo large mirror");
+        s.execute("erase", &json!({ "handles": [h.hex(), mh.hex()] })).expect("cleanup");
+    }
+
+    // Export STL physical tolerance remains independent of display cache tolerance.
+    let s10 = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": 10.0 })).expect("R=10 sphere");
+    let h10 = s10["handle"].as_str().unwrap();
+    let stl_05 = std::env::temp_dir().join(format!("b4_stl_indep_05_{}.stl", std::process::id()));
+    let stl_02 = std::env::temp_dir().join(format!("b4_stl_indep_02_{}.stl", std::process::id()));
+    let _ = std::fs::remove_file(&stl_05);
+    let _ = std::fs::remove_file(&stl_02);
+    let r05 =
+        s.execute("export.stl", &json!({ "handle": h10, "path": stl_05.to_string_lossy(), "unit": "mm", "tolerance": 0.05 })).expect("stl 0.05");
+    let r02 =
+        s.execute("export.stl", &json!({ "handle": h10, "path": stl_02.to_string_lossy(), "unit": "mm", "tolerance": 0.02 })).expect("stl 0.02");
+    assert!(
+        r02["triangles_count"].as_u64().unwrap() > r05["triangles_count"].as_u64().unwrap(),
+        "export.stl at 0.02 mm must still produce finer mesh than 0.05 mm"
+    );
+    let _ = std::fs::remove_file(&stl_05);
+    let _ = std::fs::remove_file(&stl_02);
+}

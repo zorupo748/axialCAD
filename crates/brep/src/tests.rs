@@ -1915,3 +1915,57 @@ fn test_brep_sphere_recipe_rejects_collapsed_transforms_direct_and_in_boolean() 
     let bb_sc = eval_sc.triangulate(0.05).expect("mesh noop scale").bounding_box();
     assert!(bb_sc.center().len() < 1e-9, "noop scale B-Rep center drifted to {:?}", bb_sc.center());
 }
+
+#[test]
+fn test_brep_sphere_scale_bounded_display_and_metrics() {
+    for &r in &[10.0_f64, 100.0, 500.0, 2000.0, 10_000.0] {
+        let s = BrepSolid::sphere(Vec3::ZERO, r).expect("sphere B-Rep");
+        let tol = s.display_tolerance();
+        let mesh = s.triangulate(tol).expect("display tessellation");
+        mesh.validate_closed_manifold().expect("display mesh must be closed manifold");
+        assert!(
+            mesh.triangles.len() <= 6000,
+            "display tessellation for R={r} must remain O(1) bounded, got {} triangles (tol={tol})",
+            mesh.triangles.len()
+        );
+        let (vol, area, bb) = s.metrics().expect("single-pass metrics");
+        let exp_v = (4.0 / 3.0) * std::f64::consts::PI * r * r * r;
+        let exp_a = 4.0 * std::f64::consts::PI * r * r;
+        assert!((vol - exp_v).abs() / exp_v < 0.006, "R={r} volume mismatch: got {vol}, exp {exp_v}");
+        assert!((area - exp_a).abs() / exp_a < 0.006, "R={r} area mismatch: got {area}, exp {exp_a}");
+        assert!((bb.min.x + r).abs() < r * 0.02 && (bb.max.x - r).abs() < r * 0.02, "R={r} bbox mismatch: {bb:?}");
+    }
+
+    // Explicit fine tessellation (used by STL export) must still honor caller-requested tolerance.
+    let s10 = BrepSolid::sphere(Vec3::ZERO, 10.0).expect("R=10 sphere");
+    let coarse = s10.triangulate(0.05).expect("0.05 mesh");
+    let fine = s10.triangulate(0.02).expect("0.02 mesh");
+    assert!(
+        fine.triangles.len() > coarse.triangles.len(),
+        "explicit fine tolerance 0.02 must still refine beyond 0.05 ({} vs {})",
+        fine.triangles.len(),
+        coarse.triangles.len()
+    );
+}
+
+#[test]
+fn test_brep_boolean_recipe_cache_reuses_prefix_deterministically() {
+    let mut r_sub = Recipe::new();
+    r_sub.add_feature(1, FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(20.0, 20.0, 20.0) });
+    r_sub.add_feature(2, FeatureOp::Box { origin: Vec3::new(5.0, 5.0, -5.0), size: Vec3::new(10.0, 10.0, 30.0) });
+    r_sub.add_feature(3, FeatureOp::Boolean { kind: BooleanKind::Difference, target_id: 1, tool_id: 2, oversized: true });
+
+    let a = BrepSolid::evaluate_recipe(&r_sub).expect("first boolean eval");
+    let b = BrepSolid::evaluate_recipe(&r_sub).expect("cached boolean eval");
+    let (va, aa, _) = a.metrics().expect("metrics a");
+    let (vb, ab, _) = b.metrics().expect("metrics b");
+    assert!((va - vb).abs() < 1e-9 && (aa - ab).abs() < 1e-9, "cached boolean diverged: ({va},{aa}) vs ({vb},{ab})");
+
+    // Downstream transform recipe reuses the cached boolean prefix and mirrors deterministically.
+    let mut r_mir = r_sub.clone();
+    r_mir.add_feature(4, FeatureOp::Mirror { target_id: 3, origin: Vec3::new(30.0, 0.0, 0.0), normal: Vec3::X });
+    let m = BrepSolid::evaluate_recipe(&r_mir).expect("mirrored boolean via cached prefix");
+    let (vm, am, bb_m) = m.metrics().expect("metrics mirrored");
+    assert!((vm - va).abs() < 1e-6 && (am - aa).abs() < 1e-6, "mirrored metrics mismatch");
+    assert!((bb_m.min.x - 40.0).abs() < 0.2 && (bb_m.max.x - 60.0).abs() < 0.2, "mirrored bbox wrong: {bb_m:?}");
+}
