@@ -46,4 +46,8 @@ pub enum BrepError {
     /// STEP AP203/214 export failed.
     #[error("STEP export error: {0}")]
     StepExportError(String),
+
+    /// Operation was cancelled cooperatively between evaluation stages.
+    #[error("operation cancelled")]
+    Cancelled,
 }

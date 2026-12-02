@@ -14,6 +14,7 @@ pub mod atomic_write;
 pub mod audit;
 pub mod autosave;
 pub mod blockedit;
+pub mod brep_async;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capped_read;
 pub mod cmd;
@@ -139,6 +140,8 @@ pub struct DocState {
     pub title: String,
     pub saved: Arc<Drawing>,
     pub revision: u64,
+    /// Monotonic counter incremented only when the drawing data itself is mutated (never by view-only `touch()`).
+    pub doc_mutation_gen: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -182,6 +185,7 @@ impl DocState {
             path,
             title: title.into(),
             revision: 1,
+            doc_mutation_gen: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -797,6 +801,14 @@ pub struct Session {
     pub orbit_sensitivity: f64,
     /// Monotonic start time of this session, for elapsed time measurements (e.g. MILLISECS).
     pub started_at: std::time::Instant,
+    /// When true (native interactive desktop UI), cold B-Rep evaluations defer into `pending_brep_job`
+    /// instead of blocking the GUI thread. Always false on WASM, CLI, and scripts.
+    pub defer_cold_brep: bool,
+    /// Internal re-entrancy guard set while committing a prewarmed deferred B-Rep operation.
+    pub(crate) executing_deferred_commit: bool,
+    /// Deferred cold B-Rep job produced by an interactive command or command-line JSON call,
+    /// consumed and launched by the UI layer's background worker.
+    pub pending_brep_job: Option<brep_async::BrepJobSpec>,
 }
 
 impl Default for Session {
@@ -870,6 +882,9 @@ impl Session {
             hatch_preview_params: None,
             orbit_sensitivity: 1.0,
             started_at: std::time::Instant::now(),
+            defer_cold_brep: false,
+            executing_deferred_commit: false,
+            pending_brep_job: None,
         }
     }
     /// Synchronize session-level drafting settings (`gridmode`) from the currently active drawing's header.
@@ -1134,7 +1149,51 @@ impl Session {
     }
     /// Copy-on-write access to the drawing.
     pub fn doc_mut(&mut self) -> Result<&mut Drawing> {
-        Ok(Arc::make_mut(&mut self.state_mut()?.doc))
+        let st = self.state_mut()?;
+        st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
+        Ok(Arc::make_mut(&mut st.doc))
+    }
+
+    /// Whether cold B-Rep evaluations should defer off the GUI thread into `pending_brep_job`.
+    pub(crate) fn should_defer_cold_brep(&self) -> bool {
+        self.defer_cold_brep && !self.in_script && !self.executing_deferred_commit && !self.lisp_running() && self.pending_brep_job.is_none()
+    }
+
+    /// Restore a document snapshot after an aborted atomic commit.
+    pub(crate) fn restore_doc_snapshot(&mut self, uid: u64, doc: Arc<Drawing>, selection: Vec<Handle>) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
+            st.doc = doc;
+            st.selection = selection;
+            st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
+        }
+    }
+
+    /// Finalize an atomic UI-thread commit (from a background B-Rep job) with post-command passes,
+    /// finite-coordinate guard, and exactly 1 undo step.
+    pub(crate) fn finish_atomic_commit(
+        &mut self,
+        cmd_id: &str,
+        label: &str,
+        before_doc: Arc<Drawing>,
+        before_sel: Vec<Handle>,
+        uid: u64,
+    ) -> Result<()> {
+        if let Some(msg) = cmd::blocks::refedit::after_command(self, &before_doc, cmd_id) {
+            self.restore_doc_snapshot(uid, before_doc, before_sel);
+            return Err(EngineError::Other(msg));
+        }
+        self.after_command(Some(&before_doc), Some(uid), true);
+        self.refuse_non_finite(Some(uid), &before_doc, &before_sel, cmd_id)?;
+        let grouped = self.lisp_groups_undo();
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
+            && !Arc::ptr_eq(&before_doc, &st.doc)
+        {
+            if !grouped {
+                st.push_undo(Snapshot { label: label.to_string(), doc: before_doc, selection: before_sel });
+            }
+            st.revision += 1;
+        }
+        Ok(())
     }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
@@ -2541,6 +2600,7 @@ impl Session {
         st.selection = Vec::new();
         st.redo.push(cur);
         st.revision += 1;
+        st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
         Ok(Some(snap.label))
     }
     pub fn redo(&mut self) -> Result<Option<String>> {
@@ -2552,6 +2612,7 @@ impl Session {
         st.selection = Vec::new();
         st.undo.push(cur);
         st.revision += 1;
+        st.doc_mutation_gen = st.doc_mutation_gen.wrapping_add(1);
         Ok(Some(snap.label))
     }
 

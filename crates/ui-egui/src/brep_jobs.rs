@@ -1,0 +1,871 @@
+//! Bounded background execution for cold B-Rep operations (`MAX_ACTIVE_BREP_JOBS = 1`).
+//!
+//! Follows the same non-blocking worker pattern as [`crate::opening`], without `unsafe` or
+//! shared mutable document access:
+//! - The GUI thread clones only `Send` inputs ([`BrepJobSpec`]) and captures the active document's
+//!   identity ([`OriginDoc`]).
+//! - One bounded native worker thread evaluates the cold B-Rep recipe / tessellation / STL bytes.
+//! - Between stages, cancellation is cooperative via `Arc<AtomicBool>`. Inside an individual
+//!   `truck_shapeops` call (which has no interruption hook), cancellation honestly marks the job
+//!   as *cancelling / discarding result* and keeps the single worker slot reserved until the
+//!   thread finishes so repeated clicks cannot accumulate parallel workers.
+//! - Results are applied atomically on the GUI thread only when the job was not cancelled and the
+//!   origin document/tab is unchanged (`OriginDoc::verify`), producing 1 atomic undo/redo step.
+//! - On `wasm32` (no standard threads), operations run synchronously.
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::Sender;
+
+#[cfg(not(target_arch = "wasm32"))]
+use cadcraft_engine::brep_async::{BrepJobResult, BrepJobSpec, OriginDoc};
+use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
+use serde_json::json;
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::control::ControlResponse;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::theme::Tokens;
+
+/// Strict upper bound on concurrent background B-Rep workers.
+pub const MAX_ACTIVE_BREP_JOBS: usize = 1;
+
+/// Honest cancellation semantics reported to UI inspection and diagnostics.
+pub const CANCEL_SEMANTICS: &str = "cooperative-between-stages-discard-in-kernel";
+
+/// Pluggable worker execution function (defaults to `cadcraft_engine::brep_async::execute_job`;
+/// tests inject a deterministic controllable worker).
+#[cfg(not(target_arch = "wasm32"))]
+pub type WorkerRunner = Arc<dyn Fn(BrepJobSpec, Arc<AtomicBool>) -> BrepJobResult + Send + Sync>;
+
+/// A completed background B-Rep job delivered back to the UI thread for atomic commit or discard.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct FinishedBrepJob {
+    pub id: u64,
+    pub label: String,
+    pub command: String,
+    pub origin: OriginDoc,
+    pub cancelling: bool,
+    pub result: BrepJobResult,
+    pub control_reply: Option<Sender<ControlResponse>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ActiveJob {
+    id: u64,
+    label: String,
+    command: String,
+    origin: OriginDoc,
+    started: std::time::Instant,
+    cancel: Arc<AtomicBool>,
+    cancelling: bool,
+    rx: std::sync::mpsc::Receiver<BrepJobResult>,
+    control_reply: Option<Sender<ControlResponse>>,
+}
+
+/// Manages at most one active background B-Rep job.
+pub struct BrepJobs {
+    #[cfg(not(target_arch = "wasm32"))]
+    active: Option<ActiveJob>,
+    #[cfg(not(target_arch = "wasm32"))]
+    next_id: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    runner: WorkerRunner,
+}
+
+impl Default for BrepJobs {
+    fn default() -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            active: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            next_id: 1,
+            #[cfg(not(target_arch = "wasm32"))]
+            runner: Arc::new(cadcraft_engine::brep_async::execute_job),
+        }
+    }
+}
+
+impl Drop for BrepJobs {
+    fn drop(&mut self) {
+        self.cancel_for_shutdown();
+    }
+}
+
+impl BrepJobs {
+    /// Replace the worker runner with a deterministic mock in tests.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn set_worker(&mut self, runner: WorkerRunner) {
+        self.runner = runner;
+    }
+
+    /// Whether a background B-Rep worker is currently active (including while cancelling/draining).
+    pub fn busy(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.active.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    /// Structured status exposed through `ui.inspect` (`brepJob` field).
+    pub fn inspect_json(&self) -> Value {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(job) = &self.active else {
+                return Value::Null;
+            };
+            json!({
+                "id": job.id,
+                "label": job.label,
+                "command": job.command,
+                "state": if job.cancelling { "cancelling" } else { "running" },
+                "cancelling": job.cancelling,
+                "cancelSemantics": CANCEL_SEMANTICS,
+                "elapsedSec": job.started.elapsed().as_secs_f64(),
+                "docUid": job.origin.uid,
+                "activeWorkers": 1,
+                "maxWorkers": MAX_ACTIVE_BREP_JOBS,
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Value::Null
+        }
+    }
+
+    /// Launch `spec` on the single bounded native worker thread.
+    ///
+    /// Rejects duplicate launches whenever a worker is already active (even if cancelling).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start(&mut self, spec: BrepJobSpec, origin: OriginDoc, control_reply: Option<Sender<ControlResponse>>) -> Result<u64, String> {
+        if let Some(current) = &self.active {
+            let why = if current.cancelling {
+                format!(
+                    "busy: previous B-Rep operation ({}) is still cancelling/discarding in the geometry kernel; wait for it to finish",
+                    current.label
+                )
+            } else {
+                format!("busy: a B-Rep operation ({}) is already running; wait for it to finish or cancel it first", current.label)
+            };
+            return Err(why);
+        }
+
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let label = spec.label().to_string();
+        let command = spec.command_id().to_string();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel);
+        let runner = Arc::clone(&self.runner);
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let spawned = std::thread::Builder::new().name(format!("cadcraft-brep-{id}")).spawn(move || {
+            let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || runner(spec, cancel_worker))) {
+                Ok(res) => res,
+                Err(payload) => {
+                    let msg = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unexpected panic".into());
+                    Err(cadcraft_engine::brep_async::BrepJobError::Failed(format!(
+                        "internal error in B-Rep worker (the drawing was kept as it was): {msg}"
+                    )))
+                }
+            };
+            let _ = tx.send(outcome);
+        });
+
+        if let Err(e) = spawned {
+            return Err(format!("could not start B-Rep worker thread for {label}: {e}"));
+        }
+
+        self.active =
+            Some(ActiveJob { id, label, command, origin, started: std::time::Instant::now(), cancel, cancelling: false, rx, control_reply });
+        Ok(id)
+    }
+
+    /// Request honest cancellation of the active job.
+    ///
+    /// - Sets the cooperative `AtomicBool` so upcoming stages abort immediately.
+    /// - If the worker is already inside a single `truck_shapeops` call, marks the job as
+    ///   `cancelling` so its eventual result is discarded with zero mutations and keeps the
+    ///   worker slot reserved until the thread exits.
+    /// - Immediately notifies any waiting control-channel caller that the operation was cancelled.
+    pub fn request_cancel(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(job) = &mut self.active else {
+                return false;
+            };
+            job.cancel.store(true, Ordering::Release);
+            job.cancelling = true;
+            if let Some(reply) = job.control_reply.take() {
+                let _ = reply.send(json!({
+                    "ok": false,
+                    "error": format!("B-Rep operation ({}) cancelled (result will be discarded when kernel finishes).", job.label),
+                    "cancelled": true
+                }));
+            }
+            true
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    /// Mark any active job cancelled during application shutdown so no late file write or commit
+    /// can occur, and immediately unblock any waiting control-channel caller without hanging exit.
+    pub fn cancel_for_shutdown(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(job) = &mut self.active else {
+                return;
+            };
+            job.cancel.store(true, Ordering::Release);
+            job.cancelling = true;
+            if let Some(reply) = job.control_reply.take() {
+                let _ = reply.send(json!({
+                    "ok": false,
+                    "error": format!("B-Rep operation ({}) cancelled: application closing.", job.label),
+                    "cancelled": true
+                }));
+            }
+        }
+    }
+
+    /// Non-blocking poll called once per UI frame. Returns `Some(FinishedBrepJob)` once the
+    /// worker thread has produced its result (or died unexpectedly), freeing the worker slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll(&mut self) -> Option<FinishedBrepJob> {
+        let ready = match self.active.as_ref()?.rx.try_recv() {
+            Ok(res) => Some(res),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(cadcraft_engine::brep_async::BrepJobError::Failed(
+                "B-Rep worker exited unexpectedly without returning a result (the drawing was kept as it was)".into(),
+            ))),
+        }?;
+        let job = self.active.take()?;
+        Some(FinishedBrepJob {
+            id: job.id,
+            label: job.label,
+            command: job.command,
+            origin: job.origin,
+            cancelling: job.cancelling,
+            result: ready,
+            control_reply: job.control_reply,
+        })
+    }
+
+    /// Paint the non-modal foreground status card while a B-Rep worker is running.
+    ///
+    /// Shows operation name, spinner, honest elapsed time (no fake percentage), and an explicit
+    /// "Cancel (discard)" action. Keeps requesting repaints every 50 ms so the UI remains live.
+    pub fn show(&mut self, ctx: &egui::Context) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some((label, secs, cancelling)) = self.active.as_ref().map(|j| (j.label.clone(), j.started.elapsed().as_secs_f64(), j.cancelling))
+            else {
+                return false;
+            };
+            let t = Tokens::get();
+            let mut clicked_cancel = false;
+            egui::Area::new(egui::Id::new("cc_brep_job"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 96.0))
+                .interactable(true)
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(t.panel)
+                        .stroke(egui::Stroke::new(1.0, t.accent))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(16, 10))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new().color(t.accent));
+                                let text = if cancelling {
+                                    format!("Cancelling B-Rep: {label} — discarding result when kernel finishes... {secs:.1} s")
+                                } else {
+                                    format!("Computing B-Rep: {label}... {secs:.1} s")
+                                };
+                                ui.label(egui::RichText::new(text).color(t.text));
+                                ui.add_space(8.0);
+                                let btn_label = if cancelling { "Cancelling..." } else { "Cancel (discard)" };
+                                let btn = ui.add_enabled(!cancelling, egui::Button::new(btn_label));
+                                crate::control::record_widget(ui, &btn, btn_label, "button", None);
+                                if btn.clicked() {
+                                    clicked_cancel = true;
+                                }
+                            });
+                        });
+                });
+            if clicked_cancel {
+                self.request_cancel();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            clicked_cancel
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ctx;
+            false
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::time::{Duration, Instant};
+
+    use cadcraft_doc::{EntityKind, Handle, Recipe, Solid3d};
+    use cadcraft_engine::Session;
+    use cadcraft_engine::brep_async::{BrepJobError, BrepJobOutcome, BrepJobSpec, execute_job};
+    use serde_json::json;
+
+    use super::*;
+    use crate::{CadApp, ControlRequest, Services};
+
+    fn make_app_with_two_boxes(seed: f64) -> (CadApp, String, String) {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ox = seed * 100.0;
+        let b1 = app
+            .session
+            .execute("solid.box", &json!({"origin": [ox, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
+            .ok()
+            .and_then(|v| v["handle"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let b2 = app
+            .session
+            .execute("solid.box", &json!({"origin": [ox + 5.0, -1.0, -1.0], "size": [10.0, 12.0, 12.0]}))
+            .ok()
+            .and_then(|v| v["handle"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        assert!(!b1.is_empty() && !b2.is_empty());
+        (app, b1, b2)
+    }
+
+    fn pump_frame(app: &mut CadApp, ctx: &egui::Context) {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.logic(ui.ctx());
+        });
+        out.textures_delta.clear();
+    }
+
+    fn wait_until_idle(app: &mut CadApp, ctx: &egui::Context) {
+        let t = Instant::now();
+        while app.brep_jobs.busy() && t.elapsed() < Duration::from_secs(5) {
+            pump_frame(app, ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        pump_frame(app, ctx);
+        assert!(!app.brep_jobs.busy(), "B-Rep worker did not finish within timeout");
+    }
+
+    fn synthetic_solid_outcome(spec: &BrepJobSpec) -> BrepJobOutcome {
+        match spec {
+            BrepJobSpec::BooleanPair { cmd, label, target, tool, delete_operands, combined_recipe } => {
+                let faces = cadcraft_doc::solid3d::sphere_faces(cadcraft_geom::Vec3::new(2.5, 5.0, 5.0), 2.5, 8, 12);
+                let bbox = cadcraft_doc::Bounds3::new(cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(5.0, 10.0, 10.0));
+                BrepJobOutcome::BooleanPair {
+                    cmd,
+                    label,
+                    target: *target,
+                    tool: *tool,
+                    delete_operands: *delete_operands,
+                    solid: Solid3d::with_faces(combined_recipe.clone(), bbox, faces),
+                }
+            }
+            other => {
+                let _ = other;
+                let faces = cadcraft_doc::solid3d::sphere_faces(cadcraft_geom::Vec3::ZERO, 1.0, 8, 12);
+                let bbox = cadcraft_doc::Bounds3::new(cadcraft_geom::Vec3::new(-1.0, -1.0, -1.0), cadcraft_geom::Vec3::new(1.0, 1.0, 1.0));
+                BrepJobOutcome::BooleanPair {
+                    cmd: "solid.subtract",
+                    label: "Subtract",
+                    target: Handle(1),
+                    tool: Handle(2),
+                    delete_operands: false,
+                    solid: Solid3d::with_faces(Recipe::new(), bbox, faces),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cold_boolean_runs_off_gui_thread_commits_single_undo_step_and_allows_view_changes() {
+        let (mut app, b1, b2) = make_app_with_two_boxes(1.0);
+        let ctx = egui::Context::default();
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let started = Arc::new(Barrier::new(2));
+        let started_w = Arc::clone(&started);
+
+        app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+            started_w.wait();
+            if let Ok(rx) = release_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            Ok(synthetic_solid_outcome(&spec))
+        }));
+
+        let before_count = app.session.doc().map(|d| d.entity_count()).unwrap_or(0);
+        let before_undo = app.session.state().map(|st| st.undo.len()).unwrap_or(0);
+
+        let r = app.run("solid.subtract", json!({"target": b1, "tool": b2, "delete_operands": true}));
+        assert!(r.is_ok());
+        assert_eq!(r.as_ref().ok().and_then(|v| v["deferred"].as_bool()), Some(true));
+        started.wait();
+
+        // While worker is blocked, GUI pumps smoothly and view commands (touch) work without invalidating origin.
+        for _ in 0..5 {
+            pump_frame(&mut app, &ctx);
+            let inspect = crate::control::inspect(&app, &ctx);
+            assert_eq!(inspect["brepJob"]["state"], "running");
+            assert_eq!(inspect["brepJob"]["activeWorkers"], 1);
+            assert_eq!(inspect["brepJob"]["maxWorkers"], 1);
+            assert_eq!(inspect["brepJob"]["cancelSemantics"], CANCEL_SEMANTICS);
+        }
+        assert!(app.run("view.neiso", json!({})).is_ok());
+        assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before_count, "no mutation before worker finishes");
+
+        // Release worker -> commits atomically as 1 undo step.
+        let _ = release_tx.send(());
+        wait_until_idle(&mut app, &ctx);
+
+        assert_eq!(crate::control::inspect(&app, &ctx)["brepJob"], Value::Null);
+        assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before_count - 1);
+        assert_eq!(app.session.state().map(|st| st.undo.len()).unwrap_or(0), before_undo + 1);
+
+        // Single undo restores both original operands; single redo restores the boolean solid.
+        assert!(app.session.undo().ok().flatten().is_some());
+        assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before_count);
+        assert!(app.session.redo().ok().flatten().is_some());
+        assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before_count - 1);
+    }
+
+    #[test]
+    fn duplicate_launch_rejected_while_running_and_while_cancelling() {
+        let (mut app, b1, b2) = make_app_with_two_boxes(2.0);
+        let ctx = egui::Context::default();
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let spawn_w = Arc::clone(&spawn_count);
+
+        app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+            spawn_w.fetch_add(1, Ordering::SeqCst);
+            if let Ok(rx) = release_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            Ok(synthetic_solid_outcome(&spec))
+        }));
+
+        assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+        assert!(app.brep_jobs.busy());
+
+        // Second launch while running must fail cleanly and NOT spawn another worker.
+        let dup = app.run("solid.subtract", json!({"target": b1, "tool": b2}));
+        assert!(dup.is_err());
+        assert!(dup.err().unwrap_or_default().contains("busy"));
+
+        // Request cancel: slot stays reserved until worker exits, so another launch is still rejected.
+        assert!(app.brep_jobs.request_cancel());
+        assert_eq!(crate::control::inspect(&app, &ctx)["brepJob"]["state"], "cancelling");
+        let dup_while_cancelling = app.run("solid.subtract", json!({"target": b1, "tool": b2}));
+        assert!(dup_while_cancelling.is_err());
+        assert!(dup_while_cancelling.err().unwrap_or_default().contains("cancelling"));
+
+        let _ = release_tx.send(());
+        wait_until_idle(&mut app, &ctx);
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1, "exactly one worker was ever spawned");
+    }
+
+    #[test]
+    fn in_flight_cancel_discards_result_with_zero_mutation_and_notifies_control_immediately() {
+        let (mut app, b1, b2) = make_app_with_two_boxes(3.0);
+        let ctx = egui::Context::default();
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let started = Arc::new(Barrier::new(2));
+        let started_w = Arc::clone(&started);
+
+        app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+            started_w.wait();
+            if let Ok(rx) = release_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            // Simulate a kernel call that ignored cancel mid-call and returned a valid solid.
+            Ok(synthetic_solid_outcome(&spec))
+        }));
+
+        let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+        app = app.with_control(ctrl_rx);
+        let before_count = app.session.doc().map(|d| d.entity_count()).unwrap_or(0);
+        let before_undo = app.session.state().map(|st| st.undo.len()).unwrap_or(0);
+
+        let (req, pending_sub) = ControlRequest::new("engine.execute", json!({"command": "solid.subtract", "params": {"target": b1, "tool": b2}}));
+        let _ = ctrl_tx.send(req);
+        pump_frame(&mut app, &ctx);
+        started.wait();
+
+        // Issue brep.cancel over control channel while subtract is blocked.
+        let (cancel_req, pending_cancel) = ControlRequest::new("brep.cancel", json!({}));
+        let _ = ctrl_tx.send(cancel_req);
+        pump_frame(&mut app, &ctx);
+
+        let cancel_resp = pending_cancel.wait(Duration::from_secs(2));
+        assert_eq!(cancel_resp["ok"], true);
+        assert_eq!(cancel_resp["result"]["cancelled"], true);
+        assert_eq!(cancel_resp["result"]["job"]["state"], "cancelling");
+
+        // Subtract caller is notified immediately of cancellation without waiting for kernel exit.
+        let sub_resp = pending_sub.wait(Duration::from_secs(2));
+        assert_eq!(sub_resp["ok"], false);
+        assert_eq!(sub_resp["cancelled"], true);
+
+        // Now kernel finishes with Ok(solid); UI must discard it with 0 doc mutation and 0 undo steps.
+        let _ = release_tx.send(());
+        wait_until_idle(&mut app, &ctx);
+
+        assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before_count);
+        assert_eq!(app.session.state().map(|st| st.undo.len()).unwrap_or(0), before_undo);
+    }
+
+    #[test]
+    fn stale_result_discarded_when_doc_modified_switched_or_closed() {
+        // Case 1: document modified while worker in flight.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(4.0);
+            let ctx = egui::Context::default();
+            let (release_tx, release_rx) = channel::<()>();
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+                if let Ok(rx) = release_rx.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(synthetic_solid_outcome(&spec))
+            }));
+            assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+            // User edits drawing during computation.
+            assert!(app.run("line", json!({"points": [[0, 0], [10, 0]]})).is_ok());
+            let count_after_line = app.session.doc().map(|d| d.entity_count()).unwrap_or(0);
+            let _ = release_tx.send(());
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(
+                app.session.doc().map(|d| d.entity_count()).unwrap_or(0),
+                count_after_line,
+                "stale boolean must not be applied after user edited drawing"
+            );
+        }
+
+        // Case 2: user switches to another document tab while worker in flight.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(5.0);
+            let ctx = egui::Context::default();
+            let (release_tx, release_rx) = channel::<()>();
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+                if let Ok(rx) = release_rx.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(synthetic_solid_outcome(&spec))
+            }));
+            let doc0_before = app.session.docs[0].doc.entity_count();
+            assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+            app.session.new_drawing(true);
+            let doc1_before = app.session.docs[1].doc.entity_count();
+            let _ = release_tx.send(());
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.docs[0].doc.entity_count(), doc0_before);
+            assert_eq!(app.session.docs[1].doc.entity_count(), doc1_before);
+        }
+
+        // Case 3: origin document closed while worker in flight.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(6.0);
+            let ctx = egui::Context::default();
+            let (release_tx, release_rx) = channel::<()>();
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+                if let Ok(rx) = release_rx.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(synthetic_solid_outcome(&spec))
+            }));
+            assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+            app.session.docs.clear();
+            let _ = release_tx.send(());
+            wait_until_idle(&mut app, &ctx);
+            assert!(app.session.docs.is_empty());
+        }
+    }
+
+    #[test]
+    fn worker_error_and_panic_recover_cleanly_without_mutation() {
+        // Explicit failure
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(7.0);
+            let ctx = egui::Context::default();
+            app.brep_jobs.set_worker(Arc::new(|_spec, _cancel| Err(BrepJobError::Failed("synthetic failure".into()))));
+            let before = app.session.doc().map(|d| d.entity_count()).unwrap_or(0);
+            assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before);
+            assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("synthetic failure")));
+        }
+
+        // Panic inside worker closure is caught and never crashes the app
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(8.0);
+            let ctx = egui::Context::default();
+            app.brep_jobs.set_worker(Arc::new(|_spec, _cancel| {
+                let _ = execute_job;
+                #[allow(clippy::panic)]
+                {
+                    panic!("simulated worker panic");
+                }
+            }));
+            let before = app.session.doc().map(|d| d.entity_count()).unwrap_or(0);
+            assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), before);
+            assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("simulated worker panic")));
+        }
+    }
+
+    #[test]
+    fn cancelled_stl_export_leaves_zero_partial_files_on_disk() {
+        let (mut app, b1, b2) = make_app_with_two_boxes(9.0);
+        let ctx = egui::Context::default();
+        let _ = app.session.execute("units", &json!({"insunits": 4}));
+        app.session.defer_cold_brep = false;
+        let sub = app
+            .session
+            .execute("solid.subtract", &json!({"target": b1, "tool": b2}))
+            .ok()
+            .and_then(|v| v["handle"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        app.session.defer_cold_brep = true;
+        assert!(!sub.is_empty());
+
+        // Clear LRU cache so the solid's boolean recipe is cold again (as after DXF reopen).
+        cadcraft_engine::brep_async::clear_recipe_cache();
+
+        let out_path = std::env::temp_dir().join(format!("cadcraft-cancelled-stl-{}.stl", std::process::id()));
+        let _ = std::fs::remove_file(&out_path);
+
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let path_for_worker = out_path.to_string_lossy().to_string();
+        app.brep_jobs.set_worker(Arc::new(move |_spec, _cancel| {
+            if let Ok(rx) = release_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            Ok(BrepJobOutcome::ExportStl {
+                cmd: "export.stl",
+                bytes: vec![0u8; 84],
+                meta: json!({"status": "ok", "triangles_count": 0}),
+                unit_code: 4,
+                unit_name: "Millimeters",
+                save_in_doc: false,
+                path: Some(path_for_worker.clone()),
+                solids_count: 1,
+                is_export_cmd: false,
+                echo_summary: false,
+            })
+        }));
+
+        let r = app.run("export.stl", json!({"handle": sub, "path": out_path.to_string_lossy(), "unit": "mm"}));
+        assert!(r.is_ok());
+        assert!(app.brep_jobs.busy());
+        assert!(app.brep_jobs.request_cancel());
+        let _ = release_tx.send(());
+        wait_until_idle(&mut app, &ctx);
+
+        assert!(!out_path.exists(), "cancelled STL export must not create any file on disk");
+    }
+
+    #[test]
+    fn control_channel_defers_reply_while_answering_concurrent_inspect_and_quit_cancels_cleanly() {
+        let (mut app, b1, b2) = make_app_with_two_boxes(10.0);
+        let ctx = egui::Context::default();
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let started = Arc::new(Barrier::new(2));
+        let started_w = Arc::clone(&started);
+
+        app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+            started_w.wait();
+            if let Ok(rx) = release_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            Ok(synthetic_solid_outcome(&spec))
+        }));
+
+        let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+        app = app.with_control(ctrl_rx);
+
+        let (sub_req, pending_sub) =
+            ControlRequest::new("engine.execute", json!({"command": "solid.subtract", "params": {"target": b1, "tool": b2}}));
+        let _ = ctrl_tx.send(sub_req);
+        pump_frame(&mut app, &ctx);
+        started.wait();
+
+        // Concurrent ping & ui.inspect reply immediately while subtract is still blocked.
+        let (ping_req, pending_ping) = ControlRequest::new("ping", json!({}));
+        let (insp_req, pending_insp) = ControlRequest::new("ui.inspect", json!({}));
+        let _ = ctrl_tx.send(ping_req);
+        let _ = ctrl_tx.send(insp_req);
+        pump_frame(&mut app, &ctx);
+
+        assert_eq!(pending_ping.wait(Duration::from_secs(2))["result"], "pong");
+        let insp = pending_insp.wait(Duration::from_secs(2));
+        assert_eq!(insp["result"]["brepJob"]["state"], "running");
+
+        // Release worker -> deferred subtract reply arrives with valid handle.
+        let _ = release_tx.send(());
+        wait_until_idle(&mut app, &ctx);
+        let sub_resp = pending_sub.wait(Duration::from_secs(2));
+        assert_eq!(sub_resp["ok"], true);
+        assert!(sub_resp["result"]["handle"].as_str().is_some());
+
+        // Shutdown during active job cancels cleanly without hanging.
+        let (rel2_tx, rel2_rx) = channel::<()>();
+        let rel2_rx = Arc::new(Mutex::new(rel2_rx));
+        let cancel_observed = Arc::new(AtomicBool::new(false));
+        let cancel_obs_w = Arc::clone(&cancel_observed);
+        app.brep_jobs.set_worker(Arc::new(move |spec, cancel| {
+            if let Ok(rx) = rel2_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            cancel_obs_w.store(cancel.load(Ordering::Acquire), Ordering::Release);
+            Ok(synthetic_solid_outcome(&spec))
+        }));
+        let (sub2_req, pending_sub2) =
+            ControlRequest::new("engine.execute", json!({"command": "solid.subtract", "params": {"target": b1, "tool": b2}}));
+        let _ = ctrl_tx.send(sub2_req);
+        pump_frame(&mut app, &ctx);
+        assert!(app.brep_jobs.busy());
+
+        let (quit_req, pending_quit) = ControlRequest::new("app.quit", json!({}));
+        let _ = ctrl_tx.send(quit_req);
+        pump_frame(&mut app, &ctx);
+        assert_eq!(pending_quit.wait(Duration::from_secs(2))["ok"], true);
+        assert!(app.quit_requested);
+
+        // Waiting control request unblocked immediately on shutdown.
+        let sub2_resp = pending_sub2.wait(Duration::from_secs(2));
+        assert_eq!(sub2_resp["ok"], false);
+        assert_eq!(sub2_resp["cancelled"], true);
+
+        let _ = rel2_tx.send(());
+        wait_until_idle(&mut app, &ctx);
+        assert!(cancel_observed.load(Ordering::Acquire));
+
+        let _ = EntityKind::Solid3d;
+    }
+
+    #[test]
+    fn cold_metrics_and_mirror_after_reopen_run_off_gui_thread() {
+        let (mut app, b1, b2) = make_app_with_two_boxes(11.0);
+        let ctx = egui::Context::default();
+        // Produce a real box-box boolean solid synchronously for setup (fast ~5ms).
+        app.session.defer_cold_brep = false;
+        let sub = app
+            .session
+            .execute("solid.subtract", &json!({"target": b1, "tool": b2, "delete_operands": true}))
+            .ok()
+            .and_then(|v| v["handle"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        app.session.defer_cold_brep = true;
+        assert!(!sub.is_empty());
+
+        // Wrap the real execute_job with an invocation counter so the assertion is timing-independent.
+        let worker_runs = Arc::new(AtomicUsize::new(0));
+        let worker_runs_w = Arc::clone(&worker_runs);
+        app.brep_jobs.set_worker(Arc::new(move |spec, cancel| {
+            worker_runs_w.fetch_add(1, Ordering::SeqCst);
+            execute_job(spec, cancel)
+        }));
+
+        // Simulate fresh-process reopen: empty the recipe LRU cache.
+        cadcraft_engine::brep_async::clear_recipe_cache();
+
+        // Cold query.metrics runs off-thread and replies over control channel with exact volume.
+        let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+        app = app.with_control(ctrl_rx);
+        let (m_req, m_pending) = ControlRequest::new("engine.execute", json!({"command": "query.metrics", "params": {"handle": sub}}));
+        let _ = ctrl_tx.send(m_req);
+        pump_frame(&mut app, &ctx);
+        wait_until_idle(&mut app, &ctx);
+        let m_resp = m_pending.wait(Duration::from_secs(5));
+        assert_eq!(m_resp["ok"], true, "cold query.metrics should succeed: {m_resp}");
+        assert_eq!(worker_runs.load(Ordering::SeqCst), 1, "cold query.metrics must execute on worker thread");
+        let vol = m_resp["result"]["volume"].as_f64().unwrap_or(0.0);
+        assert!((vol - 500.0).abs() < 1.0, "expected box-half volume ~500, got {vol}");
+
+        // Clear cache again and verify cold solid.mirror runs off-thread and commits 1 undo step.
+        cadcraft_engine::brep_async::clear_recipe_cache();
+        let undo_before = app.session.state().map(|st| st.undo.len()).unwrap_or(0);
+        let (mir_req, mir_pending) = ControlRequest::new(
+            "engine.execute",
+            json!({"command": "solid.mirror", "params": {"handle": sub, "origin": [0, 0, 0], "normal": [1, 0, 0], "copy": true}}),
+        );
+        let _ = ctrl_tx.send(mir_req);
+        pump_frame(&mut app, &ctx);
+        wait_until_idle(&mut app, &ctx);
+        let mir_resp = mir_pending.wait(Duration::from_secs(5));
+        assert_eq!(mir_resp["ok"], true, "cold solid.mirror should succeed: {mir_resp}");
+        assert_eq!(worker_runs.load(Ordering::SeqCst), 2, "cold solid.mirror must execute on worker thread");
+        assert_eq!(app.session.state().map(|st| st.undo.len()).unwrap_or(0), undo_before + 1);
+    }
+
+    #[test]
+    fn interactive_subtract_defers_cold_boolean_off_gui_thread() {
+        let (mut app, b1, b2) = make_app_with_two_boxes(12.0);
+        let ctx = egui::Context::default();
+        cadcraft_engine::brep_async::clear_recipe_cache();
+        let h1 = Handle::parse_hex(&b1).unwrap_or(Handle(0));
+        let h2 = Handle::parse_hex(&b2).unwrap_or(Handle(0));
+
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let started = Arc::new(Barrier::new(2));
+        let started_w = Arc::clone(&started);
+        app.brep_jobs.set_worker(Arc::new(move |spec, cancel| {
+            started_w.wait();
+            if let Ok(rx) = release_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            execute_job(spec, cancel)
+        }));
+
+        let undo_before = app.session.state().map(|st| st.undo.len()).unwrap_or(0);
+        app.start("subtract");
+        let _ = app.session.input(cadcraft_engine::Input::Pick(vec![h1]));
+        let _ = app.session.input(cadcraft_engine::Input::Enter);
+        let _ = app.session.input(cadcraft_engine::Input::Pick(vec![h2]));
+        let _ = app.session.input(cadcraft_engine::Input::Enter);
+        app.launch_pending_brep_job();
+
+        assert!(app.brep_jobs.busy(), "interactive SUBTRACT must defer cold solid boolean off-thread");
+        started.wait();
+        let _ = release_tx.send(());
+        wait_until_idle(&mut app, &ctx);
+
+        assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 1);
+        assert_eq!(app.session.state().map(|st| st.undo.len()).unwrap_or(0), undo_before + 1);
+    }
+}

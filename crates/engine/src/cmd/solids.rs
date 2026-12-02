@@ -91,11 +91,11 @@ fn parse_vec3(v: &Value) -> Option<Vec3> {
     None
 }
 
-fn parse_handle(v: &Value) -> Option<Handle> {
+pub(crate) fn parse_handle(v: &Value) -> Option<Handle> {
     if let Some(s) = v.as_str() { Handle::parse_hex(s) } else { v.as_u64().map(Handle) }
 }
 
-fn bbox_to_json(b: &Bounds3) -> Value {
+pub(crate) fn bbox_to_json(b: &Bounds3) -> Value {
     json!({
         "min": [b.min.x, b.min.y, b.min.z],
         "max": [b.max.x, b.max.y, b.max.z]
@@ -620,6 +620,15 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
     if !candidate.try_translate(delta) {
         return Err(bad("solid.translate", "invalid translation parameters, coordinate overflow, or precision collapse"));
     }
+    if s.should_defer_cold_brep() && candidate.uses_brep_evaluation() && BrepSolid::recipe_has_cold_boolean(&candidate.recipe) {
+        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
+            cmd: "solid.translate".into(),
+            label: "Translate Solid".into(),
+            recipes: vec![candidate.recipe],
+            params: p.clone(),
+        });
+        return Ok(json!({ "status": "pending", "deferred": true }));
+    }
     validate_and_sync_solid(&mut candidate, "solid.translate")?;
     let new_bbox = candidate.bbox;
     s.doc_mut()?.modify_entity(handle, |e| {
@@ -639,19 +648,32 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
 /// planar solids, scaling proportionally on large curved solids so display/DXF caches stay O(1)).
 /// For boolean trim shells where the finest step triggers CDT seam cracks, falls back strictly to
 /// coarser multiples (`2x`, `5x`) ONLY if the mesh still passes full `validate_closed_manifold()`.
-fn triangulate_closed_manifold(eval: &BrepSolid, cmd: &'static str, context: &str) -> Result<TriangleMesh> {
+pub(crate) fn triangulate_closed_manifold_cancellable(
+    eval: &BrepSolid,
+    cmd: &'static str,
+    context: &str,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<TriangleMesh> {
     let base = eval.display_tolerance();
     let mut first_err: Option<String> = None;
     for tol in [base, base * 2.0, base * 5.0] {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(crate::EngineError::Other("operation cancelled".into()));
+        }
         match eval.triangulate(tol) {
-            Ok(mesh) => match mesh.validate_closed_manifold() {
-                Ok(_) => return Ok(mesh),
-                Err(e) => {
-                    if first_err.is_none() {
-                        first_err = Some(format!("{context} failed closed-manifold validation: {e}"));
+            Ok(mesh) => {
+                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                    return Err(crate::EngineError::Other("operation cancelled".into()));
+                }
+                match mesh.validate_closed_manifold() {
+                    Ok(_) => return Ok(mesh),
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(format!("{context} failed closed-manifold validation: {e}"));
+                        }
                     }
                 }
-            },
+            }
             Err(e) => {
                 if first_err.is_none() {
                     first_err = Some(format!("{context} mesh tessellation failed: {e}"));
@@ -660,6 +682,10 @@ fn triangulate_closed_manifold(eval: &BrepSolid, cmd: &'static str, context: &st
         }
     }
     Err(bad(cmd, first_err.unwrap_or_else(|| format!("{context} failed closed-manifold validation"))))
+}
+
+fn triangulate_closed_manifold(eval: &BrepSolid, cmd: &'static str, context: &str) -> Result<TriangleMesh> {
+    triangulate_closed_manifold_cancellable(eval, cmd, context, None)
 }
 
 /// Validate a candidate `Solid3d` after a rigid transform, re-evaluating B-Rep geometry and
@@ -870,6 +896,16 @@ fn run_rotate_solid(s: &mut Session, p: &Value) -> Result<Value> {
         solid.clone()
     };
 
+    if s.should_defer_cold_brep() && candidate.uses_brep_evaluation() && BrepSolid::recipe_has_cold_boolean(&candidate.recipe) {
+        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
+            cmd: "solid.rotate".into(),
+            label: "Rotate Solid".into(),
+            recipes: vec![candidate.recipe],
+            params: p.clone(),
+        });
+        return Ok(json!({ "status": "pending", "deferred": true }));
+    }
+
     rotate_solid_3d(&mut candidate, origin, axis, angle_deg.to_radians(), "solid.rotate")?;
     let new_bbox = candidate.bbox;
 
@@ -924,6 +960,16 @@ fn run_scale_solid(s: &mut Session, p: &Value) -> Result<Value> {
         };
         solid.clone()
     };
+
+    if s.should_defer_cold_brep() && candidate.uses_brep_evaluation() && BrepSolid::recipe_has_cold_boolean(&candidate.recipe) {
+        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
+            cmd: "solid.scale".into(),
+            label: "Scale Solid".into(),
+            recipes: vec![candidate.recipe],
+            params: p.clone(),
+        });
+        return Ok(json!({ "status": "pending", "deferred": true }));
+    }
 
     scale_solid_3d(&mut candidate, origin, factor, "solid.scale")?;
     let new_bbox = candidate.bbox;
@@ -997,6 +1043,16 @@ fn run_mirror_solid(s: &mut Session, p: &Value) -> Result<Value> {
         (solid.clone(), (**ent).clone())
     };
 
+    if s.should_defer_cold_brep() && candidate.uses_brep_evaluation() && BrepSolid::recipe_has_cold_boolean(&candidate.recipe) {
+        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
+            cmd: "solid.mirror".into(),
+            label: "Mirror Solid".into(),
+            recipes: vec![candidate.recipe],
+            params: p.clone(),
+        });
+        return Ok(json!({ "status": "pending", "deferred": true }));
+    }
+
     mirror_solid_3d(&mut candidate, origin, normal, "solid.mirror")?;
     let new_bbox = candidate.bbox;
 
@@ -1053,7 +1109,26 @@ fn run_query_solid(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+pub(crate) fn prepare_query_metrics_job(s: &Session, p: &Value) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+    let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("query.metrics", "`handle` is required"))?;
+    let doc = s.doc()?;
+    let ent = doc.entity(handle).ok_or_else(|| bad("query.metrics", format!("entity {handle:?} not found")))?;
+    let EntityKind::Solid3d(solid) = &ent.kind else {
+        return Err(bad("query.metrics", format!("entity {handle:?} is not a 3D Solid")));
+    };
+    if !BrepSolid::recipe_has_cold_boolean(&solid.recipe) {
+        return Ok(None);
+    }
+    Ok(Some(crate::brep_async::BrepJobSpec::QueryMetrics { handle, recipe: solid.recipe.clone() }))
+}
+
 fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
+    if s.should_defer_cold_brep()
+        && let Some(job) = prepare_query_metrics_job(s, p)?
+    {
+        s.pending_brep_job = Some(job);
+        return Ok(json!({ "status": "pending", "deferred": true }));
+    }
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("query.metrics", "`handle` is required"))?;
 
     let doc = s.doc()?;
@@ -1078,7 +1153,7 @@ fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 const DEFAULT_STL_TOLERANCE_MM: f64 = 0.05;
-const STL_TOPOLOGY_MERGE_TOL_MM: f64 = 1e-5;
+pub(crate) const STL_TOPOLOGY_MERGE_TOL_MM: f64 = 1e-5;
 
 #[derive(Clone, Copy, Debug)]
 struct StlUnitChoice {
@@ -1302,7 +1377,60 @@ fn execute_stl_write(
     Ok(meta)
 }
 
+pub(crate) fn prepare_stl_job(
+    s: &Session,
+    p: &Value,
+    cmd: &'static str,
+    allow_selection: bool,
+    is_export_cmd: bool,
+) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+    let path = p.get("path").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).map(str::to_string);
+    if !is_export_cmd && path.is_none() {
+        return Err(bad(cmd, "`path` is required"));
+    }
+    let allow_all = if is_export_cmd { true } else { allow_selection && p.get("all").and_then(Value::as_bool) == Some(true) };
+    let (handles, skipped) = collect_stl_handles(s, p, cmd, allow_all)?;
+    let doc = s.doc()?;
+    let unit_choice = resolve_stl_unit(doc, p, cmd)?;
+    let model_tol = resolve_stl_tolerance(p, unit_choice.info, cmd)?;
+
+    let mut solids = Vec::with_capacity(handles.len());
+    let mut has_cold = false;
+    for h in handles {
+        let ent = doc.entity(h).ok_or_else(|| bad(cmd, format!("entity {h:?} not found")))?;
+        let EntityKind::Solid3d(solid) = &ent.kind else {
+            return Err(bad(cmd, format!("entity {h:?} is not a 3D Solid")));
+        };
+        if BrepSolid::recipe_has_cold_boolean(&solid.recipe) {
+            has_cold = true;
+        }
+        solids.push((h, solid.recipe.clone()));
+    }
+    if !has_cold {
+        return Ok(None);
+    }
+    Ok(Some(crate::brep_async::BrepJobSpec::ExportStl {
+        cmd,
+        solids,
+        unit_code: unit_choice.info.code,
+        unit_name: unit_choice.info.name,
+        mm_per_unit: unit_choice.info.mm_per_unit,
+        save_in_doc: unit_choice.save_in_doc,
+        model_tol,
+        path,
+        skipped_non_solids: skipped,
+        is_export_cmd,
+        echo_summary: false,
+    }))
+}
+
 fn run_stl_command(s: &mut Session, p: &Value, cmd: &'static str, allow_selection: bool) -> Result<Value> {
+    if s.should_defer_cold_brep()
+        && let Some(job) = prepare_stl_job(s, p, cmd, allow_selection, false)?
+    {
+        s.pending_brep_job = Some(job);
+        return Ok(json!({ "status": "pending", "deferred": true }));
+    }
     let path_str = p.get("path").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).ok_or_else(|| bad(cmd, "`path` is required"))?;
     let (handles, skipped) = collect_stl_handles(s, p, cmd, allow_selection && p.get("all").and_then(Value::as_bool) == Some(true))?;
     let unit_choice = resolve_stl_unit(s.doc()?, p, cmd)?;
@@ -1433,7 +1561,13 @@ fn parse_boolean_params(cmd: &str, p: &Value) -> Result<BooleanParams> {
     Ok(BooleanParams { target, tool, delete_operands, oversized })
 }
 
-fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Recipe, kind: BooleanKind, oversized: bool) -> Result<Recipe> {
+pub(crate) fn merge_recipes_for_boolean(
+    cmd: &str,
+    target_recipe: &Recipe,
+    tool_recipe: &Recipe,
+    kind: BooleanKind,
+    oversized: bool,
+) -> Result<Recipe> {
     if target_recipe.features.is_empty() {
         return Err(bad(cmd, "target solid recipe contains no features"));
     }
@@ -1556,7 +1690,54 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
     Ok(combined)
 }
 
+pub(crate) fn prepare_boolean_pair_job(
+    s: &Session,
+    p: &Value,
+    cmd: &'static str,
+    label: &'static str,
+    kind: BooleanKind,
+) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+    let params = parse_boolean_params(cmd, p)?;
+    let (target_recipe, tool_recipe) = {
+        let doc = s.doc()?;
+        let target_ent = doc.entity(params.target).ok_or_else(|| bad(cmd, format!("target entity with handle {} not found", params.target.hex())))?;
+        let EntityKind::Solid3d(target_solid) = &target_ent.kind else {
+            return Err(bad(cmd, format!("target entity with handle {} is not a 3D Solid", params.target.hex())));
+        };
+
+        let tool_ent = doc.entity(params.tool).ok_or_else(|| bad(cmd, format!("tool entity with handle {} not found", params.tool.hex())))?;
+        let EntityKind::Solid3d(tool_solid) = &tool_ent.kind else {
+            return Err(bad(cmd, format!("tool entity with handle {} is not a 3D Solid", params.tool.hex())));
+        };
+
+        (target_solid.recipe.clone(), tool_solid.recipe.clone())
+    };
+    let combined_recipe = merge_recipes_for_boolean(cmd, &target_recipe, &tool_recipe, kind, params.oversized)?;
+    if !BrepSolid::recipe_has_cold_boolean(&combined_recipe) {
+        return Ok(None);
+    }
+    Ok(Some(crate::brep_async::BrepJobSpec::BooleanPair {
+        cmd,
+        label,
+        target: params.target,
+        tool: params.tool,
+        delete_operands: params.delete_operands,
+        combined_recipe,
+    }))
+}
+
 fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKind) -> Result<Value> {
+    if s.should_defer_cold_brep() {
+        let label = match kind {
+            BooleanKind::Union => "Union",
+            BooleanKind::Difference => "Subtract",
+            BooleanKind::Intersection => "Intersect",
+        };
+        if let Some(job) = prepare_boolean_pair_job(s, p, cmd, label, kind)? {
+            s.pending_brep_job = Some(job);
+            return Ok(json!({ "status": "pending", "deferred": true }));
+        }
+    }
     let params = parse_boolean_params(cmd, p)?;
 
     let (target_recipe, tool_recipe) = {
@@ -2188,6 +2369,37 @@ impl Interactive for StlOutM {
                     let unit =
                         self.chosen_unit.ok_or_else(|| crate::EngineError::Other("Drawing units must be resolved before STL export.".into()))?;
                     let model_tol = (DEFAULT_STL_TOLERANCE_MM / unit.mm_per_unit).max(MIN_SAFE_MESH_TOLERANCE);
+                    if s.should_defer_cold_brep() {
+                        let doc = s.doc()?;
+                        let mut solids = Vec::with_capacity(self.solids.len());
+                        let mut has_cold = false;
+                        for &h in &self.solids {
+                            let ent = doc.entity(h).ok_or_else(|| bad("stlout", format!("entity {h:?} not found")))?;
+                            let EntityKind::Solid3d(solid) = &ent.kind else {
+                                return Err(bad("stlout", format!("entity {h:?} is not a 3D Solid")));
+                            };
+                            if BrepSolid::recipe_has_cold_boolean(&solid.recipe) {
+                                has_cold = true;
+                            }
+                            solids.push((h, solid.recipe.clone()));
+                        }
+                        if has_cold {
+                            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::ExportStl {
+                                cmd: "stlout",
+                                solids,
+                                unit_code: unit.code,
+                                unit_name: unit.name,
+                                mm_per_unit: unit.mm_per_unit,
+                                save_in_doc: self.save_unit,
+                                model_tol,
+                                path: Some(path_str.to_string()),
+                                skipped_non_solids: 0,
+                                is_export_cmd: false,
+                                echo_summary: true,
+                            });
+                            return Ok(Step::Done);
+                        }
+                    }
                     let out =
                         execute_stl_write(s, &self.solids, StlUnitChoice { info: unit, save_in_doc: self.save_unit }, model_tol, path_str, "stlout")?;
                     let tris = out["triangles_count"].as_u64().unwrap_or(0);

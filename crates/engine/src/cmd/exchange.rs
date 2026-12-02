@@ -72,7 +72,7 @@ fn extension(path: &str) -> String {
 }
 
 /// Write `bytes` to `path` through a temporary file, so a failed write keeps the old file.
-pub(super) fn write_file(cmd: &str, path: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_file(cmd: &str, path: &str, bytes: &[u8]) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         // Exclusively create a fresh temporary file and rename it into place so a planted
@@ -112,6 +112,12 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("export", "`format` must be dxf, dwg, svg, png, pdf or stl (or give a `path` with one of those extensions)"));
     }
     if format == "stl" {
+        if s.should_defer_cold_brep()
+            && let Some(job) = super::solids::prepare_stl_job(s, p, "export", true, true)?
+        {
+            s.pending_brep_job = Some(job);
+            return Ok(json!({ "status": "pending", "deferred": true, "format": "stl" }));
+        }
         let (bytes, meta) = super::solids::export_stl_for_export(s, p)?;
         return match path {
             Some(path) => {

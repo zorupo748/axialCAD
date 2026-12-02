@@ -166,6 +166,7 @@ impl CadApp {
             let Some(uid) = self.closing.as_ref().and_then(|c| c.queue.front().copied()) else {
                 if self.closing.take().is_some_and(|c| c.quit) {
                     // Every drawing was saved or discarded: now the app may close.
+                    self.brep_jobs.cancel_for_shutdown();
                     self.quit_confirmed = true;
                     self.quit_requested = true;
                 }

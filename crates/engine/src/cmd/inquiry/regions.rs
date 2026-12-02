@@ -163,7 +163,130 @@ fn classify_operands(s: &Session, hs: &[Handle]) -> Result<(Vec<Handle>, Vec<Han
     Ok((reg_handles, sol_handles))
 }
 
+fn build_fold_solids_job(s: &Session, solids: &[Handle], op: Op) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+    if solids.len() < 2 {
+        return Err(other("Select at least two solids to combine."));
+    }
+    let (cmd, label, kind) = match op {
+        Op::Union => ("union", "Union", cadcraft_doc::BooleanKind::Union),
+        Op::Subtract => ("subtract", "Subtract", cadcraft_doc::BooleanKind::Difference),
+        Op::Intersect => ("intersect", "Intersect", cadcraft_doc::BooleanKind::Intersection),
+    };
+    let doc = s.doc()?;
+    let mut unique: Vec<Handle> = Vec::new();
+    for &h in solids {
+        if !unique.contains(&h) {
+            unique.push(h);
+        }
+    }
+    let Some((&h0, rest)) = unique.split_first() else {
+        return Err(other("Select at least two solids to combine."));
+    };
+    if rest.is_empty() {
+        return Err(other("Select at least two distinct solids to combine."));
+    }
+    let mut acc_recipe = match doc.entity(h0).map(|e| &e.kind) {
+        Some(EntityKind::Solid3d(sol)) => sol.recipe.clone(),
+        _ => return Err(other("Select at least two solids to combine.")),
+    };
+    for &tool_h in rest {
+        let tool_recipe = match doc.entity(tool_h).map(|e| &e.kind) {
+            Some(EntityKind::Solid3d(sol)) => &sol.recipe,
+            _ => return Err(other("Select at least two solids to combine.")),
+        };
+        acc_recipe = super::super::solids::merge_recipes_for_boolean(cmd, &acc_recipe, tool_recipe, kind, false)?;
+    }
+    if !cadcraft_brep::BrepSolid::recipe_has_cold_boolean(&acc_recipe) {
+        return Ok(None);
+    }
+    Ok(Some(crate::brep_async::BrepJobSpec::BooleanMulti { cmd, label, recipes: vec![acc_recipe], delete_handles: unique, multi_result: false }))
+}
+
+fn build_subtract_solids_job(s: &Session, from_sol: &[Handle], rem_sol: &[Handle]) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+    if from_sol.is_empty() {
+        return Err(other("Select solids to subtract from."));
+    }
+    if rem_sol.is_empty() {
+        return Err(other("Select solids to subtract."));
+    }
+    let doc = s.doc()?;
+    let mut recipes = Vec::with_capacity(from_sol.len());
+    let mut delete_handles = Vec::new();
+    let mut has_cold = false;
+    for &target in from_sol {
+        if !delete_handles.contains(&target) {
+            delete_handles.push(target);
+        }
+        let mut acc_recipe = match doc.entity(target).map(|e| &e.kind) {
+            Some(EntityKind::Solid3d(sol)) => sol.recipe.clone(),
+            _ => return Err(other("Select solids to subtract from.")),
+        };
+        for &tool in rem_sol {
+            if target == tool {
+                return Err(other("A solid can't be subtracted from itself."));
+            }
+            if !delete_handles.contains(&tool) {
+                delete_handles.push(tool);
+            }
+            let tool_recipe = match doc.entity(tool).map(|e| &e.kind) {
+                Some(EntityKind::Solid3d(sol)) => &sol.recipe,
+                _ => return Err(other("Select solids to subtract.")),
+            };
+            acc_recipe =
+                super::super::solids::merge_recipes_for_boolean("subtract", &acc_recipe, tool_recipe, cadcraft_doc::BooleanKind::Difference, false)?;
+        }
+        if cadcraft_brep::BrepSolid::recipe_has_cold_boolean(&acc_recipe) {
+            has_cold = true;
+        }
+        recipes.push(acc_recipe);
+    }
+    if !has_cold {
+        return Ok(None);
+    }
+    Ok(Some(crate::brep_async::BrepJobSpec::BooleanMulti { cmd: "subtract", label: "Subtract", recipes, delete_handles, multi_result: true }))
+}
+
+pub(crate) fn prepare_union_or_intersect_job(
+    s: &Session,
+    p: &Value,
+    kind: cadcraft_doc::BooleanKind,
+) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+    let hs = targets(s, p)?;
+    let (reg_handles, sol_handles) = classify_operands(s, &hs)?;
+    if !reg_handles.is_empty() && !sol_handles.is_empty() {
+        return Err(other("Cannot combine solids with regions."));
+    }
+    if sol_handles.is_empty() {
+        return Ok(None);
+    }
+    let op = match kind {
+        cadcraft_doc::BooleanKind::Union => Op::Union,
+        cadcraft_doc::BooleanKind::Difference => Op::Subtract,
+        cadcraft_doc::BooleanKind::Intersection => Op::Intersect,
+    };
+    build_fold_solids_job(s, &sol_handles, op)
+}
+
+pub(crate) fn prepare_subtract_job(s: &Session, p: &Value) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+    let (from, remove) = (handles(p, "from")?, handles(p, "remove")?);
+    let (from_reg, from_sol) = classify_operands(s, &from)?;
+    let (rem_reg, rem_sol) = classify_operands(s, &remove)?;
+    if (!from_sol.is_empty() || !rem_sol.is_empty()) && (!from_reg.is_empty() || !rem_reg.is_empty()) {
+        return Err(other("Cannot combine solids with regions."));
+    }
+    if from_sol.is_empty() && rem_sol.is_empty() {
+        return Ok(None);
+    }
+    build_subtract_solids_job(s, &from_sol, &rem_sol)
+}
+
 fn fold_solids(s: &mut Session, solids: &[Handle], op: Op) -> Result<Value> {
+    if s.should_defer_cold_brep()
+        && let Some(job) = build_fold_solids_job(s, solids, op)?
+    {
+        s.pending_brep_job = Some(job);
+        return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
+    }
     if solids.len() < 2 {
         return Err(other("Select at least two solids to combine."));
     }
@@ -254,6 +377,12 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
     }
 
     if !from_sol.is_empty() || !rem_sol.is_empty() {
+        if s.should_defer_cold_brep()
+            && let Some(job) = build_subtract_solids_job(s, &from_sol, &rem_sol)?
+        {
+            s.pending_brep_job = Some(job);
+            return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
+        }
         if from_sol.is_empty() {
             return Err(other("Select solids to subtract from."));
         }

@@ -137,6 +137,18 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    if s.should_defer_cold_brep() {
+        let recipes = crate::brep_async::collect_cold_boolean_recipes(s.doc()?, hs, copy);
+        if !recipes.is_empty() {
+            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                cmd: if copy { "copy" } else { "move" },
+                label: if copy { "Copy" } else { "Transform" },
+                recipes,
+                transform: crate::brep_async::DeferredTransform::Matrix2d { handles: hs.to_vec(), matrix: *m, copy },
+            });
+            return Ok(Vec::new());
+        }
+    }
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
@@ -222,9 +234,25 @@ fn has_mixed_solid_and_planar(doc: &cadcraft_doc::Drawing, hs: &[Handle], copy: 
     false
 }
 
-pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, axis: Vec3, angle_rad: f64, copy: bool) -> Result<Vec<Handle>> {
+pub(crate) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, axis: Vec3, angle_rad: f64, copy: bool) -> Result<Vec<Handle>> {
     if !pivot.is_finite() || !axis.is_finite() || !angle_rad.is_finite() || axis.len() <= 1e-12 {
         return Err(bad("rotate", "pivot, axis, and angle must be finite with a non-zero axis"));
+    }
+    if s.should_defer_cold_brep() {
+        let doc = s.doc()?;
+        if !is_wcs_z_axis(axis) && has_mixed_solid_and_planar(doc, hs, copy) {
+            return Err(bad("rotate", "cannot mix 3D solids and planar entities when rotating around a non-WCS-Z UCS axis"));
+        }
+        let recipes = crate::brep_async::collect_cold_boolean_recipes(doc, hs, copy);
+        if !recipes.is_empty() {
+            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                cmd: "rotate",
+                label: "Rotate",
+                recipes,
+                transform: crate::brep_async::DeferredTransform::Rotate3d { handles: hs.to_vec(), pivot, axis, angle_rad, copy },
+            });
+            return Ok(Vec::new());
+        }
     }
     let mut rotated_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
     {
@@ -283,6 +311,18 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
 pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, factor: f64, copy: bool) -> Result<Vec<Handle>> {
     if !base3.is_finite() || !factor.is_finite() || factor <= 0.0 {
         return Err(bad("scale", "base point must be finite and factor must be strictly positive and finite"));
+    }
+    if s.should_defer_cold_brep() {
+        let recipes = crate::brep_async::collect_cold_boolean_recipes(s.doc()?, hs, copy);
+        if !recipes.is_empty() {
+            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                cmd: "scale",
+                label: "Scale",
+                recipes,
+                transform: crate::brep_async::DeferredTransform::Scale3d { handles: hs.to_vec(), base: base3, factor, copy },
+            });
+            return Ok(Vec::new());
+        }
     }
     let m = Mat3::scale_about(base3.xy(), factor);
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
@@ -370,6 +410,18 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
     let Some(unit_normal) = cadcraft_doc::solid3d::normalize_mirror_normal(normal) else {
         return Err(bad("mirror", "mirror line points coincide or overflow"));
     };
+    if s.should_defer_cold_brep() {
+        let recipes = crate::brep_async::collect_cold_boolean_recipes(s.doc()?, hs, copy);
+        if !recipes.is_empty() {
+            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                cmd: "mirror",
+                label: "Mirror",
+                recipes,
+                transform: crate::brep_async::DeferredTransform::Mirror3d { handles: hs.to_vec(), a, b, normal: unit_normal, copy },
+            });
+            return Ok(Vec::new());
+        }
+    }
     let origin = Vec3::new(a.x, a.y, 0.0);
     let m = mirror_mat3_from_plane(a, unit_normal);
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
@@ -3033,6 +3085,10 @@ impl Interactive for SelectThen {
             (Op::Copy, _, Input::Point3(p)) => {
                 let d = p.xy() - base;
                 transform_entities(s, &self.objs, &Mat3::translate(d), true)?;
+                if s.pending_brep_job.is_some() {
+                    s.set_selection(Vec::new());
+                    return Ok(Step::Done);
+                }
                 Ok(Step::Continue)
             }
             (Op::Copy, _, Input::Enter) => {
