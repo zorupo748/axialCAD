@@ -1356,20 +1356,32 @@ fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, strok
 /// poligonales), las aristas topológicas reales se conservan sin importar su ángulo diedro.
 const CREASE_ANGLE_DOT_HEURISTIC: f64 = 0.866_025_403_784_438_6;
 
-/// Per-axis, min-edge-bounded vertex quantizer anchored at the solid's own face bounds.
+/// Exact-bit + bounded 27-neighbor Union-Find vertex welding for `Solid3d` visual edge
+/// classification and smooth vertex normals.
 ///
-/// Preserves distinct endpoints on arbitrarily anisotropic solids (e.g. `1_000_000 x 1 x 1` box),
-/// small features on large solids, tiny (`1e-4`) solids, and georeferenced (`1e9`) solids without
-/// collapsing edges or overflowing `i64`.
-struct SolidQuantizer {
-    origin: Vec3,
-    inv_step: [f64; 3],
+/// Reconciles legitimate approximate B-Rep seam discrepancies admitted by
+/// `TriangleMesh::validate_closed_manifold` (`<= min(min_edge * 1e-3, max_span * 1e-6)`), while
+/// capping every axis tolerance strictly below `min_edge * 0.01` and skipping spatial hashing
+/// whenever `span / (2 * tol) > 1e15` so distinct endpoints on arbitrarily anisotropic or oblique
+/// solids (e.g. `1e6 x 1 x 1` or `(1e13, 1e13, 0) x (1, -1, 0) x (0, 0, 1)`) never collapse.
+struct SolidVertexWeld {
+    bit_to_id: std::collections::HashMap<[u64; 3], usize>,
+    vertex_count: usize,
 }
 
-impl SolidQuantizer {
+impl SolidVertexWeld {
+    #[inline]
+    fn bit_key(v: Vec3) -> [u64; 3] {
+        let nb = |x: f64| if x == 0.0 { 0.0_f64.to_bits() } else { x.to_bits() };
+        [nb(v.x), nb(v.y), nb(v.z)]
+    }
+
     fn from_solid(s: &cadcraft_doc::Solid3d) -> Self {
+        let mut bit_to_unique: std::collections::HashMap<[u64; 3], usize> = std::collections::HashMap::with_capacity(s.faces.len().saturating_mul(2));
+        let mut unique_pts: Vec<Vec3> = Vec::with_capacity(s.faces.len());
         let mut fbox = cadcraft_doc::Bounds3::EMPTY;
         let mut min_edge = f64::INFINITY;
+
         for f in &s.faces {
             let c = &f.corners;
             let is_triangle = c[2] == c[3];
@@ -1378,6 +1390,12 @@ impl SolidQuantizer {
                 let p1 = c[i];
                 if p1.is_finite() {
                     fbox.add_point(p1);
+                    let bk = Self::bit_key(p1);
+                    bit_to_unique.entry(bk).or_insert_with(|| {
+                        let id = unique_pts.len();
+                        unique_pts.push(p1);
+                        id
+                    });
                 }
                 let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
                 let p2 = c[next];
@@ -1387,41 +1405,176 @@ impl SolidQuantizer {
                 }
             }
         }
-        let origin = if !fbox.is_empty() && fbox.min.is_finite() { fbox.min } else { Vec3::ZERO };
-        let spans = if !fbox.is_empty() && fbox.is_finite() {
-            let sz = fbox.size();
-            [sz.x.abs(), sz.y.abs(), sz.z.abs()]
-        } else {
-            [1.0, 1.0, 1.0]
+
+        let u_len = unique_pts.len();
+        if u_len <= 1 || fbox.is_empty() || !fbox.is_finite() || !min_edge.is_finite() || min_edge <= 0.0 {
+            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+        }
+
+        let sz = fbox.size();
+        if !sz.is_finite() {
+            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+        }
+        let spans = [sz.x.abs(), sz.y.abs(), sz.z.abs()];
+        let max_span = spans[0].max(spans[1]).max(spans[2]);
+        let base_tol = (min_edge * 1e-3).min(max_span * 1e-6);
+        let edge_cap = min_edge * 0.01;
+        if !base_tol.is_finite() || base_tol <= 0.0 || !edge_cap.is_finite() || edge_cap <= 0.0 {
+            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+        }
+
+        let tols = [
+            base_tol.max(spans[0] * 1e-15).min(edge_cap),
+            base_tol.max(spans[1] * 1e-15).min(edge_cap),
+            base_tol.max(spans[2] * 1e-15).min(edge_cap),
+        ];
+        let pitches = [2.0 * tols[0], 2.0 * tols[1], 2.0 * tols[2]];
+        if pitches.iter().any(|&p| !p.is_finite() || p <= 0.0)
+            || spans.iter().zip(pitches.iter()).any(|(&sp, &p)| !(sp / p).is_finite() || (sp / p) > 1.0e15)
+        {
+            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+        }
+
+        let origin = fbox.min;
+        let cell_of = |p: Vec3| -> (i64, i64, i64) {
+            (
+                ((p.x - origin.x) / pitches[0]).floor() as i64,
+                ((p.y - origin.y) / pitches[1]).floor() as i64,
+                ((p.z - origin.z) / pitches[2]).floor() as i64,
+            )
         };
-        let edge_cap = if min_edge.is_finite() && min_edge > 0.0 { min_edge * 0.05 } else { f64::INFINITY };
-        let axis_inv = |span: f64| -> f64 {
-            let s = if span.is_finite() && span > 0.0 { span } else { 1.0 };
-            let step = (s * 1e-7).min(edge_cap).max(s * 1e-12).max(1e-15);
-            let inv = 1.0 / step;
-            if inv.is_finite() && inv > 0.0 { inv } else { 1.0 }
+
+        let mut grid: std::collections::HashMap<(i64, i64, i64), Vec<usize>> = std::collections::HashMap::with_capacity(u_len);
+        for (i, &pt) in unique_pts.iter().enumerate() {
+            grid.entry(cell_of(pt)).or_default().push(i);
+        }
+
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for (i, &pi) in unique_pts.iter().enumerate() {
+            let (cx, cy, cz) = cell_of(pi);
+            for dx in -1..=1_i64 {
+                for dy in -1..=1_i64 {
+                    for dz in -1..=1_i64 {
+                        if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                            for &j in bucket {
+                                if j <= i {
+                                    continue;
+                                }
+                                if let Some(&pj) = unique_pts.get(j)
+                                    && (pi.x - pj.x).abs() <= tols[0]
+                                    && (pi.y - pj.y).abs() <= tols[1]
+                                    && (pi.z - pj.z).abs() <= tols[2]
+                                {
+                                    pairs.push((i, j));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if pairs.is_empty() {
+            return Self { bit_to_id: bit_to_unique, vertex_count: u_len };
+        }
+        pairs.sort_unstable();
+
+        let mut parent: Vec<usize> = (0..u_len).collect();
+        let mut cmin: Vec<Vec3> = unique_pts.clone();
+        let mut cmax: Vec<Vec3> = unique_pts;
+
+        let find = |parent: &mut [usize], mut x: usize| -> usize {
+            while let Some(&p) = parent.get(x) {
+                if p == x {
+                    break;
+                }
+                if let Some(&gp) = parent.get(p)
+                    && let Some(slot) = parent.get_mut(x)
+                {
+                    *slot = gp;
+                }
+                x = p;
+            }
+            x
         };
-        Self { origin, inv_step: [axis_inv(spans[0]), axis_inv(spans[1]), axis_inv(spans[2])] }
+
+        for (a, b) in pairs {
+            let ra = find(&mut parent, a);
+            let rb = find(&mut parent, b);
+            if ra == rb {
+                continue;
+            }
+            let (Some(&mina), Some(&maxa), Some(&minb), Some(&maxb)) = (cmin.get(ra), cmax.get(ra), cmin.get(rb), cmax.get(rb)) else {
+                continue;
+            };
+            let nmin = Vec3::new(mina.x.min(minb.x), mina.y.min(minb.y), mina.z.min(minb.z));
+            let nmax = Vec3::new(maxa.x.max(maxb.x), maxa.y.max(maxb.y), maxa.z.max(maxb.z));
+            if (nmax.x - nmin.x) <= tols[0] && (nmax.y - nmin.y) <= tols[1] && (nmax.z - nmin.z) <= tols[2] {
+                let (keep, drop) = if ra < rb { (ra, rb) } else { (rb, ra) };
+                if let Some(slot) = parent.get_mut(drop) {
+                    *slot = keep;
+                }
+                if let Some(slot) = cmin.get_mut(keep) {
+                    *slot = nmin;
+                }
+                if let Some(slot) = cmax.get_mut(keep) {
+                    *slot = nmax;
+                }
+            }
+        }
+
+        let mut root_to_compact: Vec<usize> = vec![usize::MAX; u_len];
+        let mut next_id = 0usize;
+        let mut u_to_compact: Vec<usize> = vec![0; u_len];
+        for i in 0..u_len {
+            let r = find(&mut parent, i);
+            let cid = match root_to_compact.get(r).copied() {
+                Some(id) if id != usize::MAX => id,
+                _ => {
+                    let id = next_id;
+                    next_id += 1;
+                    if let Some(slot) = root_to_compact.get_mut(r) {
+                        *slot = id;
+                    }
+                    id
+                }
+            };
+            if let Some(slot) = u_to_compact.get_mut(i) {
+                *slot = cid;
+            }
+        }
+
+        for id in bit_to_unique.values_mut() {
+            if let Some(&cid) = u_to_compact.get(*id) {
+                *id = cid;
+            }
+        }
+        Self { bit_to_id: bit_to_unique, vertex_count: next_id }
     }
 
-    fn key(&self, v: Vec3) -> (i64, i64, i64) {
-        let q = |d: f64, inv: f64| -> i64 {
-            let scaled = d * inv;
-            if scaled.is_finite() { scaled.clamp(-4.0e15, 4.0e15).round() as i64 } else { 0 }
-        };
-        (q(v.x - self.origin.x, self.inv_step[0]), q(v.y - self.origin.y, self.inv_step[1]), q(v.z - self.origin.z, self.inv_step[2]))
+    #[inline]
+    fn id(&self, v: Vec3) -> Option<usize> {
+        if !v.is_finite() {
+            return None;
+        }
+        self.bit_to_id.get(&Self::bit_key(v)).copied()
     }
 }
 
-/// Inline crease-respecting incident face-normal bucket per quantized vertex (zero per-vertex heap
+/// Inline crease-respecting incident face-normal bucket per welded vertex (zero per-vertex heap
 /// allocations). Used for smooth Conceptual Gouraud shading on curved solids (`Sphere`, `Cylinder`)
 /// while preserving crisp creases where dihedral angle exceeds 30°.
+#[derive(Clone, Copy)]
 struct SmoothVertexBucket {
     entries: [(Vec3, f64); 16],
     count: usize,
 }
 
 impl SmoothVertexBucket {
+    fn empty() -> Self {
+        Self { entries: [(Vec3::ZERO, 0.0); 16], count: 0 }
+    }
+
     fn push(&mut self, unit_normal: Vec3, area_weight: f64) {
         if let Some(slot) = self.entries.get_mut(self.count) {
             *slot = (unit_normal, area_weight);
@@ -1442,8 +1595,8 @@ impl SmoothVertexBucket {
     }
 }
 
-fn build_smooth_vertex_normals(s: &cadcraft_doc::Solid3d, quant: &SolidQuantizer) -> std::collections::HashMap<(i64, i64, i64), SmoothVertexBucket> {
-    let mut map: std::collections::HashMap<(i64, i64, i64), SmoothVertexBucket> = std::collections::HashMap::with_capacity(s.faces.len());
+fn build_smooth_vertex_normals(s: &cadcraft_doc::Solid3d, weld: &SolidVertexWeld) -> Vec<SmoothVertexBucket> {
+    let mut buckets: Vec<SmoothVertexBucket> = vec![SmoothVertexBucket::empty(); weld.vertex_count];
     for f in &s.faces {
         let c = &f.corners;
         let is_triangle = c[2] == c[3];
@@ -1457,16 +1610,22 @@ fn build_smooth_vertex_normals(s: &cadcraft_doc::Solid3d, quant: &SolidQuantizer
         let unit_n = n * (1.0 / area2);
         let vert_count = if is_triangle { 3 } else { 4 };
         for &pt in c.iter().take(vert_count) {
-            let key = quant.key(pt);
-            let bucket = map.entry(key).or_insert_with(|| SmoothVertexBucket { entries: [(Vec3::ZERO, 0.0); 16], count: 0 });
-            bucket.push(unit_n, area2);
+            if let Some(vid) = weld.id(pt)
+                && let Some(bucket) = buckets.get_mut(vid)
+            {
+                bucket.push(unit_n, area2);
+            }
         }
     }
-    map
+    buckets
 }
 
 fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
-    let quant = SolidQuantizer::from_solid(s);
+    let weld = SolidVertexWeld::from_solid(s);
+    classify_solid_edges_with_weld(s, &weld, view_dir)
+}
+
+fn classify_solid_edges_with_weld(s: &cadcraft_doc::Solid3d, weld: &SolidVertexWeld, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
     let is_smooth_curved =
         s.recipe.features.iter().any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
 
@@ -1477,8 +1636,7 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
         normal_count: usize,
     }
 
-    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), EdgeRecord> =
-        std::collections::HashMap::with_capacity(s.faces.len().saturating_mul(2));
+    let mut edges: std::collections::HashMap<(usize, usize), EdgeRecord> = std::collections::HashMap::with_capacity(s.faces.len().saturating_mul(2));
 
     for f in &s.faces {
         let c = &f.corners;
@@ -1500,8 +1658,9 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
             if p1 == p2 {
                 continue;
             }
-            let q1 = quant.key(p1);
-            let q2 = quant.key(p2);
+            let (Some(q1), Some(q2)) = (weld.id(p1), weld.id(p2)) else {
+                continue;
+            };
             if q1 == q2 {
                 continue;
             }
@@ -1736,6 +1895,7 @@ pub(crate) fn build_3d_mesh(
                 if s.faces.is_empty() {
                     continue;
                 }
+                let weld = SolidVertexWeld::from_solid(s);
                 // 1. Filled faces in Conceptual mode
                 if is_conceptual {
                     let is_smooth_curved = s
@@ -1743,13 +1903,7 @@ pub(crate) fn build_3d_mesh(
                         .features
                         .iter()
                         .any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
-                    let smooth_data = if is_smooth_curved {
-                        let quant = SolidQuantizer::from_solid(s);
-                        let map = build_smooth_vertex_normals(s, &quant);
-                        Some((quant, map))
-                    } else {
-                        None
-                    };
+                    let smooth_buckets = if is_smooth_curved { Some(build_smooth_vertex_normals(s, &weld)) } else { None };
                     let shade = |n: Vec3, smooth: bool| -> [u8; 4] {
                         let factor = if smooth {
                             let half_lambert = (0.5 + 0.5 * n.dot(light)) as f32;
@@ -1776,8 +1930,8 @@ pub(crate) fn build_3d_mesh(
                         }
                         let normal = n * (1.0 / nlen);
                         let vert_col = |pt: Vec3| -> [u8; 4] {
-                            if let Some((ref quant, ref map)) = smooth_data {
-                                let sn = map.get(&quant.key(pt)).map_or(normal, |b| b.smooth_normal(normal));
+                            if let Some(ref buckets) = smooth_buckets {
+                                let sn = weld.id(pt).and_then(|vid| buckets.get(vid)).map_or(normal, |b| b.smooth_normal(normal));
                                 shade(sn, true)
                             } else {
                                 shade(normal, false)
@@ -1805,7 +1959,7 @@ pub(crate) fn build_3d_mesh(
                     }
                 }
                 // 2. Classified edges
-                let edges = classify_solid_edges(s, view_dir);
+                let edges = classify_solid_edges_with_weld(s, &weld, view_dir);
                 for (p1, p2) in edges {
                     let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
                     let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
@@ -9179,8 +9333,8 @@ mod hatch_pick_tests {
                 _ => None,
             })
             .expect("cylinder solid");
-        let quant = super::SolidQuantizer::from_solid(cyl_solid);
-        let smooth_map = super::build_smooth_vertex_normals(cyl_solid, &quant);
+        let weld = super::SolidVertexWeld::from_solid(cyl_solid);
+        let smooth_buckets = super::build_smooth_vertex_normals(cyl_solid, &weld);
         let mut cap_checked = 0usize;
         for f in &cyl_solid.faces {
             let c = &f.corners;
@@ -9193,11 +9347,74 @@ mod hatch_pick_tests {
             if unit_n.z.abs() > 0.99 {
                 cap_checked += 1;
                 for &pt in c.iter().take(if c[2] == c[3] { 3 } else { 4 }) {
-                    let sn = smooth_map.get(&quant.key(pt)).map_or(unit_n, |b| b.smooth_normal(unit_n));
+                    let sn = weld.id(pt).and_then(|vid| smooth_buckets.get(vid)).map_or(unit_n, |b| b.smooth_normal(unit_n));
                     assert!(sn.dot(unit_n) > 0.999, "90° cylinder cap normal bled across crease: face={unit_n:?}, smooth={sn:?}");
                 }
             }
         }
         assert!(cap_checked > 0, "expected top/bottom cap faces on cylinder");
+    }
+
+    #[test]
+    fn welded_classifier_reconciles_valid_coplanar_seam_and_preserves_oblique_1e13_box() {
+        // 1. Codex Round 8 Counterexample 1: [0,10]^3 triangulated cube where top face diagonal AC
+        // has A=(0,0,10) in one triangle and A'=(6e-7,0,10) in the adjacent coplanar triangle.
+        // The seam is within validate_closed_manifold tolerance (<= 1e-5), so the coplanar diagonal
+        // must be welded and hidden (exactly 12 outer cube edges, 0 false open diagonal edges).
+        let tri = |a: Vec3, b: Vec3, c: Vec3| cadcraft_doc::Face3d { corners: [a, b, c, c], hidden_edges: 0 };
+        let p000 = Vec3::new(0.0, 0.0, 0.0);
+        let p100 = Vec3::new(10.0, 0.0, 0.0);
+        let p110 = Vec3::new(10.0, 10.0, 0.0);
+        let p010 = Vec3::new(0.0, 10.0, 0.0);
+        let p001 = Vec3::new(0.0, 0.0, 10.0);
+        let p001_seam = Vec3::new(6e-7, 0.0, 10.0);
+        let p101 = Vec3::new(10.0, 0.0, 10.0);
+        let p111 = Vec3::new(10.0, 10.0, 10.0);
+        let p011 = Vec3::new(0.0, 10.0, 10.0);
+        let cube_faces = vec![
+            tri(p001, p101, p111),
+            tri(p001_seam, p111, p011),
+            tri(p000, p110, p100),
+            tri(p000, p010, p110),
+            tri(p000, p100, p101),
+            tri(p000, p101, p001),
+            tri(p010, p111, p110),
+            tri(p010, p011, p111),
+            tri(p000, p001, p011),
+            tri(p000, p011, p010),
+            tri(p100, p110, p111),
+            tri(p100, p111, p101),
+        ];
+        let mut r = cadcraft_doc::Recipe::new();
+        r.add_feature(1, cadcraft_doc::FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(10.0, 10.0, 10.0) });
+        let seam_cube = cadcraft_doc::Solid3d::with_faces(r.clone(), cadcraft_doc::Bounds3::new(p000, p111), cube_faces);
+        let seam_edges = super::classify_solid_edges(&seam_cube, Vec3::new(0.5, 0.5, 0.7).normalized());
+        assert_eq!(seam_edges.len(), 12, "valid 6e-7 coplanar seam diagonal must be hidden (expected 12 cube edges, got {})", seam_edges.len());
+
+        // 2. Codex Round 8 Counterexample 2: oblique orthogonal box with edge vectors
+        // u=(1e13, 1e13, 0), v=(1, -1, 0), w=(0, 0, 1). All 8 integer corners are exact in f64
+        // and all 12 edges (including the short (0,0,0)->(1,-1,0) edges) must be preserved.
+        let o = Vec3::ZERO;
+        let u = Vec3::new(1.0e13, 1.0e13, 0.0);
+        let v = Vec3::new(1.0, -1.0, 0.0);
+        let w = Vec3::new(0.0, 0.0, 1.0);
+        let quad = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| cadcraft_doc::Face3d { corners: [a, b, c, d], hidden_edges: 0 };
+        let oblique_faces = vec![
+            quad(o, o + v, o + u + v, o + u),
+            quad(o + w, o + u + w, o + u + v + w, o + v + w),
+            quad(o, o + u, o + u + w, o + w),
+            quad(o + v, o + v + w, o + u + v + w, o + u + v),
+            quad(o, o + w, o + v + w, o + v),
+            quad(o + u, o + u + v, o + u + v + w, o + u + w),
+        ];
+        let mut ob_bb = cadcraft_doc::Bounds3::EMPTY;
+        for f in &oblique_faces {
+            for pt in f.corners {
+                ob_bb.add_point(pt);
+            }
+        }
+        let oblique_box = cadcraft_doc::Solid3d::with_faces(r, ob_bb, oblique_faces);
+        let ob_edges = super::classify_solid_edges(&oblique_box, Vec3::new(0.3, -0.5, 0.8).normalized());
+        assert_eq!(ob_edges.len(), 12, "oblique 1e13 x sqrt(2) x 1 box must preserve all 12 edges, got {}", ob_edges.len());
     }
 }
