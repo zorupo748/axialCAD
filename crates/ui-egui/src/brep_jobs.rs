@@ -74,6 +74,8 @@ pub struct BrepJobs {
     #[cfg(not(target_arch = "wasm32"))]
     next_id: u64,
     #[cfg(not(target_arch = "wasm32"))]
+    closing: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     runner: WorkerRunner,
 }
 
@@ -84,6 +86,8 @@ impl Default for BrepJobs {
             active: None,
             #[cfg(not(target_arch = "wasm32"))]
             next_id: 1,
+            #[cfg(not(target_arch = "wasm32"))]
+            closing: false,
             #[cfg(not(target_arch = "wasm32"))]
             runner: Arc::new(cadcraft_engine::brep_async::execute_job),
         }
@@ -101,6 +105,18 @@ impl BrepJobs {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub fn set_worker(&mut self, runner: WorkerRunner) {
         self.runner = runner;
+    }
+
+    /// Whether confirmed application shutdown has begun (no further jobs may start or commit).
+    pub fn is_closing(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.closing
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 
     /// Whether a background B-Rep worker is currently active (including while cancelling/draining).
@@ -146,6 +162,9 @@ impl BrepJobs {
     /// Rejects duplicate launches whenever a worker is already active (even if cancelling).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start(&mut self, spec: BrepJobSpec, origin: OriginDoc, control_reply: Option<Sender<ControlResponse>>) -> Result<u64, String> {
+        if self.closing {
+            return Err("cannot start B-Rep operation: application is closing".into());
+        }
         if let Some(current) = &self.active {
             let why = if current.cancelling {
                 format!(
@@ -223,11 +242,13 @@ impl BrepJobs {
         }
     }
 
-    /// Mark any active job cancelled during application shutdown so no late file write or commit
-    /// can occur, and immediately unblock any waiting control-channel caller without hanging exit.
+    /// Permanently close admission and mark any active job cancelled during application shutdown
+    /// so no late file write, launch, or commit can occur, and immediately unblock any waiting
+    /// control-channel caller without hanging exit.
     pub fn cancel_for_shutdown(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.closing = true;
             let Some(job) = &mut self.active else {
                 return;
             };
@@ -260,7 +281,7 @@ impl BrepJobs {
             label: job.label,
             command: job.command,
             origin: job.origin,
-            cancelling: job.cancelling,
+            cancelling: job.cancelling || self.closing,
             result: ready,
             control_reply: job.control_reply,
         })
@@ -867,5 +888,361 @@ mod tests {
 
         assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 1);
         assert_eq!(app.session.state().map(|st| st.undo.len()).unwrap_or(0), undo_before + 1);
+    }
+
+    #[test]
+    fn seventeen_cold_boolean_solids_commit_with_zero_gui_kernel_evals() {
+        // Regression for Blocker #1: > 16 distinct cold boolean solids exceed the global LRU
+        // capacity (16), so committing must use operation-scoped pinned B-Rep solids with 0
+        // truck_shapeops calls on the GUI thread.
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        app.session.defer_cold_brep = false;
+        let mut solid_handles = Vec::with_capacity(17);
+        for i in 0..17 {
+            let ox = 2000.0 + (i as f64) * 50.0;
+            let b1 = app
+                .session
+                .execute("solid.box", &json!({"origin": [ox, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let b2 = app
+                .session
+                .execute("solid.box", &json!({"origin": [ox + 5.0, -1.0, -1.0], "size": [10.0, 12.0, 12.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let sub = app
+                .session
+                .execute("solid.subtract", &json!({"target": b1, "tool": b2, "delete_operands": true}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            assert!(!sub.is_empty());
+            solid_handles.push(sub);
+        }
+        app.session.defer_cold_brep = true;
+        cadcraft_engine::brep_async::clear_recipe_cache();
+
+        let worker_done = Arc::new(AtomicBool::new(false));
+        let worker_done_w = Arc::clone(&worker_done);
+        app.brep_jobs.set_worker(Arc::new(move |spec, cancel| {
+            let res = execute_job(spec, cancel);
+            // Clear the global LRU right after the worker finishes to prove commit relies on
+            // pinned solids, not the 16-entry LRU cache!
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            worker_done_w.store(true, Ordering::Release);
+            res
+        }));
+
+        let gui_evals_before = cadcraft_engine::brep_async::thread_boolean_kernel_eval_count();
+        let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+        app = app.with_control(ctrl_rx);
+        let (req, pending) =
+            ControlRequest::new("engine.execute", json!({"command": "move", "params": {"handles": solid_handles, "delta": [5.0, 0.0]}}));
+        let _ = ctrl_tx.send(req);
+        pump_frame(&mut app, &ctx);
+        wait_until_idle(&mut app, &ctx);
+
+        assert!(worker_done.load(Ordering::Acquire));
+        let resp = pending.wait(Duration::from_secs(5));
+        assert_eq!(resp["ok"], true, "move of 17 cold solids failed: {resp}");
+        assert_eq!(resp["result"]["moved"], 17);
+        assert_eq!(
+            cadcraft_engine::brep_async::thread_boolean_kernel_eval_count(),
+            gui_evals_before,
+            "GUI-thread commit must perform 0 cold truck_shapeops evaluations even for 17 solids with empty LRU"
+        );
+    }
+
+    #[test]
+    fn compound_copy_with_singular_handle_and_count_runs_as_single_atomic_job() {
+        // Regression for Blockers #2 & #3: COPY with singular `handle`, empty selection, and
+        // `count: 2` must be intercepted by preflight, run off-thread, commit all copies in
+        // 1 undo step, and run 0 cold kernel evals on the GUI thread.
+        let (mut app, b1, b2) = make_app_with_two_boxes(31.0);
+        let ctx = egui::Context::default();
+        app.session.defer_cold_brep = false;
+        let sub = app
+            .session
+            .execute("solid.subtract", &json!({"target": b1, "tool": b2, "delete_operands": true}))
+            .ok()
+            .and_then(|v| v["handle"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        app.session.set_selection(Vec::new());
+        app.session.defer_cold_brep = true;
+        cadcraft_engine::brep_async::clear_recipe_cache();
+
+        let worker_runs = Arc::new(AtomicUsize::new(0));
+        let worker_runs_w = Arc::clone(&worker_runs);
+        app.brep_jobs.set_worker(Arc::new(move |spec, cancel| {
+            worker_runs_w.fetch_add(1, Ordering::SeqCst);
+            let res = execute_job(spec, cancel);
+            cadcraft_engine::brep_async::clear_recipe_cache();
+            res
+        }));
+
+        let gui_evals_before = cadcraft_engine::brep_async::thread_boolean_kernel_eval_count();
+        let undo_before = app.session.state().map(|st| st.undo.len()).unwrap_or(0);
+        let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+        app = app.with_control(ctrl_rx);
+        let (req, pending) =
+            ControlRequest::new("engine.execute", json!({"command": "copy", "params": {"handle": sub, "delta": [20.0, 0.0], "count": 2}}));
+        let _ = ctrl_tx.send(req);
+        pump_frame(&mut app, &ctx);
+        wait_until_idle(&mut app, &ctx);
+
+        let resp = pending.wait(Duration::from_secs(5));
+        assert_eq!(resp["ok"], true, "compound copy failed: {resp}");
+        assert_eq!(resp["result"]["handles"].as_array().map(Vec::len), Some(2));
+        assert_eq!(worker_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 3);
+        assert_eq!(app.session.state().map(|st| st.undo.len()).unwrap_or(0), undo_before + 1);
+        assert_eq!(
+            cadcraft_engine::brep_async::thread_boolean_kernel_eval_count(),
+            gui_evals_before,
+            "GUI-thread commit of compound copy must do 0 cold kernel evals"
+        );
+    }
+
+    #[test]
+    fn multi_target_subtract_matches_between_cold_and_warm_paths_with_single_undo() {
+        // Regression for Blocker #5: subtracting 1 tool from 2 targets works identically whether
+        // cold (off-thread) or warm (sync) with exactly 1 undo step and no double-delete failure.
+        for warm in [false, true] {
+            let mut app = CadApp::new(Session::new(), Services::default());
+            let ctx = egui::Context::default();
+            let base = if warm { 4100.0 } else { 4200.0 };
+            let t1 = app
+                .session
+                .execute("solid.box", &json!({"origin": [base, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let t2 = app
+                .session
+                .execute("solid.box", &json!({"origin": [base + 12.0, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let tool = app
+                .session
+                .execute("solid.box", &json!({"origin": [base + 5.0, -1.0, -1.0], "size": [12.0, 12.0, 12.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+
+            if warm {
+                app.session.defer_cold_brep = false;
+            }
+            let undo_before = app.session.state().map(|st| st.undo.len()).unwrap_or(0);
+            let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+            app = app.with_control(ctrl_rx);
+            let (req, pending) =
+                ControlRequest::new("engine.execute", json!({"command": "subtract", "params": {"from": [t1, t2], "remove": [tool]}}));
+            let _ = ctrl_tx.send(req);
+            pump_frame(&mut app, &ctx);
+            wait_until_idle(&mut app, &ctx);
+
+            let resp = pending.wait(Duration::from_secs(5));
+            assert_eq!(resp["ok"], true, "subtract (warm={warm}) failed: {resp}");
+            assert_eq!(resp["result"]["handles"].as_array().map(Vec::len), Some(2));
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 2);
+            assert_eq!(app.session.state().map(|st| st.undo.len()).unwrap_or(0), undo_before + 1);
+            assert!(app.session.undo().ok().flatten().is_some());
+            assert_eq!(app.session.doc().map(|d| d.entity_count()).unwrap_or(0), 3);
+        }
+    }
+
+    #[test]
+    fn context_round_trips_and_quit_gate_block_stale_or_post_quit_work() {
+        // Regression for Blocker #6 (tab round-trip, edit->undo round-trip, layout switch)
+        // and Blocker #8 (queued request after app.quit in same frame is rejected).
+        // 1) Tab switch away AND back before worker completes still invalidates OriginDoc.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(51.0);
+            let ctx = egui::Context::default();
+            let (release_tx, release_rx) = channel::<()>();
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+                if let Ok(rx) = release_rx.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(synthetic_solid_outcome(&spec))
+            }));
+            let before = app.session.docs[0].doc.entity_count();
+            assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+            app.session.new_drawing(true);
+            assert!(app.run("document.switch", json!({"index": 0})).is_ok());
+            let _ = release_tx.send(());
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(app.session.docs[0].doc.entity_count(), before, "switching away and back to tab 0 must discard stale B-Rep result");
+        }
+
+        // 2) Edit + undo back to original Arc still invalidates via doc_mutation_gen.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(52.0);
+            let ctx = egui::Context::default();
+            let (release_tx, release_rx) = channel::<()>();
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+                if let Ok(rx) = release_rx.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(synthetic_solid_outcome(&spec))
+            }));
+            let before = app.session.doc().map(|d| d.entity_count()).unwrap_or(0);
+            assert!(app.run("solid.subtract", json!({"target": b1, "tool": b2})).is_ok());
+            assert!(app.run("line", json!({"points": [[0, 0], [5, 0]]})).is_ok());
+            assert!(app.session.undo().ok().flatten().is_some());
+            let _ = release_tx.send(());
+            wait_until_idle(&mut app, &ctx);
+            assert_eq!(
+                app.session.doc().map(|d| d.entity_count()).unwrap_or(0),
+                before,
+                "edit+undo restoring original Arc must still discard stale B-Rep result"
+            );
+        }
+
+        // 3) app.quit followed by queued solid.subtract in the SAME frame rejects the new job.
+        {
+            let (mut app, b1, b2) = make_app_with_two_boxes(53.0);
+            let ctx = egui::Context::default();
+            let spawn_count = Arc::new(AtomicUsize::new(0));
+            let spawn_w = Arc::clone(&spawn_count);
+            app.brep_jobs.set_worker(Arc::new(move |spec, _cancel| {
+                spawn_w.fetch_add(1, Ordering::SeqCst);
+                Ok(synthetic_solid_outcome(&spec))
+            }));
+            let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+            app = app.with_control(ctrl_rx);
+            let (q_req, q_pending) = ControlRequest::new("app.quit", json!({}));
+            let (s_req, s_pending) =
+                ControlRequest::new("engine.execute", json!({"command": "solid.subtract", "params": {"target": b1, "tool": b2}}));
+            let _ = ctrl_tx.send(q_req);
+            let _ = ctrl_tx.send(s_req);
+            pump_frame(&mut app, &ctx);
+
+            assert_eq!(q_pending.wait(Duration::from_secs(2))["ok"], true);
+            let s_resp = s_pending.wait(Duration::from_secs(2));
+            assert_eq!(s_resp["ok"], false, "request queued after app.quit must be rejected");
+            assert_eq!(spawn_count.load(Ordering::SeqCst), 0, "no worker may spawn after shutdown starts");
+        }
+    }
+
+    #[test]
+    fn cancelled_stl_export_preserves_existing_file_and_insunits() {
+        // Regression for STL cancel boundary: existing file bytes and INSUNITS stay untouched.
+        let (mut app, b1, b2) = make_app_with_two_boxes(61.0);
+        let ctx = egui::Context::default();
+        let _ = app.session.execute("units", &json!({"insunits": 0}));
+        app.session.defer_cold_brep = false;
+        let sub = app
+            .session
+            .execute("solid.subtract", &json!({"target": b1, "tool": b2}))
+            .ok()
+            .and_then(|v| v["handle"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        app.session.defer_cold_brep = true;
+        cadcraft_engine::brep_async::clear_recipe_cache();
+
+        let out_path = std::env::temp_dir().join(format!("cadcraft-existing-stl-{}.stl", std::process::id()));
+        let sentinel = b"PREVIOUS_VALID_STL_BYTES";
+        assert!(std::fs::write(&out_path, sentinel).is_ok());
+
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let path_for_worker = out_path.to_string_lossy().to_string();
+        app.brep_jobs.set_worker(Arc::new(move |_spec, _cancel| {
+            if let Ok(rx) = release_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            Ok(BrepJobOutcome::ExportStl {
+                cmd: "export.stl",
+                bytes: vec![99u8; 84],
+                meta: json!({"status": "ok", "triangles_count": 0}),
+                unit_code: 4,
+                unit_name: "Millimeters",
+                save_in_doc: true,
+                path: Some(path_for_worker.clone()),
+                solids_count: 1,
+                is_export_cmd: false,
+                echo_summary: false,
+            })
+        }));
+
+        assert!(app.run("export.stl", json!({"handle": sub, "path": out_path.to_string_lossy(), "unit": "mm", "save_units": true})).is_ok());
+        assert!(app.brep_jobs.request_cancel());
+        let _ = release_tx.send(());
+        wait_until_idle(&mut app, &ctx);
+
+        assert_eq!(std::fs::read(&out_path).ok().as_deref(), Some(sentinel.as_slice()));
+        assert_eq!(app.session.doc().map(|d| d.header.i64("INSUNITS", 0)).unwrap_or(-1), 0);
+        let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn warm_full_key_with_evicted_prefix_still_defers_mirror_off_gui_thread() {
+        // Regression for Blocker #1b: when a transformed boolean solid has its full key warm
+        // in the LRU while its boolean prefix was evicted, appending a new transform (`solid.mirror`)
+        // must still detect the cold prefix, compute & pin off-thread, and run 0 GUI kernel evals.
+        let (mut app, b1, b2) = make_app_with_two_boxes(71.0);
+        let ctx = egui::Context::default();
+        app.session.defer_cold_brep = false;
+        let sub = app
+            .session
+            .execute("solid.subtract", &json!({"target": b1, "tool": b2, "delete_operands": true}))
+            .ok()
+            .and_then(|v| v["handle"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        assert!(app.session.execute("solid.translate", &json!({"handle": sub, "delta": [1.0, 0.0, 0.0]})).is_ok());
+
+        // Evict the older boolean prefix while keeping the newer transformed full key warm by
+        // evaluating 15 distinct filler booleans (LRU capacity = 16: prefix evicted, full key stays!).
+        for i in 0..15 {
+            let ox = 7100.0 + (i as f64) * 40.0;
+            let f1 = app
+                .session
+                .execute("solid.box", &json!({"origin": [ox, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let f2 = app
+                .session
+                .execute("solid.box", &json!({"origin": [ox + 5.0, -1.0, -1.0], "size": [10.0, 12.0, 12.0]}))
+                .ok()
+                .and_then(|v| v["handle"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let _ = app.session.execute("solid.subtract", &json!({"target": f1, "tool": f2, "delete_operands": true}));
+        }
+        app.session.defer_cold_brep = true;
+
+        let worker_runs = Arc::new(AtomicUsize::new(0));
+        let worker_runs_w = Arc::clone(&worker_runs);
+        app.brep_jobs.set_worker(Arc::new(move |spec, cancel| {
+            worker_runs_w.fetch_add(1, Ordering::SeqCst);
+            execute_job(spec, cancel)
+        }));
+
+        let gui_evals_before = cadcraft_engine::brep_async::thread_boolean_kernel_eval_count();
+        let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+        app = app.with_control(ctrl_rx);
+        let (req, pending) = ControlRequest::new(
+            "engine.execute",
+            json!({"command": "solid.mirror", "params": {"handle": sub, "origin": [0, 0, 0], "normal": [1, 0, 0], "copy": true}}),
+        );
+        let _ = ctrl_tx.send(req);
+        pump_frame(&mut app, &ctx);
+        wait_until_idle(&mut app, &ctx);
+
+        let resp = pending.wait(Duration::from_secs(5));
+        assert_eq!(resp["ok"], true, "solid.mirror after prefix eviction failed: {resp}");
+        assert_eq!(worker_runs.load(Ordering::SeqCst), 1, "must defer off-thread when boolean prefix is evicted");
+        assert_eq!(
+            cadcraft_engine::brep_async::thread_boolean_kernel_eval_count(),
+            gui_evals_before,
+            "GUI thread must run 0 truck_shapeops evals on mirror commit"
+        );
     }
 }

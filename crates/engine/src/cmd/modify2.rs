@@ -1062,6 +1062,19 @@ impl AlignM {
         let (Some(s1), Some(d1)) = (self.pts.first().copied(), self.pts.get(1).copied()) else { return Ok(Step::Cancel) };
         let pair2 = self.pts.get(2).copied().zip(self.pts.get(3).copied());
         let m = align_matrix(s1, d1, pair2, scale);
+        if s.should_defer_cold_brep() {
+            let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, false);
+            if !recipes.is_empty() {
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                    cmd: "align",
+                    label: "Align",
+                    recipes,
+                    transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
+                });
+                s.set_selection(Vec::new());
+                return Ok(Step::Done);
+            }
+        }
         super::modify::transform_entities(s, &self.objs, &m, false)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
@@ -2080,14 +2093,30 @@ pub(crate) fn arraypath(
     };
     super::array::check_size(s, n as u64, objs.len())?;
     let Some((p0, t0)) = c.at_length(0.0) else { return Ok(Vec::new()) };
-    let mut out = Vec::new();
+    let mut mats = Vec::with_capacity(n.saturating_sub(1));
     for i in 1..n {
         let Some((p, t)) = c.at_length(step * i as f64) else { continue };
         let mut m = Mat3::translate(p - p0);
         if align {
             m = Mat3::rotate_about(p, t.angle() - t0.angle()).then_before(m);
         }
-        out.extend(super::modify::transform_entities(s, &objs, &m, true)?);
+        mats.push(m);
+    }
+    if s.should_defer_cold_brep() && !mats.is_empty() {
+        let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &objs, true);
+        if !recipes.is_empty() {
+            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                cmd: "arraypath",
+                label: "Path Array",
+                recipes,
+                transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: objs, matrices: mats, copy: true },
+            });
+            return Ok(Vec::new());
+        }
+    }
+    let mut out = Vec::new();
+    for m in &mats {
+        out.extend(super::modify::transform_entities(s, &objs, m, true)?);
     }
     Ok(out)
 }

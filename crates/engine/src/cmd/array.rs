@@ -241,9 +241,22 @@ fn max_count(s: &Session, others: u64, objs: usize) -> u64 {
 }
 
 fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) -> Result<usize> {
+    let matrices: Vec<Mat3> = mats.collect();
+    if s.should_defer_cold_brep() && !matrices.is_empty() {
+        let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, hs, true);
+        if !recipes.is_empty() {
+            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                cmd: "array",
+                label: "Array",
+                recipes,
+                transform: crate::brep_async::DeferredTransform::MatrixBatch { handles: hs.to_vec(), matrices, copy: true },
+            });
+            return Ok(0);
+        }
+    }
     let mut n = 0;
-    for m in mats {
-        n += transform_entities(s, hs, &m, true)?.len();
+    for m in &matrices {
+        n += transform_entities(s, hs, m, true)?.len();
     }
     Ok(n)
 }

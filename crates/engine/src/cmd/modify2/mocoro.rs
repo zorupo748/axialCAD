@@ -145,6 +145,31 @@ pub(super) struct MocoroM {
 
 impl MocoroM {
     fn run(&mut self, s: &mut Session, op: Op) -> Result<Step> {
+        if s.should_defer_cold_brep() && !matches!(op, Op::Base(_)) {
+            let include_locked = matches!(op, Op::Copy(_));
+            let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, include_locked);
+            if !recipes.is_empty() {
+                let op_json = match op {
+                    Op::Move(p) => json!({ "op": "move", "to": [p.x, p.y] }),
+                    Op::Copy(p) => json!({ "op": "copy", "to": [p.x, p.y] }),
+                    Op::Rotate(a) => json!({ "op": "rotate", "angle": a.to_degrees() }),
+                    Op::Scale(f) => json!({ "op": "scale", "factor": f }),
+                    Op::Base(p) => json!({ "op": "base", "point": [p.x, p.y] }),
+                };
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
+                    cmd: "mocoro".into(),
+                    label: "MOCORO".into(),
+                    recipes,
+                    params: json!({
+                        "handles": self.objs.iter().map(|h| h.hex()).collect::<Vec<_>>(),
+                        "base": [self.base.x, self.base.y],
+                        "ops": [op_json],
+                    }),
+                });
+                s.set_selection(Vec::new());
+                return Ok(Step::Done);
+            }
+        }
         let before = s.state()?.doc.clone();
         let base = self.base;
         apply(s, &self.objs, &mut self.base, op)?;

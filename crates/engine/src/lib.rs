@@ -285,6 +285,7 @@ impl DocState {
                 if !usable_view(&View { center, height }) {
                     return false;
                 }
+                self.doc_mutation_gen = self.doc_mutation_gen.wrapping_add(1);
                 let doc = Arc::make_mut(&mut self.doc);
                 if let Some(store) = doc.space_mut(&self.space.clone()) {
                     store.modify(h, |e| {
@@ -809,6 +810,9 @@ pub struct Session {
     /// Deferred cold B-Rep job produced by an interactive command or command-line JSON call,
     /// consumed and launched by the UI layer's background worker.
     pub pending_brep_job: Option<brep_async::BrepJobSpec>,
+    /// Monotonic counter incremented on active document/tab/space/mspace switches (never on
+    /// camera orbit/pan/zoom/visual styles) so background B-Rep jobs detect context round-trips.
+    pub context_gen: u64,
 }
 
 impl Default for Session {
@@ -885,7 +889,12 @@ impl Session {
             defer_cold_brep: false,
             executing_deferred_commit: false,
             pending_brep_job: None,
+            context_gen: 0,
         }
+    }
+    /// Bump the session context generation on tab/space/mspace/close switches.
+    pub(crate) fn bump_context_gen(&mut self) {
+        self.context_gen = self.context_gen.wrapping_add(1);
     }
     /// Synchronize session-level drafting settings (`gridmode`) from the currently active drawing's header.
     pub fn sync_active_doc_settings(&mut self) {
@@ -900,6 +909,7 @@ impl Session {
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
+        self.bump_context_gen();
         self.sync_active_doc_settings();
         self.active
     }
@@ -916,6 +926,7 @@ impl Session {
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
+        self.bump_context_gen();
         self.sync_active_doc_settings();
         self.active
     }
@@ -1406,6 +1417,12 @@ impl Session {
         (spec.enabled)(self).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
+        }
+        if self.should_defer_cold_brep()
+            && let Some(job) = brep_async::try_prepare_command(self, spec.id, params)?
+        {
+            self.pending_brep_job = Some(job);
+            return Ok(serde_json::json!({ "status": "pending", "deferred": true }));
         }
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());

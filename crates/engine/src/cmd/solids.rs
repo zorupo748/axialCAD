@@ -620,15 +620,6 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
     if !candidate.try_translate(delta) {
         return Err(bad("solid.translate", "invalid translation parameters, coordinate overflow, or precision collapse"));
     }
-    if s.should_defer_cold_brep() && candidate.uses_brep_evaluation() && BrepSolid::recipe_has_cold_boolean(&candidate.recipe) {
-        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
-            cmd: "solid.translate".into(),
-            label: "Translate Solid".into(),
-            recipes: vec![candidate.recipe],
-            params: p.clone(),
-        });
-        return Ok(json!({ "status": "pending", "deferred": true }));
-    }
     validate_and_sync_solid(&mut candidate, "solid.translate")?;
     let new_bbox = candidate.bbox;
     s.doc_mut()?.modify_entity(handle, |e| {
@@ -896,16 +887,6 @@ fn run_rotate_solid(s: &mut Session, p: &Value) -> Result<Value> {
         solid.clone()
     };
 
-    if s.should_defer_cold_brep() && candidate.uses_brep_evaluation() && BrepSolid::recipe_has_cold_boolean(&candidate.recipe) {
-        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
-            cmd: "solid.rotate".into(),
-            label: "Rotate Solid".into(),
-            recipes: vec![candidate.recipe],
-            params: p.clone(),
-        });
-        return Ok(json!({ "status": "pending", "deferred": true }));
-    }
-
     rotate_solid_3d(&mut candidate, origin, axis, angle_deg.to_radians(), "solid.rotate")?;
     let new_bbox = candidate.bbox;
 
@@ -960,16 +941,6 @@ fn run_scale_solid(s: &mut Session, p: &Value) -> Result<Value> {
         };
         solid.clone()
     };
-
-    if s.should_defer_cold_brep() && candidate.uses_brep_evaluation() && BrepSolid::recipe_has_cold_boolean(&candidate.recipe) {
-        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
-            cmd: "solid.scale".into(),
-            label: "Scale Solid".into(),
-            recipes: vec![candidate.recipe],
-            params: p.clone(),
-        });
-        return Ok(json!({ "status": "pending", "deferred": true }));
-    }
 
     scale_solid_3d(&mut candidate, origin, factor, "solid.scale")?;
     let new_bbox = candidate.bbox;
@@ -1043,16 +1014,6 @@ fn run_mirror_solid(s: &mut Session, p: &Value) -> Result<Value> {
         (solid.clone(), (**ent).clone())
     };
 
-    if s.should_defer_cold_brep() && candidate.uses_brep_evaluation() && BrepSolid::recipe_has_cold_boolean(&candidate.recipe) {
-        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenExecute {
-            cmd: "solid.mirror".into(),
-            label: "Mirror Solid".into(),
-            recipes: vec![candidate.recipe],
-            params: p.clone(),
-        });
-        return Ok(json!({ "status": "pending", "deferred": true }));
-    }
-
     mirror_solid_3d(&mut candidate, origin, normal, "solid.mirror")?;
     let new_bbox = candidate.bbox;
 
@@ -1123,12 +1084,6 @@ pub(crate) fn prepare_query_metrics_job(s: &Session, p: &Value) -> Result<Option
 }
 
 fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
-    if s.should_defer_cold_brep()
-        && let Some(job) = prepare_query_metrics_job(s, p)?
-    {
-        s.pending_brep_job = Some(job);
-        return Ok(json!({ "status": "pending", "deferred": true }));
-    }
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("query.metrics", "`handle` is required"))?;
 
     let doc = s.doc()?;
@@ -1425,12 +1380,6 @@ pub(crate) fn prepare_stl_job(
 }
 
 fn run_stl_command(s: &mut Session, p: &Value, cmd: &'static str, allow_selection: bool) -> Result<Value> {
-    if s.should_defer_cold_brep()
-        && let Some(job) = prepare_stl_job(s, p, cmd, allow_selection, false)?
-    {
-        s.pending_brep_job = Some(job);
-        return Ok(json!({ "status": "pending", "deferred": true }));
-    }
     let path_str = p.get("path").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).ok_or_else(|| bad(cmd, "`path` is required"))?;
     let (handles, skipped) = collect_stl_handles(s, p, cmd, allow_selection && p.get("all").and_then(Value::as_bool) == Some(true))?;
     let unit_choice = resolve_stl_unit(s.doc()?, p, cmd)?;
@@ -1727,17 +1676,6 @@ pub(crate) fn prepare_boolean_pair_job(
 }
 
 fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKind) -> Result<Value> {
-    if s.should_defer_cold_brep() {
-        let label = match kind {
-            BooleanKind::Union => "Union",
-            BooleanKind::Difference => "Subtract",
-            BooleanKind::Intersection => "Intersect",
-        };
-        if let Some(job) = prepare_boolean_pair_job(s, p, cmd, label, kind)? {
-            s.pending_brep_job = Some(job);
-            return Ok(json!({ "status": "pending", "deferred": true }));
-        }
-    }
     let params = parse_boolean_params(cmd, p)?;
 
     let (target_recipe, tool_recipe) = {

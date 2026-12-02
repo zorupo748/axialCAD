@@ -163,7 +163,31 @@ fn classify_operands(s: &Session, hs: &[Handle]) -> Result<(Vec<Handle>, Vec<Han
     Ok((reg_handles, sol_handles))
 }
 
-fn build_fold_solids_job(s: &Session, solids: &[Handle], op: Op) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+struct BooleanMultiPlan {
+    cmd: &'static str,
+    label: &'static str,
+    recipes: Vec<cadcraft_doc::Recipe>,
+    delete_handles: Vec<Handle>,
+    multi_result: bool,
+}
+
+impl BooleanMultiPlan {
+    fn has_cold_boolean(&self) -> bool {
+        self.recipes.iter().any(cadcraft_brep::BrepSolid::recipe_has_cold_boolean)
+    }
+
+    fn into_job_spec(self) -> crate::brep_async::BrepJobSpec {
+        crate::brep_async::BrepJobSpec::BooleanMulti {
+            cmd: self.cmd,
+            label: self.label,
+            recipes: self.recipes,
+            delete_handles: self.delete_handles,
+            multi_result: self.multi_result,
+        }
+    }
+}
+
+fn build_fold_solids_plan(s: &Session, solids: &[Handle], op: Op) -> Result<BooleanMultiPlan> {
     if solids.len() < 2 {
         return Err(other("Select at least two solids to combine."));
     }
@@ -196,13 +220,10 @@ fn build_fold_solids_job(s: &Session, solids: &[Handle], op: Op) -> Result<Optio
         };
         acc_recipe = super::super::solids::merge_recipes_for_boolean(cmd, &acc_recipe, tool_recipe, kind, false)?;
     }
-    if !cadcraft_brep::BrepSolid::recipe_has_cold_boolean(&acc_recipe) {
-        return Ok(None);
-    }
-    Ok(Some(crate::brep_async::BrepJobSpec::BooleanMulti { cmd, label, recipes: vec![acc_recipe], delete_handles: unique, multi_result: false }))
+    Ok(BooleanMultiPlan { cmd, label, recipes: vec![acc_recipe], delete_handles: unique, multi_result: false })
 }
 
-fn build_subtract_solids_job(s: &Session, from_sol: &[Handle], rem_sol: &[Handle]) -> Result<Option<crate::brep_async::BrepJobSpec>> {
+fn build_subtract_solids_plan(s: &Session, from_sol: &[Handle], rem_sol: &[Handle]) -> Result<BooleanMultiPlan> {
     if from_sol.is_empty() {
         return Err(other("Select solids to subtract from."));
     }
@@ -212,7 +233,6 @@ fn build_subtract_solids_job(s: &Session, from_sol: &[Handle], rem_sol: &[Handle
     let doc = s.doc()?;
     let mut recipes = Vec::with_capacity(from_sol.len());
     let mut delete_handles = Vec::new();
-    let mut has_cold = false;
     for &target in from_sol {
         if !delete_handles.contains(&target) {
             delete_handles.push(target);
@@ -235,15 +255,42 @@ fn build_subtract_solids_job(s: &Session, from_sol: &[Handle], rem_sol: &[Handle
             acc_recipe =
                 super::super::solids::merge_recipes_for_boolean("subtract", &acc_recipe, tool_recipe, cadcraft_doc::BooleanKind::Difference, false)?;
         }
-        if cadcraft_brep::BrepSolid::recipe_has_cold_boolean(&acc_recipe) {
-            has_cold = true;
-        }
         recipes.push(acc_recipe);
     }
-    if !has_cold {
-        return Ok(None);
+    Ok(BooleanMultiPlan { cmd: "subtract", label: "Subtract", recipes, delete_handles, multi_result: true })
+}
+
+/// Evaluate and apply a [`BooleanMultiPlan`] synchronously in a single atomic drawing transaction
+/// (zero nested `Session::execute` calls, identical validation & multi-target semantics to the
+/// off-thread path).
+fn execute_boolean_multi_sync(s: &mut Session, plan: BooleanMultiPlan) -> Result<Value> {
+    let mut solids = Vec::with_capacity(plan.recipes.len());
+    for recipe in plan.recipes {
+        let solid = crate::brep_async::evaluate_boolean_solid(plan.cmd, recipe, None).map_err(|e| match e {
+            crate::brep_async::BrepJobError::Cancelled => other("operation cancelled"),
+            crate::brep_async::BrepJobError::Failed(msg) => other(msg),
+        })?;
+        solids.push(solid);
     }
-    Ok(Some(crate::brep_async::BrepJobSpec::BooleanMulti { cmd: "subtract", label: "Subtract", recipes, delete_handles, multi_result: true }))
+    let doc_backup = s.doc()?.clone();
+    let mut handles = Vec::with_capacity(solids.len());
+    for solid in solids {
+        match s.add_entity(EntityKind::Solid3d(solid)) {
+            Ok(h) => handles.push(h.hex()),
+            Err(e) => {
+                *s.doc_mut()? = doc_backup;
+                return Err(e);
+            }
+        }
+    }
+    for h in &plan.delete_handles {
+        if s.doc_mut()?.remove_entity(*h).is_none() {
+            *s.doc_mut()? = doc_backup;
+            return Err(other("failed to remove operand entities cleanly; document restored"));
+        }
+    }
+    let first = handles.first().cloned().unwrap_or_default();
+    if plan.multi_result { Ok(json!({ "handle": first, "handles": handles, "message": "" })) } else { Ok(json!({ "handle": first, "message": "" })) }
 }
 
 pub(crate) fn prepare_union_or_intersect_job(
@@ -264,7 +311,11 @@ pub(crate) fn prepare_union_or_intersect_job(
         cadcraft_doc::BooleanKind::Difference => Op::Subtract,
         cadcraft_doc::BooleanKind::Intersection => Op::Intersect,
     };
-    build_fold_solids_job(s, &sol_handles, op)
+    let plan = build_fold_solids_plan(s, &sol_handles, op)?;
+    if !plan.has_cold_boolean() {
+        return Ok(None);
+    }
+    Ok(Some(plan.into_job_spec()))
 }
 
 pub(crate) fn prepare_subtract_job(s: &Session, p: &Value) -> Result<Option<crate::brep_async::BrepJobSpec>> {
@@ -277,58 +328,20 @@ pub(crate) fn prepare_subtract_job(s: &Session, p: &Value) -> Result<Option<crat
     if from_sol.is_empty() && rem_sol.is_empty() {
         return Ok(None);
     }
-    build_subtract_solids_job(s, &from_sol, &rem_sol)
+    let plan = build_subtract_solids_plan(s, &from_sol, &rem_sol)?;
+    if !plan.has_cold_boolean() {
+        return Ok(None);
+    }
+    Ok(Some(plan.into_job_spec()))
 }
 
 fn fold_solids(s: &mut Session, solids: &[Handle], op: Op) -> Result<Value> {
-    if s.should_defer_cold_brep()
-        && let Some(job) = build_fold_solids_job(s, solids, op)?
-    {
-        s.pending_brep_job = Some(job);
+    let plan = build_fold_solids_plan(s, solids, op)?;
+    if s.should_defer_cold_brep() && plan.has_cold_boolean() {
+        s.pending_brep_job = Some(plan.into_job_spec());
         return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
     }
-    if solids.len() < 2 {
-        return Err(other("Select at least two solids to combine."));
-    }
-    let Some((h0, rest)) = solids.split_first() else {
-        return Err(other("Select at least two solids to combine."));
-    };
-
-    let cmd_name = match op {
-        Op::Union => "solid.union",
-        Op::Subtract => "solid.subtract",
-        Op::Intersect => "solid.intersect",
-    };
-
-    let doc_backup = s.doc()?.clone();
-    let mut current_handle = h0.hex();
-
-    for tool_h in rest {
-        let params = json!({
-            "target": current_handle,
-            "tool": tool_h.hex(),
-            "delete_operands": true,
-        });
-        match s.execute(cmd_name, &params) {
-            Ok(val) => {
-                if let Some(h) = val.get("handle").and_then(Value::as_str) {
-                    current_handle = h.to_string();
-                } else {
-                    *s.doc_mut()? = doc_backup;
-                    return Err(other("Solid boolean operation returned no handle."));
-                }
-            }
-            Err(e) => {
-                *s.doc_mut()? = doc_backup;
-                return Err(e);
-            }
-        }
-    }
-
-    Ok(json!({
-        "handle": current_handle,
-        "message": ""
-    }))
+    execute_boolean_multi_sync(s, plan)
 }
 
 fn fold(s: &mut Session, hs: &[Handle], op: Op) -> Result<Value> {
@@ -377,58 +390,12 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
     }
 
     if !from_sol.is_empty() || !rem_sol.is_empty() {
-        if s.should_defer_cold_brep()
-            && let Some(job) = build_subtract_solids_job(s, &from_sol, &rem_sol)?
-        {
-            s.pending_brep_job = Some(job);
+        let plan = build_subtract_solids_plan(s, &from_sol, &rem_sol)?;
+        if s.should_defer_cold_brep() && plan.has_cold_boolean() {
+            s.pending_brep_job = Some(plan.into_job_spec());
             return Ok(json!({ "status": "pending", "deferred": true, "message": "" }));
         }
-        if from_sol.is_empty() {
-            return Err(other("Select solids to subtract from."));
-        }
-        if rem_sol.is_empty() {
-            return Err(other("Select solids to subtract."));
-        }
-
-        let doc_backup = s.doc()?.clone();
-        let mut results = Vec::new();
-
-        for target in &from_sol {
-            let mut curr = target.hex();
-            for tool in &rem_sol {
-                if target == tool {
-                    *s.doc_mut()? = doc_backup;
-                    return Err(other("A solid can't be subtracted from itself."));
-                }
-                let params = json!({
-                    "target": curr,
-                    "tool": tool.hex(),
-                    "delete_operands": true,
-                });
-                match s.execute("solid.subtract", &params) {
-                    Ok(val) => {
-                        if let Some(h) = val.get("handle").and_then(Value::as_str) {
-                            curr = h.to_string();
-                        } else {
-                            *s.doc_mut()? = doc_backup;
-                            return Err(other("Solid subtraction returned no handle."));
-                        }
-                    }
-                    Err(e) => {
-                        *s.doc_mut()? = doc_backup;
-                        return Err(e);
-                    }
-                }
-            }
-            results.push(curr);
-        }
-
-        let first = results.first().cloned().unwrap_or_default();
-        return Ok(json!({
-            "handle": first,
-            "handles": results,
-            "message": ""
-        }));
+        return execute_boolean_multi_sync(s, plan);
     }
 
     let (a, b) = (regions(s, from)?, regions(s, remove)?);

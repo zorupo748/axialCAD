@@ -359,6 +359,7 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
         Space::Paper(l.name.clone())
     };
     s.pending_window = None;
+    s.bump_context_gen();
     let st = s.state_mut()?;
     st.space = space.clone();
     st.mspace = None;

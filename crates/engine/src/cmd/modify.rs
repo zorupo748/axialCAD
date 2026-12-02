@@ -137,18 +137,6 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
-    if s.should_defer_cold_brep() {
-        let recipes = crate::brep_async::collect_cold_boolean_recipes(s.doc()?, hs, copy);
-        if !recipes.is_empty() {
-            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                cmd: if copy { "copy" } else { "move" },
-                label: if copy { "Copy" } else { "Transform" },
-                recipes,
-                transform: crate::brep_async::DeferredTransform::Matrix2d { handles: hs.to_vec(), matrix: *m, copy },
-            });
-            return Ok(Vec::new());
-        }
-    }
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
@@ -238,22 +226,6 @@ pub(crate) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
     if !pivot.is_finite() || !axis.is_finite() || !angle_rad.is_finite() || axis.len() <= 1e-12 {
         return Err(bad("rotate", "pivot, axis, and angle must be finite with a non-zero axis"));
     }
-    if s.should_defer_cold_brep() {
-        let doc = s.doc()?;
-        if !is_wcs_z_axis(axis) && has_mixed_solid_and_planar(doc, hs, copy) {
-            return Err(bad("rotate", "cannot mix 3D solids and planar entities when rotating around a non-WCS-Z UCS axis"));
-        }
-        let recipes = crate::brep_async::collect_cold_boolean_recipes(doc, hs, copy);
-        if !recipes.is_empty() {
-            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                cmd: "rotate",
-                label: "Rotate",
-                recipes,
-                transform: crate::brep_async::DeferredTransform::Rotate3d { handles: hs.to_vec(), pivot, axis, angle_rad, copy },
-            });
-            return Ok(Vec::new());
-        }
-    }
     let mut rotated_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
@@ -311,18 +283,6 @@ pub(crate) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
 pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, factor: f64, copy: bool) -> Result<Vec<Handle>> {
     if !base3.is_finite() || !factor.is_finite() || factor <= 0.0 {
         return Err(bad("scale", "base point must be finite and factor must be strictly positive and finite"));
-    }
-    if s.should_defer_cold_brep() {
-        let recipes = crate::brep_async::collect_cold_boolean_recipes(s.doc()?, hs, copy);
-        if !recipes.is_empty() {
-            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                cmd: "scale",
-                label: "Scale",
-                recipes,
-                transform: crate::brep_async::DeferredTransform::Scale3d { handles: hs.to_vec(), base: base3, factor, copy },
-            });
-            return Ok(Vec::new());
-        }
     }
     let m = Mat3::scale_about(base3.xy(), factor);
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
@@ -410,18 +370,6 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
     let Some(unit_normal) = cadcraft_doc::solid3d::normalize_mirror_normal(normal) else {
         return Err(bad("mirror", "mirror line points coincide or overflow"));
     };
-    if s.should_defer_cold_brep() {
-        let recipes = crate::brep_async::collect_cold_boolean_recipes(s.doc()?, hs, copy);
-        if !recipes.is_empty() {
-            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
-                cmd: "mirror",
-                label: "Mirror",
-                recipes,
-                transform: crate::brep_async::DeferredTransform::Mirror3d { handles: hs.to_vec(), a, b, normal: unit_normal, copy },
-            });
-            return Ok(Vec::new());
-        }
-    }
     let origin = Vec3::new(a.x, a.y, 0.0);
     let m = mirror_mat3_from_plane(a, unit_normal);
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
@@ -612,22 +560,7 @@ fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
-/// An area whose vertices STRETCH moves: a window's box, or a polygon closed back to its first
-/// point.
-#[derive(Clone)]
-enum StretchArea {
-    Box(cadcraft_geom::Bounds2),
-    Polygon(Vec<Vec2>),
-}
-
-impl StretchArea {
-    fn contains(&self, p: Vec2) -> bool {
-        match self {
-            StretchArea::Box(bx) => bx.contains(p),
-            StretchArea::Polygon(poly) => cadcraft_geom::point_in_polygon(poly, p),
-        }
-    }
-}
+pub(crate) use crate::brep_async::StretchArea;
 
 /// Add to `hs` the visible multilines in `space` with a control vertex inside `area`. A crossing
 /// selection tests the drawn element lines, which sit away from the control vertices by the
@@ -646,7 +579,7 @@ fn add_mline_vertex_hits(d: &cadcraft_doc::Drawing, space: &cadcraft_doc::Space,
 }
 
 /// Move the vertices of `e` that lie inside any of the areas `wins` by `d` (STRETCH).
-fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
+pub(crate) fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
     let inside = |p: Vec2| wins.iter().any(|a| a.contains(p));
     let mv = |p: &mut cadcraft_geom::Vec3| {
         if inside(p.xy()) {
@@ -900,12 +833,26 @@ impl StretchM {
 
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
+        let partial: Vec<Handle> = self.objs.iter().filter(|h| !self.whole.contains(h)).copied().collect();
+        if s.should_defer_cold_brep() {
+            let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &whole, false);
+            if !recipes.is_empty() {
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                    cmd: "stretch",
+                    label: "Stretch",
+                    recipes,
+                    transform: crate::brep_async::DeferredTransform::Stretch { whole, partial, windows: self.windows.clone(), delta: d },
+                });
+                s.set_selection(Vec::new());
+                return Ok(Step::Done);
+            }
+        }
         transform_entities(s, &whole, &Mat3::translate(d), false)?;
         let doc = s.doc_mut()?;
-        for h in self.objs.iter().filter(|h| !self.whole.contains(h)) {
-            let locked = doc.entity(*h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
+        for h in partial {
+            let locked = doc.entity(h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
             if !locked {
-                doc.modify_entity(*h, |e| stretch_entity(e, &self.windows, d))?;
+                doc.modify_entity(h, |e| stretch_entity(e, &self.windows, d))?;
             }
         }
         s.set_selection(Vec::new());
@@ -2842,6 +2789,29 @@ impl SelectThen {
             _ => return Ok(Step::Continue),
         };
         let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
+        if s.should_defer_cold_brep() {
+            let doc = s.doc()?;
+            if !is_wcs_z_axis(axis) && has_mixed_solid_and_planar(doc, &self.objs, self.copy_mode) {
+                return Err(bad("rotate", "cannot mix 3D solids and planar entities when rotating around a non-WCS-Z UCS axis"));
+            }
+            let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(doc, &self.objs, self.copy_mode);
+            if !recipes.is_empty() {
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                    cmd: "rotate",
+                    label: "Rotate",
+                    recipes,
+                    transform: crate::brep_async::DeferredTransform::Rotate3d {
+                        handles: self.objs.clone(),
+                        pivot: base3,
+                        axis,
+                        angle_rad: new - r,
+                        copy: self.copy_mode,
+                    },
+                });
+                s.set_selection(Vec::new());
+                return Ok(Step::Done);
+            }
+        }
         rotate_entities_3d(s, &self.objs, base3, axis, new - r, self.copy_mode)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
@@ -2901,6 +2871,25 @@ impl SelectThen {
 
     fn scale_by(&mut self, s: &mut Session, base3: Vec3, f: f64) -> Result<Step> {
         let f = require_length(Some(f))?;
+        if s.should_defer_cold_brep() {
+            let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, self.copy_mode);
+            if !recipes.is_empty() {
+                s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                    cmd: "scale",
+                    label: "Scale",
+                    recipes,
+                    transform: crate::brep_async::DeferredTransform::Scale3d {
+                        handles: self.objs.clone(),
+                        base: base3,
+                        factor: f,
+                        copy: self.copy_mode,
+                    },
+                });
+                s.last_used.scale_factor = f;
+                s.set_selection(Vec::new());
+                return Ok(Step::Done);
+            }
+        }
         scale_entities_3d(s, &self.objs, base3, f, self.copy_mode)?;
         // The next SCALE offers this factor only once the edit succeeds.
         s.last_used.scale_factor = f;
@@ -3031,6 +3020,25 @@ impl Interactive for SelectThen {
             let Some(normal) = mirror_line_vertical_normal(a.xy(), b.xy()) else {
                 return Err(EngineError::Other("Mirror line points must differ.".into()));
             };
+            if s.should_defer_cold_brep() {
+                let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, !yes);
+                if !recipes.is_empty() {
+                    s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                        cmd: "mirror",
+                        label: "Mirror",
+                        recipes,
+                        transform: crate::brep_async::DeferredTransform::Mirror3d {
+                            handles: self.objs.clone(),
+                            a: a.xy(),
+                            b: b.xy(),
+                            normal,
+                            copy: !yes,
+                        },
+                    });
+                    s.set_selection(Vec::new());
+                    return Ok(Step::Done);
+                }
+            }
             mirror_entities_3d(s, &self.objs, a.xy(), b.xy(), normal, !yes)?;
             s.set_selection(Vec::new());
             return Ok(Step::Done);
@@ -3071,24 +3079,60 @@ impl Interactive for SelectThen {
                 {
                     translate_entities_3d(s, &self.objs, p - base, false)?;
                 } else {
-                    transform_entities(s, &self.objs, &Mat3::translate(p.xy() - base), false)?;
+                    let m = Mat3::translate(p.xy() - base);
+                    if s.should_defer_cold_brep() {
+                        let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, false);
+                        if !recipes.is_empty() {
+                            s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                                cmd: "move",
+                                label: "Move",
+                                recipes,
+                                transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
+                            });
+                            s.set_selection(Vec::new());
+                            return Ok(Step::Done);
+                        }
+                    }
+                    transform_entities(s, &self.objs, &m, false)?;
                 }
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
             (Op::Move, 1, Input::Enter) => {
-                let d = base;
-                transform_entities(s, &self.objs, &Mat3::translate(d), false)?;
+                let m = Mat3::translate(base);
+                if s.should_defer_cold_brep() {
+                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, false);
+                    if !recipes.is_empty() {
+                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                            cmd: "move",
+                            label: "Move",
+                            recipes,
+                            transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: false },
+                        });
+                        s.set_selection(Vec::new());
+                        return Ok(Step::Done);
+                    }
+                }
+                transform_entities(s, &self.objs, &m, false)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
             (Op::Copy, _, Input::Point3(p)) => {
-                let d = p.xy() - base;
-                transform_entities(s, &self.objs, &Mat3::translate(d), true)?;
-                if s.pending_brep_job.is_some() {
-                    s.set_selection(Vec::new());
-                    return Ok(Step::Done);
+                let m = Mat3::translate(p.xy() - base);
+                if s.should_defer_cold_brep() {
+                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, true);
+                    if !recipes.is_empty() {
+                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                            cmd: "copy",
+                            label: "Copy",
+                            recipes,
+                            transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.objs.clone(), matrix: m, copy: true },
+                        });
+                        s.set_selection(Vec::new());
+                        return Ok(Step::Done);
+                    }
                 }
+                transform_entities(s, &self.objs, &m, true)?;
                 Ok(Step::Continue)
             }
             (Op::Copy, _, Input::Enter) => {
@@ -3111,6 +3155,29 @@ impl Interactive for SelectThen {
                 };
                 s.last_used.rotate_angle = a;
                 let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
+                if s.should_defer_cold_brep() {
+                    let doc = s.doc()?;
+                    if !is_wcs_z_axis(axis) && has_mixed_solid_and_planar(doc, &self.objs, self.copy_mode) {
+                        return Err(bad("rotate", "cannot mix 3D solids and planar entities when rotating around a non-WCS-Z UCS axis"));
+                    }
+                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(doc, &self.objs, self.copy_mode);
+                    if !recipes.is_empty() {
+                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                            cmd: "rotate",
+                            label: "Rotate",
+                            recipes,
+                            transform: crate::brep_async::DeferredTransform::Rotate3d {
+                                handles: self.objs.clone(),
+                                pivot: base3,
+                                axis,
+                                angle_rad: a,
+                                copy: self.copy_mode,
+                            },
+                        });
+                        s.set_selection(Vec::new());
+                        return Ok(Step::Done);
+                    }
+                }
                 rotate_entities_3d(s, &self.objs, base3, axis, a, self.copy_mode)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
@@ -3124,6 +3191,25 @@ impl Interactive for SelectThen {
                     }
                     _ => require_length(Some(s.last_used.scale_factor))?,
                 };
+                if s.should_defer_cold_brep() {
+                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.objs, self.copy_mode);
+                    if !recipes.is_empty() {
+                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                            cmd: "scale",
+                            label: "Scale",
+                            recipes,
+                            transform: crate::brep_async::DeferredTransform::Scale3d {
+                                handles: self.objs.clone(),
+                                base: base3,
+                                factor: f,
+                                copy: self.copy_mode,
+                            },
+                        });
+                        s.last_used.scale_factor = f;
+                        s.set_selection(Vec::new());
+                        return Ok(Step::Done);
+                    }
+                }
                 scale_entities_3d(s, &self.objs, base3, f, self.copy_mode)?;
                 s.last_used.scale_factor = f;
                 s.set_selection(Vec::new());
@@ -4097,7 +4183,22 @@ impl Interactive for DisplaceM {
                 _ => return Ok(Step::Continue),
             };
             if d != Vec2::ZERO {
-                transform_entities(s, &self.inner.objs, &Mat3::translate(d), self.inner.op == Op::Copy)?;
+                let copy = self.inner.op == Op::Copy;
+                let m = Mat3::translate(d);
+                if s.should_defer_cold_brep() {
+                    let recipes = crate::brep_async::collect_cold_boolean_recipes_for_append(s.doc()?, &self.inner.objs, copy);
+                    if !recipes.is_empty() {
+                        s.pending_brep_job = Some(crate::brep_async::BrepJobSpec::PrewarmThenTransform {
+                            cmd: if copy { "copy" } else { "move" },
+                            label: if copy { "Copy" } else { "Move" },
+                            recipes,
+                            transform: crate::brep_async::DeferredTransform::Matrix2d { handles: self.inner.objs.clone(), matrix: m, copy },
+                        });
+                        s.set_selection(Vec::new());
+                        return Ok(Step::Done);
+                    }
+                }
+                transform_entities(s, &self.inner.objs, &m, copy)?;
             }
             s.set_selection(Vec::new());
             return Ok(Step::Done);

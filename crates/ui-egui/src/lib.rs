@@ -438,11 +438,23 @@ impl CadApp {
     }
 
     /// Take any deferred B-Rep job queued by an interactive command or command-line JSON call and
-    /// dispatch it to the background worker.
-    pub(crate) fn launch_pending_brep_job(&mut self) {
+    /// dispatch it to the background worker. Returns `None` when no job was pending, or
+    /// `Some(Ok(job_id))` / `Some(Err(reason))` if a pending job was launched or rejected.
+    pub(crate) fn launch_pending_brep_job(&mut self) -> Option<Result<u64, String>> {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(spec) = self.session.pending_brep_job.take() {
-            let _ = self.launch_brep_job(spec, None);
+        {
+            let spec = self.session.pending_brep_job.take()?;
+            if (self.quit_requested && self.quit_confirmed) || self.brep_jobs.is_closing() {
+                let msg = "cannot start B-Rep operation: application is closing".to_string();
+                self.session.echo(msg.clone());
+                self.set_status(msg.clone());
+                return Some(Err(msg));
+            }
+            Some(self.launch_brep_job(spec, None))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
         }
     }
 
@@ -504,7 +516,10 @@ impl CadApp {
             }
         }
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
-        self.launch_pending_brep_job();
+        if let Some(launch) = self.launch_pending_brep_job() {
+            let job_id = launch?;
+            return Ok(json!({ "status": "pending", "deferred": true, "job_id": job_id }));
+        }
         if let Ok(v) = &r {
             if id == "qsave" || id == "saveas" || id == "save" {
                 let doc_and_path = self.session.state().ok().and_then(|st| st.path.clone().map(|p| (st.doc.clone(), st.view(), p)));
@@ -534,7 +549,7 @@ impl CadApp {
         if let Err(e) = self.session.start(name) {
             self.session.echo(e.to_string());
         }
-        self.launch_pending_brep_job();
+        let _ = self.launch_pending_brep_job();
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -562,10 +577,13 @@ impl CadApp {
             }
         }
         let err = self.session.cmdline(text).err();
-        self.launch_pending_brep_job();
+        let pending_err = self.launch_pending_brep_job().and_then(Result::err);
         if let Some(e) = err {
             let msg = e.to_string();
             self.session.echo(msg.clone());
+            return Some(msg);
+        }
+        if let Some(msg) = pending_err {
             return Some(msg);
         }
         let first_word = text.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
@@ -1087,7 +1105,11 @@ impl CadApp {
             self.shown_interface_scale = Some(scale);
         }
         self.drain_control(ctx);
-        self.launch_pending_brep_job();
+        if !(self.quit_requested && self.quit_confirmed) && !self.brep_jobs.is_closing() {
+            let _ = self.launch_pending_brep_job();
+        } else {
+            self.session.pending_brep_job = None;
+        }
         self.finish_brep_jobs();
         if self.brep_jobs.show(ctx) {
             let msg = "Cancelling B-Rep operation (result will be discarded when kernel finishes)...";
@@ -1203,6 +1225,10 @@ impl CadApp {
                 continue;
             }
             let reply = req.reply.clone();
+            if (self.quit_requested && self.quit_confirmed) || self.brep_jobs.is_closing() {
+                let _ = reply.send(json!({"ok": false, "error": "application is closing"}));
+                continue;
+            }
             match control::handle(self, ctx, &req) {
                 control::Outcome::Done(v) => {
                     let _ = reply.send(v);

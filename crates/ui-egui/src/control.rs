@@ -320,8 +320,20 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             crate::menus::activate(app, id);
-            app.launch_pending_brep_job();
-            ok(cmdline_state(app))
+            let launch = app.launch_pending_brep_job();
+            let mut st = cmdline_state(app);
+            if let Some(o) = st.as_object_mut() {
+                match launch {
+                    Some(Ok(_)) => {
+                        o.insert("brepJob".into(), app.brep_jobs.inspect_json());
+                    }
+                    Some(Err(e)) => {
+                        o.insert("error".into(), json!(e));
+                    }
+                    None => {}
+                }
+            }
+            ok(st)
         }
         "cmdline.input" => {
             let text = s("text").unwrap_or("");
@@ -331,6 +343,9 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
+                if app.brep_jobs.busy() {
+                    o.insert("brepJob".into(), app.brep_jobs.inspect_json());
+                }
                 if let Some(e) = error {
                     o.insert("error".into(), json!(e));
                 }
@@ -356,7 +371,7 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
                 // As pressing Enter in the command line: a refused Enter is echoed to the history.
                 _ => app.session.input(Input::Enter).err().map(|e| e.to_string()),
             };
-            app.launch_pending_brep_job();
+            let launch = app.launch_pending_brep_job();
             if let Some(e) = &error {
                 app.session.echo(e.clone());
             }
@@ -364,6 +379,15 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
+                match launch {
+                    Some(Ok(_)) => {
+                        o.insert("brepJob".into(), app.brep_jobs.inspect_json());
+                    }
+                    Some(Err(e)) if error.is_none() => {
+                        o.insert("error".into(), json!(e));
+                    }
+                    _ => {}
+                }
                 if let Some(e) = error {
                     o.insert("error".into(), json!(e));
                 }
@@ -427,9 +451,13 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
                 _ if app.session.prompting() => app.session.input(Input::Point3(wp3)),
                 _ => app.session.idle_click(wp, p.get("shift").and_then(Value::as_bool).unwrap_or(false)),
             };
-            app.launch_pending_brep_job();
+            let launch = app.launch_pending_brep_job();
             match r {
-                Ok(()) => ok(json!({"world": [wp3.x, wp3.y, wp3.z], "state": cmdline_state(app)})),
+                Ok(()) => match launch {
+                    Some(Err(e)) => err(e),
+                    Some(Ok(_)) => ok(json!({"world": [wp3.x, wp3.y, wp3.z], "state": cmdline_state(app), "brepJob": app.brep_jobs.inspect_json()})),
+                    None => ok(json!({"world": [wp3.x, wp3.y, wp3.z], "state": cmdline_state(app)})),
+                },
                 Err(e) => err(e),
             }
         }
