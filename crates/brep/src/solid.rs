@@ -548,11 +548,13 @@ impl BrepSolid {
         Ok(TriangleMesh { positions, triangles, normals })
     }
 
-    /// Export the solid to binary STL file.
+    /// Export the solid to binary STL file (serializing in memory before opening the output path
+    /// so a tessellation or serialization error never leaves a truncated file on disk).
     pub fn export_stl_binary(&self, path: &Path, tolerance: f64) -> Result<(), BrepError> {
         let mesh = self.triangulate(tolerance)?;
+        let bytes = mesh.to_stl_binary_bytes()?;
         let mut file = File::create(path).map_err(|e| BrepError::IoError(e.to_string()))?;
-        mesh.write_stl_binary(&mut file)
+        file.write_all(&bytes).map_err(|e| BrepError::IoError(e.to_string()))
     }
 
     /// Export the solid to standard ISO 10303-21 STEP format.

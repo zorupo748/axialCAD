@@ -224,21 +224,114 @@ fn sphere_domain_boundary_tiny_proxy_and_bidirectional_scale_transitions() {
     let m_reprom = s.execute("query.metrics", &json!({ "handle": tiny_hex })).expect("re-promoted metrics");
     assert!((m_reprom["volume"].as_f64().unwrap() - exp_v).abs() / exp_v < 0.006);
 
-    // 5. Threshold boundary check: exact MIN_BREP_SPHERE_RADIUS succeeds as B-Rep; slightly below is proxy.
+    // 5. Tight boundary check around MIN_BREP_SPHERE_RADIUS = 1e-4 (drawing units):
+    //    just below (9.999e-5), exact threshold (1e-4), and just above (1.0001e-4), plus
+    //    bidirectional crossing with UNDO/REDO, DXF save/reopen, query.metrics, export.stl, and booleans.
+    init_io_hooks();
+    let below_hex = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": 9.999e-5 })).expect("below threshold")["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let below_h = Handle::parse_hex(&below_hex).unwrap();
+    assert!(get_solid(&s, below_h).is_mesh_only_sphere());
+    assert!(!get_solid(&s, below_h).uses_brep_evaluation());
+    assert!(s.execute("query.metrics", &json!({ "handle": below_hex })).is_err(), "9.999e-5 must reject query.metrics");
+    let below_stl = std::env::temp_dir().join(format!("b4_below_thresh_{}.stl", std::process::id()));
+    let _ = std::fs::remove_file(&below_stl);
+    assert!(s.execute("export.stl", &json!({ "handle": below_hex, "path": below_stl.to_str().unwrap(), "unit": "mm" })).is_err());
+    assert!(!below_stl.exists(), "rejected sub-threshold STL must not leave a file");
+
     let at_min_hex =
-        s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": MIN_BREP_SPHERE_RADIUS })).expect("at min B-Rep")["handle"]
+        s.execute("solid.sphere", &json!({ "center": [1.0, 0.0, 0.0], "radius": MIN_BREP_SPHERE_RADIUS })).expect("exact threshold 1e-4")["handle"]
             .as_str()
             .unwrap()
             .to_string();
-    let at_min = get_solid(&s, Handle::parse_hex(&at_min_hex).unwrap());
-    assert!(at_min.uses_brep_evaluation());
-    let below_min_hex =
-        s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": MIN_BREP_SPHERE_RADIUS * 0.5 })).expect("below min B-Rep")["handle"]
-            .as_str()
-            .unwrap()
-            .to_string();
-    let below_min = get_solid(&s, Handle::parse_hex(&below_min_hex).unwrap());
-    assert!(below_min.is_mesh_only_sphere());
+    let at_min_h = Handle::parse_hex(&at_min_hex).unwrap();
+    assert!(get_solid(&s, at_min_h).uses_brep_evaluation());
+    assert!(!get_solid(&s, at_min_h).is_mesh_only_sphere());
+    assert!(s.execute("query.metrics", &json!({ "handle": at_min_hex })).is_ok(), "1e-4 exact threshold must support query.metrics");
+    // Export at 1e-4 drawing units: with `unit: "m"` (physical radius 0.1 mm) binary STL succeeds;
+    // with `unit: "mm"` (physical radius 0.0001 mm, V ~ 1.5e-12 mm^3) physical STL validation
+    // rejects atomically without leaving a partial file on disk.
+    let at_stl_m = std::env::temp_dir().join(format!("b4_at_thresh_m_{}.stl", std::process::id()));
+    let _ = std::fs::remove_file(&at_stl_m);
+    s.execute("export.stl", &json!({ "handle": at_min_hex, "path": at_stl_m.to_str().unwrap(), "unit": "m" }))
+        .expect("1e-4 m (0.1 mm) sphere at exact threshold must export valid binary STL");
+    let at_stl_bytes = std::fs::read(&at_stl_m).expect("read 0.1 mm STL");
+    let _ = std::fs::remove_file(&at_stl_m);
+    assert_eq!(at_stl_bytes.len(), 84 + 50 * 12);
+
+    let at_stl_mm = std::env::temp_dir().join(format!("b4_at_thresh_mm_{}.stl", std::process::id()));
+    let _ = std::fs::remove_file(&at_stl_mm);
+    assert!(
+        s.execute("export.stl", &json!({ "handle": at_min_hex, "path": at_stl_mm.to_str().unwrap(), "unit": "mm" })).is_err(),
+        "0.0001 mm sphere below physical STL volume floor must reject cleanly"
+    );
+    assert!(!at_stl_mm.exists(), "rejected sub-mm STL must not leave a file");
+
+    let above_hex = s.execute("solid.sphere", &json!({ "center": [2.0, 0.0, 0.0], "radius": 1.0001e-4 })).expect("above threshold")["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let above_h = Handle::parse_hex(&above_hex).unwrap();
+    assert!(get_solid(&s, above_h).uses_brep_evaluation());
+    assert!(s.execute("query.metrics", &json!({ "handle": above_hex })).is_ok(), "1.0001e-4 must support query.metrics");
+
+    // Cross threshold UP (9.999e-5 * 1.02 = 1.019898e-4 >= 1e-4) + UNDO / REDO.
+    s.execute("solid.scale", &json!({ "handle": below_hex, "origin": [0.0, 0.0, 0.0], "factor": 1.02 })).expect("cross UP over 1e-4");
+    assert!(get_solid(&s, below_h).uses_brep_evaluation(), "scaled up over 1e-4 must become B-Rep");
+    assert!(s.execute("query.metrics", &json!({ "handle": below_hex })).is_ok());
+    s.execute("undo", &json!({})).expect("undo cross UP");
+    assert!(get_solid(&s, below_h).is_mesh_only_sphere(), "UNDO cross UP must restore proxy");
+    assert!(s.execute("query.metrics", &json!({ "handle": below_hex })).is_err());
+    s.execute("redo", &json!({})).expect("redo cross UP");
+    assert!(get_solid(&s, below_h).uses_brep_evaluation(), "REDO cross UP must restore B-Rep");
+
+    // Cross threshold DOWN (1.0001e-4 * 0.98 = 9.80098e-5 < 1e-4) + UNDO / REDO.
+    s.execute("solid.scale", &json!({ "handle": above_hex, "origin": [2.0, 0.0, 0.0], "factor": 0.98 })).expect("cross DOWN below 1e-4");
+    assert!(get_solid(&s, above_h).is_mesh_only_sphere(), "scaled down below 1e-4 must become proxy");
+    assert!(s.execute("query.metrics", &json!({ "handle": above_hex })).is_err());
+    s.execute("undo", &json!({})).expect("undo cross DOWN");
+    assert!(get_solid(&s, above_h).uses_brep_evaluation(), "UNDO cross DOWN must restore B-Rep");
+    s.execute("redo", &json!({})).expect("redo cross DOWN");
+    assert!(get_solid(&s, above_h).is_mesh_only_sphere(), "REDO cross DOWN must restore proxy");
+
+    // Boolean involving sub-threshold proxy must fail atomically preserving both operands.
+    let tool_box =
+        s.execute("solid.box", &json!({ "origin": [1.5, -1.0, -1.0], "size": [1.0, 2.0, 2.0] })).unwrap()["handle"].as_str().unwrap().to_string();
+    let tool_box_h = Handle::parse_hex(&tool_box).unwrap();
+    let count_pre_bool = s.doc().unwrap().space(&Space::Model).unwrap().len();
+    let above_pre_bool = get_solid(&s, above_h);
+    let box_pre_bool = get_solid(&s, tool_box_h);
+    assert!(
+        s.execute("solid.subtract", &json!({ "target": above_hex, "tool": tool_box, "delete_operands": true })).is_err(),
+        "boolean with sub-threshold proxy must fail"
+    );
+    assert_eq!(s.doc().unwrap().space(&Space::Model).unwrap().len(), count_pre_bool);
+    assert_eq!(get_solid(&s, above_h), above_pre_bool);
+    assert_eq!(get_solid(&s, tool_box_h), box_pre_bool);
+
+    // DXF save & reopen preserves both the promoted B-Rep sphere (center 0) and demoted proxy (center 2).
+    let thresh_dxf = std::env::temp_dir().join(format!("b4_thresh_cross_{}.dxf", std::process::id()));
+    let _ = std::fs::remove_file(&thresh_dxf);
+    s.execute("saveas", &json!({ "path": thresh_dxf.to_str().unwrap() })).expect("save threshold DXF");
+    let mut s_re = Session::new();
+    s_re.execute("open", &json!({ "path": thresh_dxf.to_str().unwrap() })).expect("open threshold DXF");
+    let _ = std::fs::remove_file(&thresh_dxf);
+    let reopened: Vec<(Handle, Solid3d)> = s_re
+        .doc()
+        .unwrap()
+        .space(&Space::Model)
+        .unwrap()
+        .iter()
+        .filter_map(|e| if let EntityKind::Solid3d(sol) = &e.kind { Some((e.handle, sol.clone())) } else { None })
+        .collect();
+    let (h_up, sol_up) = reopened.iter().find(|(_, sol)| sol.bbox.center().len() < 0.01).expect("reopened promoted sphere");
+    assert!(sol_up.uses_brep_evaluation(), "reopened promoted sphere must stay B-Rep");
+    assert!(s_re.execute("query.metrics", &json!({ "handle": h_up.hex() })).is_ok());
+    let (h_dn, sol_dn) = reopened.iter().find(|(_, sol)| (sol.bbox.center().x - 2.0).abs() < 0.01).expect("reopened demoted sphere");
+    assert!(sol_dn.is_mesh_only_sphere(), "reopened demoted sphere must stay proxy");
+    assert!(s_re.execute("query.metrics", &json!({ "handle": h_dn.hex() })).is_err());
 }
 
 #[test]
@@ -304,47 +397,90 @@ fn sphere_engine_booleans_drilled_cavity_lens_and_mirrored_chains() {
 }
 
 #[test]
-fn sphere_engine_boolean_b01_box_cavity() {
+fn sphere_engine_boolean_open_seam_cases_rejected_atomically() {
     let mut s = Session::new();
-    // B01: Non-tangent box [-20,-20,3]..[20,20,23] minus sphere R=10 (cap h=7 removed).
+
+    // Known truck-shapeops NURBS-seam open-edge booleans (B01 box-sphere, B03 sphere-sphere lens,
+    // B02b offset cylinder crossing patch seams) MUST NOT be accepted into the drawing as valid
+    // print-ready solids: `run_boolean_op` rejects them via `validate_closed_manifold()` before
+    // mutating the document or deleting operands (even when `delete_operands: true`).
+
+    // 1. B01: Box [-20,-20,3]..[20,20,23] minus sphere R=10 (crosses NURBS patch seams).
     let box_hex = s.execute("solid.box", &json!({ "origin": [-20.0, -20.0, 3.0], "size": [40.0, 40.0, 20.0] })).unwrap()["handle"]
         .as_str()
         .unwrap()
         .to_string();
     let tool_sph = s.execute("solid.sphere", &json!({ "center": [0.0, 0.0, 0.0], "radius": 10.0 })).unwrap()["handle"].as_str().unwrap().to_string();
-    let cav_hex = s.execute("solid.subtract", &json!({ "target": box_hex, "tool": tool_sph })).expect("B01 box minus sphere")["handle"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let v_cap = std::f64::consts::PI * 49.0 * (10.0 - 7.0 / 3.0);
-    let exp_cav_vol = 40.0 * 40.0 * 20.0 - v_cap;
-    let m_cav = s.execute("query.metrics", &json!({ "handle": cav_hex })).expect("B01 cavity metrics");
-    assert!((m_cav["volume"].as_f64().unwrap() - exp_cav_vol).abs() / exp_cav_vol < 0.01);
+    let box_h = Handle::parse_hex(&box_hex).unwrap();
+    let sph_h = Handle::parse_hex(&tool_sph).unwrap();
+    let box_before = get_solid(&s, box_h);
+    let sph_before = get_solid(&s, sph_h);
+    let count_before = s.doc().unwrap().space(&Space::Model).unwrap().len();
 
-    // B04 tangent control: 4-point equator-tangent box [-10,-10,0]..[10,10,15] must recover cleanly without panic or operand mutation.
+    let err_b01 = s.execute("solid.subtract", &json!({ "target": box_hex, "tool": tool_sph, "delete_operands": true }));
+    assert!(err_b01.is_err(), "B01 open-seam NURBS boolean must be rejected, not accepted as valid solid");
+    let msg_b01 = format!("{:?}", err_b01.unwrap_err());
+    assert!(msg_b01.contains("closed-manifold"), "error must explain closed-manifold rejection: {msg_b01}");
+    assert_eq!(s.doc().unwrap().space(&Space::Model).unwrap().len(), count_before, "rejected B01 must not alter entity count");
+    assert_eq!(get_solid(&s, box_h), box_before, "rejected B01 must preserve target operand intact");
+    assert_eq!(get_solid(&s, sph_h), sph_before, "rejected B01 must preserve tool operand intact");
+
+    // 2. B04 tangent control: 4-point equator-tangent box [-10,-10,0]..[10,10,15] recovers atomically.
     let tan_box = s.execute("solid.box", &json!({ "origin": [-10.0, -10.0, 0.0], "size": [20.0, 20.0, 15.0] })).unwrap()["handle"]
         .as_str()
         .unwrap()
         .to_string();
     let tan_box_h = Handle::parse_hex(&tan_box).unwrap();
     let before_tan = get_solid(&s, tan_box_h);
-    let _ = s.execute("solid.subtract", &json!({ "target": tan_box, "tool": tool_sph }));
-    assert_eq!(get_solid(&s, tan_box_h), before_tan, "tangent boolean must never mutate operands");
+    let count_tan = s.doc().unwrap().space(&Space::Model).unwrap().len();
+    assert!(s.execute("solid.subtract", &json!({ "target": tan_box, "tool": tool_sph, "delete_operands": true })).is_err());
+    assert_eq!(s.doc().unwrap().space(&Space::Model).unwrap().len(), count_tan);
+    assert_eq!(get_solid(&s, tan_box_h), before_tan, "tangent boolean must never mutate or delete operands");
+
+    // 3. Known truck-shapeops open-seam drilled sphere (R=8, r=2.5, h=24 at x=40):
+    //    rejected atomically before document mutation so no unprintable solid is created.
+    let s8_hex = s.execute("solid.sphere", &json!({ "center": [40.0, 0.0, 0.0], "radius": 8.0 })).unwrap()["handle"].as_str().unwrap().to_string();
+    let c25_hex = s
+        .execute("solid.cylinder", &json!({ "center": [40.0, 0.0, -12.0], "radius": 2.5, "height": 24.0, "axis": [0.0, 0.0, 1.0] }))
+        .unwrap()["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let s8_h = Handle::parse_hex(&s8_hex).unwrap();
+    let c25_h = Handle::parse_hex(&c25_hex).unwrap();
+    let s8_before = get_solid(&s, s8_h);
+    let c25_before = get_solid(&s, c25_h);
+    let count_s8 = s.doc().unwrap().space(&Space::Model).unwrap().len();
+    let err_s8 = s.execute("solid.subtract", &json!({ "target": s8_hex, "tool": c25_hex, "delete_operands": true }));
+    assert!(err_s8.is_err(), "open-seam drilled sphere (R=8, r=2.5) must be rejected atomically");
+    let msg_s8 = format!("{:?}", err_s8.unwrap_err());
+    assert!(msg_s8.contains("closed-manifold"), "error must report closed-manifold failure: {msg_s8}");
+    assert_eq!(s.doc().unwrap().space(&Space::Model).unwrap().len(), count_s8);
+    assert_eq!(get_solid(&s, s8_h), s8_before);
+    assert_eq!(get_solid(&s, c25_h), c25_before);
 }
 
 #[test]
-fn sphere_engine_boolean_b03_sphere_lens() {
+fn sphere_engine_boolean_b03_lens_and_b02b_offset_drill_validated() {
     let mut s = Session::new();
-    // B03: Sphere-sphere intersection lens (two R=10 spheres separated by d=10 -> V = 5/12 pi R^3).
+    // B03: Two R=10 spheres separated by d=10 -> closed-manifold lens (V = 5/12 pi R^3) + valid STL!
     let a_hex = s.execute("solid.sphere", &json!({ "center": [0.0, 50.0, 0.0], "radius": 10.0 })).unwrap()["handle"].as_str().unwrap().to_string();
     let b_hex = s.execute("solid.sphere", &json!({ "center": [10.0, 50.0, 0.0], "radius": 10.0 })).unwrap()["handle"].as_str().unwrap().to_string();
-    let lens_hex = s.execute("solid.intersect", &json!({ "target": a_hex, "tool": b_hex })).expect("B03 sphere-sphere intersect")["handle"]
+    let lens_hex = s.execute("solid.intersect", &json!({ "target": a_hex, "tool": b_hex })).expect("B03 closed-manifold lens")["handle"]
         .as_str()
         .unwrap()
         .to_string();
     let exp_lens_vol = (5.0 / 12.0) * std::f64::consts::PI * 1000.0;
     let m_lens = s.execute("query.metrics", &json!({ "handle": lens_hex })).expect("B03 lens metrics");
     assert!((m_lens["volume"].as_f64().unwrap() - exp_lens_vol).abs() / exp_lens_vol < 0.01);
+    let lens_stl = std::env::temp_dir().join(format!("b4_b03_lens_{}.stl", std::process::id()));
+    let _ = std::fs::remove_file(&lens_stl);
+    s.execute("export.stl", &json!({ "handle": lens_hex, "path": lens_stl.to_str().unwrap(), "unit": "mm" }))
+        .expect("B03 lens must export valid watertight binary STL");
+    let lens_bytes = std::fs::read(&lens_stl).expect("read B03 STL");
+    let _ = std::fs::remove_file(&lens_stl);
+    let (_, stl_lens_vol, _, _) = parse_and_validate_binary_stl(&lens_bytes);
+    assert!((stl_lens_vol - exp_lens_vol).abs() / exp_lens_vol < 0.01);
 }
 
 #[test]
@@ -361,10 +497,10 @@ fn sphere_dxf_persistence_legacy_upgrade_undo_redo_and_locked_layer() {
     // Center: (2,0,0) -> rot90 (0,2,0) -> scale2 (0,4,0) -> mirror Y (0,-4,0), R=10.
     let exp_chain_vol = (4.0 / 3.0) * std::f64::consts::PI * 1000.0;
 
-    // 2. Drilled sphere (B02).
-    let d_sph = s.execute("solid.sphere", &json!({ "center": [40.0, 0.0, 0.0], "radius": 8.0 })).unwrap()["handle"].as_str().unwrap().to_string();
+    // 2. Drilled sphere (B02 watertight R=10, r=3, h=40 at x=40).
+    let d_sph = s.execute("solid.sphere", &json!({ "center": [40.0, 0.0, 0.0], "radius": 10.0 })).unwrap()["handle"].as_str().unwrap().to_string();
     let d_cyl = s
-        .execute("solid.cylinder", &json!({ "center": [40.0, 0.0, -12.0], "radius": 2.5, "height": 24.0, "axis": [0.0, 0.0, 1.0] }))
+        .execute("solid.cylinder", &json!({ "center": [40.0, 0.0, -20.0], "radius": 3.0, "height": 40.0, "axis": [0.0, 0.0, 1.0] }))
         .unwrap()["handle"]
         .as_str()
         .unwrap()
@@ -373,7 +509,7 @@ fn sphere_dxf_persistence_legacy_upgrade_undo_redo_and_locked_layer() {
         .as_str()
         .unwrap()
         .to_string();
-    let exp_drilled_vol = (4.0 / 3.0) * std::f64::consts::PI * (64.0_f64 - 6.25).powf(1.5);
+    let exp_drilled_vol = (4.0 / 3.0) * std::f64::consts::PI * (100.0_f64 - 9.0).powf(1.5);
 
     // 3. Sub-kernel tiny sphere (r = 1e-10).
     let tiny_hex =

@@ -30,10 +30,12 @@ use serde::{Deserialize, Serialize};
 /// Current persistent schema version for 3D solids.
 pub const SOLID3D_SCHEMA_VERSION: u32 = 1;
 
-/// Minimum sphere radius evaluated through the B-Rep NURBS kernel (`100×` above the kernel's
-/// `1e-6` geometric coincidence tolerance). Spheres strictly smaller than this threshold (e.g.
-/// `r = 1e-10`) remain editable as outward-oriented mesh proxies while returning an explicit typed
-/// error from B-Rep-only operations (`query.metrics`, booleans, STL, STEP).
+/// Minimum sphere radius (in drawing units) evaluated through the B-Rep NURBS kernel (`100×` above
+/// the kernel's `1e-6` geometric coincidence tolerance to prevent NURBS corner/edge collapse).
+/// This is an axialCAD sphere-domain policy rather than a universal kernel tolerance: spheres
+/// strictly smaller than this threshold (e.g. `r = 1e-10`) remain editable as outward-oriented mesh
+/// proxies while returning an explicit typed error from B-Rep-only operations (`query.metrics`,
+/// booleans, STL, STEP).
 pub const MIN_BREP_SPHERE_RADIUS: f64 = 1e-4;
 
 /// Type of boolean combination between 3D solids.

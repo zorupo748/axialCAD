@@ -1557,8 +1557,17 @@ fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKi
         return Err(bad(cmd, "boolean operation produced an empty solid (no common volume)"));
     }
 
-    let bbox = evaluated.bounding_box();
-    let faces = evaluated.to_face3d_mesh(0.05).unwrap_or_default();
+    let mesh = evaluated.triangulate(0.05).map_err(|e| bad(cmd, format!("boolean result mesh tessellation failed: {e}")))?;
+    mesh.validate_closed_manifold().map_err(|e| bad(cmd, format!("boolean result failed closed-manifold validation (operands preserved): {e}")))?;
+    let bbox = mesh.bounding_box();
+    let span = bbox.size();
+    if !bbox.is_finite() || !span.is_finite() || span.x <= 0.0 || span.y <= 0.0 || span.z <= 0.0 {
+        return Err(bad(cmd, "boolean operation produced invalid or degenerate bounds"));
+    }
+    let faces = mesh.to_face3d_mesh();
+    if faces.is_empty() {
+        return Err(bad(cmd, "boolean operation produced an empty mesh"));
+    }
 
     let solid = Solid3d::with_faces(combined_recipe, bbox, faces);
 
