@@ -5753,6 +5753,56 @@ pub(crate) mod tests {
         assert!(smoothed < raw, "egui's smoothed delta lags behind: {smoothed} of {raw}");
     }
 
+    #[test]
+    fn wheel_step_is_independent_of_line_preview_and_grip_state() {
+        let session = cadcraft_engine::Session::new();
+        let mut app = CadApp::new(session, crate::Services::default());
+        let line = app
+            .session
+            .add_entity(cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 10.0, 10.0) }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |app: &mut CadApp, events| {
+            time += 0.05;
+            app.logic(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))),
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.ui(ui)).textures_delta.clear();
+        };
+        frame(&mut app, Vec::new());
+        frame(&mut app, Vec::new());
+        let cursor = app.canvas.rect.unwrap().center();
+        let mut notch = |app: &mut CadApp| {
+            frame(app, vec![egui::Event::PointerMoved(cursor)]);
+            let before = app.session.camera().height;
+            frame(app, vec![wheel(egui::MouseWheelUnit::Line, 1.0, egui::Modifiers::NONE)]);
+            let after = app.session.camera().height;
+            frame(app, Vec::new());
+            assert_eq!(app.session.camera().height, after, "no delayed zoom after the notch");
+            after / before
+        };
+
+        let idle = notch(&mut app);
+        assert!(idle < 1.0);
+        app.session.start("line").unwrap();
+        assert!((notch(&mut app) - idle).abs() < 1e-12);
+        app.session.input(Input::Point3(Vec3::ZERO)).unwrap();
+        assert!((notch(&mut app) - idle).abs() < 1e-12);
+        app.session.cancel();
+        assert_eq!(app.session.doc().unwrap().entity_count(), 1);
+        app.session.set_selection(vec![line]);
+        assert!((notch(&mut app) - idle).abs() < 1e-12);
+        app.session.start_grip_edit(&[(line, 0)]).unwrap();
+        assert!((notch(&mut app) - idle).abs() < 1e-12);
+        app.session.cancel();
+        assert_eq!(app.session.doc().unwrap().entity_count(), 1);
+    }
+
     /// The text painted by one frame of the app at `pointer`.
     pub(crate) fn painted_text(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2) -> String {
         fn collect(shape: &Shape, text: &mut String) {
