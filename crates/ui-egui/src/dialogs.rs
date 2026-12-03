@@ -25,7 +25,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "units" => units(app, ctx, &mut open),
         "hatch" => crate::hatchdlg::dialog(app, ctx, &mut open),
         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
-        "about" => about(ctx, &mut open),
+        "about" => about(ctx, &mut open, app.product_name),
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
         "commands" => commands(app, ctx, &mut open),
         "blocks" => blocks(app, ctx, &mut open),
@@ -319,7 +319,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
 }
 
-fn about(ctx: &egui::Context, open: &mut bool) {
+fn about(ctx: &egui::Context, open: &mut bool, product_name: &str) {
     let t = Tokens::get();
     let tab_id = egui::Id::new("about_tab");
     egui::Window::new(crate::tl!("About axialCAD"))
@@ -342,7 +342,7 @@ fn about(ctx: &egui::Context, open: &mut bool) {
                 1 => crate::credits::contributors_ui(ui),
                 2 => crate::credits::models_ui(ui),
                 _ => {
-                    ui.heading(crate::tl!("axialCAD"));
+                    ui.heading(product_name);
                     ui.label(crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")));
                     if let Some(sha) = option_env!("CADCRAFT_BUILD_SHA") {
                         ui.monospace(sha);

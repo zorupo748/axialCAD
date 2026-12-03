@@ -325,7 +325,14 @@ pub(crate) fn config_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) 
 pub(crate) fn config_dir_from_env(platform: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
     let set = |k: &str| var(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
     // Explicit environment variables take precedence over default paths.
-    if let Some(dir) = set("AXIALCAD_CONFIG_DIR").or_else(|| set("CADCRAFT_CONFIG_DIR")) {
+    if let Some(dir) = set("AXIALCAD_CONFIG_DIR") {
+        return Some(dir);
+    }
+    if platform == "linux" && var("AXIALCAD_PREVIEW").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let base = set("XDG_CONFIG_HOME").filter(|p| p.is_absolute()).or_else(|| set("HOME").map(|h| h.join(".config")))?;
+        return Some(base.join("axialcad-preview"));
+    }
+    if let Some(dir) = set("CADCRAFT_CONFIG_DIR") {
         return Some(dir);
     }
     let (primary, legacy) = match platform {
@@ -350,6 +357,7 @@ pub(crate) fn config_dir_from_env(platform: &str, var: impl Fn(&str) -> Option<s
 }
 
 const APP_ID: &str = "ai.storyteller.cadcraft";
+const PREVIEW_APP_ID: &str = "org.axialcad.Preview";
 
 /// Stencil bits of the window's render pass (see `NativeOptions::stencil_buffer`).
 const STENCIL_BITS: u8 = 8;
@@ -434,19 +442,21 @@ fn main() -> eframe::Result {
     }
     install_io();
     let surface = cadcraft_ui_egui::gpu::surface_config(std::env::var("CADCRAFT_VSYNC").ok().as_deref(), cfg!(all(unix, not(target_os = "macos"))));
+    let preview = cfg!(target_os = "linux") && std::env::var("AXIALCAD_PREVIEW").as_deref() == Ok("1");
+    let (app_id, app_name) = if preview { (PREVIEW_APP_ID, "axialCAD Preview") } else { (APP_ID, "axialCAD") };
     let mut options = eframe::NativeOptions {
         // The crosshair is drawn by the app: present without a queue on Linux/BSD, where X11
         // swapchains hold two frames back under vsync (`CADCRAFT_VSYNC=1` restores vsync).
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration::default().with_surface_config(surface),
         viewport: egui::ViewportBuilder::default()
-            .with_title("axialCAD")
+            .with_title(app_name)
             .with_inner_size([1600.0, 1000.0])
             .with_min_inner_size([900.0, 560.0])
             .with_drag_and_drop(true)
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
             .with_title_shown(false)
-            .with_app_id(APP_ID),
+            .with_app_id(app_id),
         persist_window: false,
         // A stencil buffer clips the contents of clipped layout viewports on the GPU;
         // a 24-bit depth buffer enables hardware depth testing for 3D geometry.
@@ -485,10 +495,11 @@ fn main() -> eframe::Result {
         }));
     }
     eframe::run_native(
-        "axialCAD",
+        app_name,
         options,
         Box::new(move |cc| {
             let mut app = CadApp::new(Session::empty(), services());
+            app.product_name = app_name;
             let (workspace, restored, workspace_error) = workspace::Workspace::load();
             if let Some(ui) = restored {
                 app.ui = ui;
@@ -618,6 +629,17 @@ mod tests {
 
     fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
         move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(v))
+    }
+
+    #[test]
+    fn preview_profile_does_not_inherit_the_legacy_override() {
+        let path = super::config_dir_from_env("linux", |key| match key {
+            "AXIALCAD_PREVIEW" => Some("1".into()),
+            "XDG_CONFIG_HOME" => Some("/profiles".into()),
+            "CADCRAFT_CONFIG_DIR" => Some("/legacy".into()),
+            _ => None,
+        });
+        assert_eq!(path, Some(std::path::PathBuf::from("/profiles/axialcad-preview")));
     }
 
     #[test]

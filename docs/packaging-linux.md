@@ -221,3 +221,22 @@ axialCAD separa estrictamente los binarios de la configuración según los está
    - Crear una etiqueta de versión explícita en el repositorio privado tras verificar el commit definitivo.
    - Adjuntar en la Release de GitHub los paquetes binarios generados y sus sumas de verificación.
    - No activar publicaciones automáticas en ramas de trabajo o integración.
+
+## RPM en paralelo para Fedora
+
+El paquete `axialcad-preview` usa el identificador de escritorio
+`org.axialcad.Preview` y el perfil `~/.config/axialcad-preview` (o el
+equivalente bajo `XDG_CONFIG_HOME`). Su entrada «axialCAD Preview» registra
+DXF y DWG como formatos admitidos. Las preferencias de asociaciones se
+gestionan desde el escritorio.
+
+En Fedora x86_64, `packaging/linux/preview-rpm.sh TARBALL NÚMERO SALIDA`
+construye el RPM a partir del tarball de GitHub Actions para el mismo SHA.
+El número de preview debe aumentar en cada actualización del mismo paquete.
+
+Para probarlo, abre el RPM en Software y pulsa **Instalar**. Después
+busca **axialCAD Preview** en Actividades. El menú contextual del icono
+permite fijarlo al tablero. Para actualizar, abre el RPM siguiente.
+Para retirarlo, abre su ficha en **Software → Instaladas** y pulsa
+**Desinstalar**. RPM administra los archivos de programa en `/usr`.
+El perfil y los dibujos siguen siendo archivos del usuario.
