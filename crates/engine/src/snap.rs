@@ -6,7 +6,7 @@ pub mod iso;
 pub mod tracking;
 mod viewport;
 
-pub use apparent::projected_apparent_line_intersection;
+pub use apparent::{projected_apparent_line_intersection, projected_line_pair_intersection, projected_perpendicular_to_line};
 pub use viewport::ViewportPoint;
 
 use cadcraft_doc::{Drawing, EntityKind, Insert, MAX_BLOCK_DEPTH, Prim, Space};
@@ -1176,13 +1176,38 @@ pub fn snap_3d_endpoints(
                     }
                 }
             }
-            EntityKind::Arc(a) if osmode & mode::CEN != 0 => {
-                let p = a.center;
-                let p_screen = cam.project_point(p);
-                if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                    let dist = (p_screen - cursor_q).len();
-                    if dist <= aperture_cam {
-                        candidates.push((dist, ent.handle, 0, p, mode::CEN, "Center"));
+            EntityKind::Arc(arc) => {
+                if osmode & mode::CEN != 0 {
+                    let distance = cam.project_point(arc.center).dist(cursor_q);
+                    if distance <= aperture_cam {
+                        candidates.push((distance, ent.handle, 0, arc.center, mode::CEN, "Center"));
+                    }
+                }
+                if osmode & (mode::END | mode::MID) != 0 {
+                    for (idx, point) in arc.sample_points_3d(ent.common.extrusion, 2).into_iter().enumerate() {
+                        let snap_mode = if idx == 1 { mode::MID } else { mode::END };
+                        if osmode & snap_mode == 0 {
+                            continue;
+                        }
+                        let distance = cam.project_point(point).dist(cursor_q);
+                        if distance <= aperture_cam {
+                            candidates.push((distance, ent.handle, (idx + 1) as u8, point, snap_mode, name_of(snap_mode)));
+                        }
+                    }
+                }
+            }
+            EntityKind::Ellipse(el) if osmode & (mode::CEN | mode::QUA) != 0 => {
+                for (idx, point) in el.grips_3d(ent.common.extrusion).into_iter().enumerate() {
+                    let snap_mode = if idx == 0 { mode::CEN } else { mode::QUA };
+                    if osmode & snap_mode == 0 {
+                        continue;
+                    }
+                    if idx != 0 && !el.is_full() {
+                        continue;
+                    }
+                    let distance = cam.project_point(point).dist(cursor_q);
+                    if distance <= aperture_cam {
+                        candidates.push((distance, ent.handle, idx as u8, point, snap_mode, name_of(snap_mode)));
                     }
                 }
             }

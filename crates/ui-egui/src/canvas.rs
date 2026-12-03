@@ -2622,6 +2622,22 @@ fn draw_tracking(p: &egui::Painter, xf: &Xf, acquired: &[snap::tracking::Acquire
     tooltip(p, at + vec2(16.0, 18.0), &tips.join(", "));
 }
 
+fn spatial_line_snap_override(app: &CadApp, xf: &Xf) -> Option<&'static str> {
+    if xf.camera.is_none() || !app.session.running.as_ref().is_some_and(|command| command.id == "line") {
+        return None;
+    }
+    let prompt = app.session.current_prompt()?;
+    if prompt.global_xy_zero {
+        return None;
+    }
+    match app.session.snap_override()? {
+        snap::mode::INT => Some("No Intersection found for specified point."),
+        snap::mode::APP => Some("No Apparent Intersection found for specified point."),
+        snap::mode::PER if prompt.base3.is_some() => Some("No Perpendicular snap found for specified point."),
+        _ => None,
+    }
+}
+
 /// The rubber-band and snap-adjusted cursor point for the current prompt (the engine's
 /// `Session::snap_cursor`: object snaps, acquiring tracking points, grid, tracking paths, ortho).
 fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context) -> Vec2 {
@@ -2642,8 +2658,10 @@ fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context) ->
     let q =
         snap::tracking::CursorQuery { base, deferred, corner, aperture: app.session.settings.aperture / xf.scale, tol: 6.0 / xf.scale, now, shift };
     let line = app.session.running.as_ref().is_some_and(|r| r.id == "line");
-    let r = if line && app.session.drawing_plane() != cadcraft_geom::DrawingPlane::XY {
+    let r = if spatial_line_snap_override(app, xf).is_some() || (line && app.session.drawing_plane() != cadcraft_geom::DrawingPlane::XY) {
         app.session.snap_cursor_without_object_snaps(raw, &q)
+    } else if line && xf.camera.is_some() {
+        app.session.snap_cursor_with_view_intersections(raw, &q, prompt.as_ref().is_some_and(|p| p.base3.is_some()))
     } else if line && prompt.is_some_and(|p| p.base3.is_some()) {
         app.session.snap_cursor_without_apparent_intersection(raw, &q)
     } else {
@@ -2661,11 +2679,8 @@ fn submit_canvas_point(app: &mut CadApp, point: Vec3) -> cadcraft_engine::Result
     if let Some(hit) = app.canvas.snap {
         return app.session.input_snapped(hit);
     }
-    if app.session.snap_override() == Some(snap::mode::APP)
-        && app.session.running.as_ref().is_some_and(|r| r.id == "line")
-        && app.session.current_prompt().is_some_and(|p| p.base3.is_some() && !p.global_xy_zero)
-    {
-        app.session.echo("No Apparent Intersection found for specified point.");
+    if let Some(message) = app.canvas.xf.and_then(|xf| spatial_line_snap_override(app, &xf)) {
+        app.session.echo(message);
         return Ok(());
     }
     if point.is_finite() {
@@ -3058,17 +3073,22 @@ fn resolve_point_before_apparent_snap(
     let wants_point = app.session.current_prompt().as_ref().is_some_and(cadcraft_engine::pointmod::accepts);
     let over = app.session.snap_override();
     let osmode = over.unwrap_or(base_osmode);
-    let snap_modes_3d = if app.session.drawing_plane_is_manual() && app.session.drawing_plane() != cadcraft_geom::DrawingPlane::XY {
-        snap::mode::END
-    } else {
-        snap::mode::END | snap::mode::MID | snap::mode::CEN | snap::mode::NOD
-    };
+    let snap_modes_3d = snap::mode::END | snap::mode::MID | snap::mode::CEN | snap::mode::NOD | snap::mode::QUA;
     let is_3d_active = (osmode & snap_modes_3d != 0) && (osmode & snap::mode::OFF == 0);
-    if wants_point && app.session.pending_window.is_none() && is_3d_active && !cam.is_plan() {
+    if wants_point && app.session.pending_window.is_none() && is_3d_active && xf.camera.is_some() && (!cam.is_plan() || line_prompt || spatial) {
         let ap_cam = aperture / xf.scale;
         let cycle_idx = app.canvas.snap_cycle.map_or(0, |c| c.index);
         if let Ok(st) = app.session.state()
             && let Some(hit3d) = snap::snap_3d_endpoints(&st.doc, &st.edit_space(), &cam, q, ap_cam, osmode & snap_modes_3d, cycle_idx)
+            && (hit3d.mode == snap::mode::END
+                || !app.session.drawing_plane_is_manual()
+                || plane == cadcraft_geom::DrawingPlane::XY
+                || hit3d.point3.is_some_and(|p| (plane.normal_offset(p) - continuation_offset).abs() <= 1e-8))
+            && (!cam.is_plan()
+                || !is_world_ucs
+                || prompt_base3.is_some_and(|base| base.z != 0.0)
+                || continuation_offset != 0.0
+                || hit3d.point3.is_some_and(|p| p.z != 0.0))
         {
             let p3 = hit3d.point3.unwrap_or_else(|| Vec3::new(hit3d.point.x, hit3d.point.y, 0.0));
             let at2 = if spatial {
@@ -3081,7 +3101,7 @@ fn resolve_point_before_apparent_snap(
                 p3.xy()
             };
             let (now, shift) = ctx.input(|i| (i.time, i.modifiers.shift));
-            let cand = Some(snap::tracking::Acquired::Point { at: at2, at3: Some(p3), name: hit3d.name, ext: None });
+            let cand = app.session.settings.otrack.then_some(snap::tracking::Acquired::Point { at: at2, at3: Some(p3), name: hit3d.name, ext: None });
             let wait = app.session.tracking.hover(cand, now, app.session.settings.polar_flags & snap::tracking::polarmode::SHIFT_ACQUIRE != 0, shift);
             if wait {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(snap::tracking::DWELL / 4.0));
@@ -3095,9 +3115,43 @@ fn resolve_point_before_apparent_snap(
         }
     }
 
+    if line_prompt
+        && wants_point
+        && xf.camera.is_some()
+        && osmode & snap::mode::OFF == 0
+        && app.session.pending_window.is_none()
+        && let Ok(st) = app.session.state()
+        && let Some(hit) = (|| {
+            let space = st.edit_space();
+            let aperture = aperture / xf.scale;
+            if osmode & snap::mode::PER != 0
+                && let Some(base) = prompt_base3
+                && let Some(hit) = snap::projected_perpendicular_to_line(&st.doc, &space, &cam, q, aperture, base)
+            {
+                return Some(hit);
+            }
+            if osmode & (snap::mode::INT | snap::mode::APP) != 0 {
+                return snap::projected_line_pair_intersection(&st.doc, &space, &cam, q, aperture, osmode);
+            }
+            None
+        })()
+        && let Some(point) = hit.point3
+    {
+        let at = if !is_world_ucs { ucs.to_local(point).xy() } else { plane.coordinates(point) };
+        app.canvas.snap = Some(hit);
+        app.canvas.track = None;
+        app.canvas.active_axis_3d = None;
+        app.canvas.axis_track_z_zero = false;
+        app.canvas.parallel_plane_warning = false;
+        return Some((at, point));
+    }
+
     // Priority 2b: Standard 2D snap and tracking
     let mut eff = effective_point(app, raw2, xf, ctx);
-    if !zlock && dyn_frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f)).is_none_or(|e| e.first_locked().is_none()) {
+    if !zlock
+        && spatial_line_snap_override(app, xf).is_none()
+        && dyn_frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f)).is_none_or(|e| e.first_locked().is_none())
+    {
         override_cursor(app, raw2, xf);
         if (app.session.snap_override().is_some() || snap_cycle(app, raw2, aperture / xf.scale).is_some())
             && let Some(c) = app.canvas.cursor

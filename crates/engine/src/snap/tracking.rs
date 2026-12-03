@@ -829,6 +829,14 @@ impl crate::Session {
         self.snap_cursor_with_object_snaps(raw, q, true, mode::APP)
     }
 
+    pub fn snap_cursor_with_view_intersections(&mut self, raw: Vec2, q: &CursorQuery, spatial_perpendicular: bool) -> CursorSnap {
+        let mut excluded = mode::INT | mode::APP;
+        if spatial_perpendicular {
+            excluded |= mode::PER;
+        }
+        self.snap_cursor_with_object_snaps(raw, q, true, excluded)
+    }
+
     fn snap_cursor_with_object_snaps(&mut self, raw: Vec2, q: &CursorQuery, object_snaps: bool, excluded: u32) -> CursorSnap {
         // Snap and grid spacing are the drawing's (SNAPUNIT/GRIDUNIT live in its header).
         let mut s = self.drafting_settings();

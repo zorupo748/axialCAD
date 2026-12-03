@@ -1,6 +1,6 @@
 # Geometry parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-28 · **Change:** minor (TRIM endpoint contacts) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-03 · **Change:** minor (spatial drafting and full ellipses) · **Target:** Autodesk AutoCAD 2027
 
 CAD users trust numbers: a trimmed endpoint, an offset, an intersection or an area is either right
 to the last displayed digit or the tool is unusable for production drawings. This document
@@ -63,7 +63,7 @@ constraints 10%.
 | line/arc–spline | exact to tolerance (subdivision + Newton) | tessellated as above |
 | ellipse–ellipse, ellipse–spline, spline–spline | exact to tolerance | **polygon approximations** only |
 | Self-intersections (curves, offset loops) | yes | **no routine** |
-| Apparent intersection (projected) | yes | treated as plain intersection |
+| Apparent intersection (projected) | yes | LINE can acquire the visible crossing of two finite lines, or the crossing of the drafting ray with an existing line. The selected depth is documented below. |
 
 ## Offsets (≈ 30%)
 
@@ -75,6 +75,28 @@ constraints 10%.
 | Spline | spline approximation within tolerance | tessellate at 1e-3, offset vertices along normals, keep about 40 points, refit: **lossy** |
 | Polyline with arcs | exact, with self-intersection trimming, OFFSETGAPTYPE (extend, fillet, chamfer) | segments offset and joined at neighbours' intersections; **arc bulges not recomputed** after endpoints move (comment at L413), **no loop cleanup**, collapsed segments not removed; OFFSETGAPTYPE only echoed |
 | Options: Through, Erase, Layer, Multiple | yes | see [gaps.md](gaps.md) |
+
+### Spatial line drafting
+
+In the model canvas, LINE's **Intersection** requires two finite LINE entities to share a WCS point within
+geometric tolerance. **Apparent intersection** with two finite LINE entities uses their camera projection
+and returns the point on the line nearer the camera, at that line's depth. When LINE uses the current
+drafting ray instead, the point lies on the existing line at the projected crossing. These paths preserve
+the acquired WCS point through confirmation. The **Perpendicular** snap from a known LINE base
+uses the WCS foot on a finite LINE. Spatial intersection and perpendicular acquisition for other
+curves is pending. Parallel and legacy object-snap tracking use the existing planar paths.
+
+Use **LENGTHEN → Delta** to enter an incremental length, or **Total** to enter the full length, then pick
+near the end of the line to edit and press Enter to finish. Both lengths are measured in 3D drawing
+units. The opposite endpoint stays fixed. Use **LINE → Continue**, pick near the endpoint and enter the
+length of the new segment to create an independent collinear LINE. The rubber band shows its direction
+and the prompt indicates the 3D direction is locked.
+
+Full ellipses created interactively use the active work plane or UCS. The first point establishes the
+elevation when it is acquired spatially and a manual elevation is inactive. The other defining points
+must lie on the same plane. Full ellipses retain WCS center, WCS major axis and extrusion in DXF.
+MOVE and COPY preserve the ellipse orientation. The planar ROTATE, MIRROR and SCALE paths require
+a +Z normal for ellipses. Elliptical arcs retain their existing creation path.
 
 ## Trim, extend, fillet, chamfer, break, join, lengthen (≈ 70%)
 
@@ -187,6 +209,7 @@ Total ≈ 90–140 h; items 1–6 parallelise across two or three agents.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-03 | minor | Spatial LINE intersections, numeric lengthening and continuation, plus elevated and inclined full ellipses. |
 | 2026-11-28 | minor | Successive TRIM cuts can remove lines and arcs bounded at both endpoints in None projection. Very short arcs require distinct contacts at their endpoints. |
 | 2026-10-22 | minor | Constraint expressions count operator chains toward the syntax-tree depth limit; evaluation shares one depth limit across operators and parameter references, with a 1 MiB-stack regression (#1936) |
 | 2026-10-14 | trivial | JOIN Close: a single arc becomes its circle, a single elliptical arc its full ellipse (#1175) |
