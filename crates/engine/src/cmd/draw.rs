@@ -1290,6 +1290,7 @@ struct EllipseM {
     center_mode: bool,
     arc_mode: bool,
     pts: Vec<Vec2>,
+    plane: Option<cadcraft_geom::UcsFrame>,
     /// The `Rotation` option: the next value is the rotation around the major axis.
     rotation: bool,
     ellipse: Option<Ellipse>,
@@ -1301,6 +1302,29 @@ struct EllipseM {
 }
 
 impl EllipseM {
+    fn work_plane(s: &Session) -> cadcraft_geom::UcsFrame {
+        let ucs = s.ucs();
+        let offset = s.effective_drawing_plane_offset();
+        if !ucs.is_world() {
+            return ucs.with_origin(ucs.origin + ucs.z_axis * offset);
+        }
+        let plane = s.drawing_plane();
+        let origin = plane.embed(Vec2::ZERO, offset);
+        let x = plane.embed(Vec2::X, 0.0);
+        let y = plane.embed(Vec2::Y, 0.0);
+        cadcraft_geom::UcsFrame::new(origin, x, y, x.cross(y))
+    }
+
+    fn spatial_entity(e: Ellipse, plane: cadcraft_geom::UcsFrame) -> EntityKind {
+        EntityKind::Ellipse(cadcraft_doc::Ellipse {
+            center: plane.to_world2(e.center),
+            major: plane.x_axis * e.major.x + plane.y_axis * e.major.y,
+            ratio: e.ratio,
+            start: e.start,
+            end: e.end,
+        })
+    }
+
     fn axis(&self) -> Option<(Vec2, Vec2)> {
         // (center, major vector)
         match (self.center_mode, self.pts.as_slice()) {
@@ -1312,11 +1336,14 @@ impl EllipseM {
     fn build(&self, other: Vec2) -> Option<Ellipse> {
         let (c, m) = self.axis()?;
         let ml = m.len();
-        if ml < 1e-12 {
+        if !ml.is_finite() || ml < 1e-12 {
             return None;
         }
         let u = m / ml;
         let minor = ((other - c).dot(u.perp())).abs();
+        if !minor.is_finite() {
+            return None;
+        }
         let (major, ratio) = if minor > ml { (u.perp() * minor, ml / minor) } else { (m, minor / ml) };
         (ratio > 1e-9).then_some(Ellipse::full(c, major, ratio.min(1.0)))
     }
@@ -1333,13 +1360,14 @@ impl EllipseM {
             self.ellipse = Some(e);
             return Ok(Step::Continue);
         }
-        s.add_entity(EntityKind::Ellipse(cadcraft_doc::Ellipse {
-            center: v3(e.center),
-            major: v3(e.major),
-            ratio: e.ratio,
-            start: 0.0,
-            end: cadcraft_geom::TAU,
-        }))?;
+        let plane = self.plane.unwrap_or(cadcraft_geom::UcsFrame::WORLD);
+        let kind = Self::spatial_entity(e, plane);
+        if let EntityKind::Ellipse(e) = &kind
+            && (!e.center.is_finite() || !e.major.is_finite())
+        {
+            return Err(crate::EngineError::Other("Ellipse coordinates cannot be represented.".into()));
+        }
+        s.add_entity_with_extrusion(kind, plane.z_axis)?;
         Ok(Step::Done)
     }
 }
@@ -1361,7 +1389,7 @@ impl Interactive for EllipseM {
         if let Some(iso) = &self.iso {
             return iso.prompt();
         }
-        match (self.center_mode, self.pts.len()) {
+        let mut prompt = match (self.center_mode, self.pts.len()) {
             (false, 0) if s.settings.isodraft => Prompt::new("Specify axis endpoint of ellipse", Accept::POINT).kw(&["Arc", "Center", "Isocircle"]),
             (false, 0) => Prompt::new("Specify axis endpoint of ellipse", Accept::POINT).kw(&["Arc", "Center"]),
             (false, 1) => Prompt::new("Specify other endpoint of axis", Accept::POINT).base_opt(self.pts.first().copied()),
@@ -1369,7 +1397,14 @@ impl Interactive for EllipseM {
             (true, 1) => Prompt::new("Specify endpoint of axis", Accept::POINT).base_opt(self.pts.first().copied()),
             _ if self.rotation => Prompt::new("Specify rotation around major axis", Accept::POINT_OR_NUMBER).base_opt(self.axis().map(|a| a.0)),
             _ => Prompt::new("Specify distance to other axis", Accept::POINT_OR_NUMBER).kw(&["Rotation"]).base_opt(self.axis().map(|a| a.0)),
+        };
+        if !self.arc_mode {
+            let frame = self.plane.unwrap_or_else(|| Self::work_plane(s));
+            prompt.spatial_point = true;
+            prompt.point_plane = Some(frame);
+            prompt.base3 = prompt.base.map(|base| frame.to_world2(base));
         }
+        prompt
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(e) = self.ellipse {
@@ -1420,12 +1455,42 @@ impl Interactive for EllipseM {
                 None => Ok(Step::Continue),
             };
         }
+        let i = if self.arc_mode {
+            i
+        } else {
+            match i {
+                Input::Point3(p) => {
+                    let mut frame = self.plane.unwrap_or_else(|| Self::work_plane(s));
+                    let local = frame.to_local(p);
+                    if !p.is_finite() || !local.is_finite() {
+                        return Err(crate::EngineError::Other("Ellipse coordinates cannot be represented.".into()));
+                    }
+                    if self.pts.is_empty() && !s.drawing_plane_offset_is_manual() {
+                        frame.origin = frame.origin + frame.z_axis * local.z;
+                    } else if local.z.abs() > 1e-8 {
+                        return Err(crate::EngineError::Other("The point must lie on the ellipse plane.".into()));
+                    }
+                    self.plane = Some(frame);
+                    Input::Point(local.xy())
+                }
+                Input::Point(_) => {
+                    self.plane.get_or_insert_with(|| Self::work_plane(s));
+                    i
+                }
+                _ => i,
+            }
+        };
         match i {
             Input::Keyword(k) if k == "Isocircle" && self.pts.is_empty() => self.iso = Some(Default::default()),
             Input::Keyword(k) if k == "Center" => self.center_mode = true,
             Input::Keyword(k) if k == "Arc" => self.arc_mode = true,
             Input::Keyword(k) if k == "Rotation" && self.pts.len() == 2 => self.rotation = true,
-            Input::Point(p) if self.pts.len() < 2 => self.pts.push(p),
+            Input::Point(p) if self.pts.len() < 2 => {
+                if !p.is_finite() || self.pts.first().is_some_and(|first| first.dist(p) <= 1e-12) {
+                    return Err(crate::EngineError::Other("Ellipse axis endpoints must be distinct and finite.".into()));
+                }
+                self.pts.push(p);
+            }
             Input::Point(p) if self.rotation => {
                 if let Some(e) = self.axis().and_then(|(c, _)| self.rotated((p - c).angle())) {
                     return self.place(s, e);
@@ -1435,6 +1500,7 @@ impl Interactive for EllipseM {
                 if let Some(e) = self.build(p) {
                     return self.place(s, e);
                 }
+                return Err(crate::EngineError::Other("Ellipse semiaxes must be positive and finite.".into()));
             }
             Input::Text(t) if self.pts.len() == 2 && self.rotation => {
                 let e = s
@@ -1445,12 +1511,13 @@ impl Interactive for EllipseM {
                 return self.place(s, e);
             }
             Input::Text(t) if self.pts.len() == 2 => {
-                let d = number(&t).ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?;
+                let d = number(&t).filter(|d| *d > 0.0).ok_or_else(|| crate::EngineError::Other("Requires a positive distance.".into()))?;
                 if let Some((c, m)) = self.axis()
                     && let Some(e) = self.build(c + m.normalized().perp() * d)
                 {
                     return self.place(s, e);
                 }
+                return Err(crate::EngineError::Other("Ellipse semiaxes must be positive and finite.".into()));
             }
             Input::Enter => return Ok(Step::Cancel),
             _ => {}
@@ -1462,7 +1529,13 @@ impl Interactive for EllipseM {
             return iso.preview(s, c).map(|e| super::settings::iso::ellipse_entity(&e)).into_iter().collect();
         }
         if self.pts.len() < 2 {
+            if let Some(frame) = self.plane {
+                return self.pts.first().map(|a| vec![line3(frame.to_world2(*a), s.cursor3)]).unwrap_or_default();
+            }
             return self.pts.first().map(|a| vec![line(*a, c)]).unwrap_or_default();
+        }
+        if self.plane.is_some() {
+            return Vec::new();
         }
         let e = if self.rotation { self.axis().and_then(|(ctr, _)| self.rotated((c - ctr).angle())) } else { self.build(c) };
         e.map(|e| {
@@ -1475,6 +1548,15 @@ impl Interactive for EllipseM {
             })]
         })
         .unwrap_or_default()
+    }
+
+    fn preview_objects(&self, s: &Session, _cursor: Vec2) -> Vec<cadcraft_doc::Entity> {
+        let Some(plane) = self.plane.filter(|_| self.pts.len() == 2) else { return Vec::new() };
+        let cursor = plane.to_local(s.cursor3).xy();
+        let e = if self.rotation { self.axis().and_then(|(center, _)| self.rotated((cursor - center).angle())) } else { self.build(cursor) };
+        let Some(e) = e else { return Vec::new() };
+        let common = cadcraft_doc::Common { extrusion: plane.z_axis, ..s.current_common() };
+        vec![cadcraft_doc::Entity { handle: cadcraft_doc::Handle(0), common, kind: Self::spatial_entity(e, plane) }]
     }
 }
 

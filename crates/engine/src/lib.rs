@@ -2208,7 +2208,14 @@ impl Session {
                     self.ucs().to_world(p3)
                 };
                 self.input_is_explicit = true;
-                let res = if line_prompt
+                let ellipse_plane_coordinates = prompt.spatial_point
+                    && self.running.as_ref().is_some_and(|run| matches!(run.id.as_str(), "ellipse" | "ellipse.axis"))
+                    && !has_z
+                    && !explicit_world
+                    && !is_relative;
+                let res = if ellipse_plane_coordinates {
+                    self.input(Input::Point(p3.xy()))
+                } else if line_prompt
                     && !has_z
                     && self.ucs().is_world()
                     && !explicit_world

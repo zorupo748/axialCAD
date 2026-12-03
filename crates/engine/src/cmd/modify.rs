@@ -137,6 +137,14 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    if (m.apply_vec(Vec2::X) != Vec2::X || m.apply_vec(Vec2::Y) != Vec2::Y)
+        && hs
+            .iter()
+            .filter_map(|h| s.doc().ok()?.entity(*h))
+            .any(|e| matches!(&e.kind, EntityKind::Ellipse(el) if el.major.z != 0.0 || !e.common.extrusion.near(Vec3::Z, 1e-6)))
+    {
+        return Err(EngineError::Other("This transform requires an ellipse parallel to world XY.".into()));
+    }
     edit_entities(s, hs, copy, |kind| kind.transform(m))
 }
 

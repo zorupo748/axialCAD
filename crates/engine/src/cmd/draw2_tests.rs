@@ -301,6 +301,43 @@ fn ellipse_axis_and_arc() {
 }
 
 #[test]
+fn ellipse_full_respects_elevation_and_inclined_ucs() {
+    use cadcraft_geom::{UcsFrame, Vec3};
+
+    let mut s = Session::new();
+    s.set_drawing_plane_offset(7.0);
+    s.cmdline("ellipse -4,0 4,0 2").unwrap();
+    let EntityKind::Ellipse(el) = last(&s) else { panic!("expected ellipse") };
+    assert_eq!(el.center, Vec3::new(0.0, 0.0, 7.0));
+    assert_eq!(el.major, Vec3::new(4.0, 0.0, 0.0));
+    assert_eq!(el.ratio, 0.5);
+
+    let origin = Vec3::new(1.0, 2.0, 3.0);
+    let frame = UcsFrame::from_3_points(origin, origin + Vec3::new(1.0, 0.0, 1.0), origin + Vec3::Y).unwrap();
+    s.set_drawing_plane_offset_automatic();
+    s.set_ucs(frame).unwrap();
+    s.cmdline("ellipse center 0,0 4,0 0,2").unwrap();
+    let entity = s.doc().unwrap().model.last().unwrap();
+    let EntityKind::Ellipse(el) = &entity.kind else { panic!("expected ellipse") };
+    assert!(el.center.near(origin, 1e-10));
+    assert!(el.major.near(frame.x_axis * 4.0, 1e-10));
+    assert_eq!(el.ratio, 0.5);
+    assert_eq!(entity.common.extrusion, frame.z_axis);
+    for grip in entity.grips3() {
+        assert!(frame.to_local(grip).z.abs() < 1e-10);
+    }
+
+    let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+    let reopened = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let saved = reopened.entity(entity.handle).unwrap();
+    let EntityKind::Ellipse(saved_ellipse) = &saved.kind else { panic!("expected ellipse in DXF") };
+    assert!(saved_ellipse.center.near(el.center, 1e-10));
+    assert!(saved_ellipse.major.near(el.major, 1e-10));
+    assert!(saved.common.extrusion.near(entity.common.extrusion, 1e-10));
+    assert_eq!(saved_ellipse.ratio, el.ratio);
+}
+
+#[test]
 fn ellipse_arc_typed_angles_are_true_angles() {
     let want = 2f64.atan2(1.0);
     // Horizontal and rotated major axis, ratio 0.5: typed 0 and 45 degrees match the JSON form.

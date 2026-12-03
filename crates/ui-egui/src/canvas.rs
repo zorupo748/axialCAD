@@ -995,6 +995,10 @@ fn screen_entity_polylines(doc: &cadcraft_doc::Drawing, entity: &cadcraft_doc::E
             let pts = c.sample_points_3d(entity.common.extrusion, 64);
             vec![pts.into_iter().map(|p| xf.to_screen3(p)).collect()]
         }
+        cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(entity.common.extrusion) => {
+            let points = el.sample_points_3d(entity.common.extrusion, 128);
+            vec![points.into_iter().map(|p| xf.to_screen3(p)).collect()]
+        }
         cadcraft_doc::EntityKind::Arc(arc) if arc.center.z != 0.0 || !entity.common.extrusion.near(Vec3::Z, 1e-6) => {
             let points = arc.sample_points_3d(entity.common.extrusion, 64);
             vec![points.into_iter().map(|p| xf.to_screen3(p)).collect()]
@@ -1238,6 +1242,10 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                 } else {
                     painter.line_segment([p1, p2], stroke);
                 }
+            }
+            cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(e.common.extrusion) => {
+                let points = el.sample_points_3d(e.common.extrusion, 128);
+                draw_spatial_polyline(painter, xf, &points, stroke, look.is_some_and(|look| look.dashed));
             }
             cadcraft_doc::EntityKind::Arc(arc) if arc.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let points = arc.sample_points_3d(e.common.extrusion, 64);
@@ -1688,6 +1696,10 @@ pub(crate) fn build_3d_mesh(
                     crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
                     crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
                 }
+            }
+            cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(e.common.extrusion) => {
+                let points = el.sample_points_3d(e.common.extrusion, 128);
+                push_3d_polyline(&mut m.lines, origin, &points, edge_col);
             }
             cadcraft_doc::EntityKind::Arc(arc) if arc.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let points = arc.sample_points_3d(e.common.extrusion, 64);
@@ -2852,6 +2864,11 @@ fn resolve_effective_point(
 ) -> Option<(Vec2, Vec3)> {
     let result = resolve_point_before_apparent_snap(app, hp, xf, ctx, prompt_base, dyn_frame)?;
     if let Some(plane) = app.session.current_prompt().and_then(|prompt| prompt.point_plane) {
+        if app.session.running.as_ref().is_some_and(|command| matches!(command.id.as_str(), "ellipse" | "ellipse.axis"))
+            && app.canvas.snap.is_some_and(|hit| hit.point3.is_some())
+        {
+            return Some(result);
+        }
         let point = plane.to_world2(plane.to_local(result.1).xy());
         return point.is_finite().then_some((result.0, point));
     }
@@ -4291,7 +4308,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         let gs = app.session.settings.gripsize as f32;
         for h in sel.iter().take(200) {
             if let Some(e) = st.doc.entity(*h) {
-                let grips = screen_grips(&e.kind, &xf);
+                let grips: Vec<_> = e.grips3().into_iter().map(|g| xf.to_screen3(g)).collect();
                 let count = grips.len();
                 for (gi, sp) in grips.into_iter().enumerate() {
                     if rect.contains(sp) {
@@ -4405,6 +4422,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                         let p1 = xf.to_screen3(l.a);
                         let p2 = xf.to_screen3(l.b);
                         painter.line_segment([p1, p2], Stroke::new(1.0, t.canvas_ink));
+                    }
+                    cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(k.common.extrusion) => {
+                        let points = el.sample_points_3d(k.common.extrusion, 128);
+                        draw_spatial_polyline(&painter, &xf, &points, Stroke::new(1.0, t.canvas_ink), false);
                     }
                     cadcraft_doc::EntityKind::Circle(c)
                         if c.center.z.abs() > 1e-6 || !k.common.extrusion.near(Vec3::Z, 1e-6) || !ucs.z_axis.near(Vec3::Z, 1e-6) =>
@@ -5533,6 +5554,7 @@ fn grip_rect(kind: &cadcraft_doc::EntityKind, count: usize, index: usize, center
     Rect::from_center_size(center, vec2(size * 2.0, if midpoint { size } else { size * 2.0 }))
 }
 
+#[cfg(test)]
 fn screen_grips(kind: &cadcraft_doc::EntityKind, xf: &Xf) -> Vec<Pos2> {
     kind.grips3().into_iter().map(|g| xf.to_screen3(g)).collect()
 }
@@ -5551,7 +5573,7 @@ fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Handle, usize)
         if st.doc.layer(&e.common.layer).is_some_and(|l| l.locked) {
             continue;
         }
-        let grips = screen_grips(&e.kind, xf);
+        let grips: Vec<_> = e.grips3().into_iter().map(|g| xf.to_screen3(g)).collect();
         let count = grips.len();
         for (i, sp) in grips.into_iter().enumerate() {
             if grip_rect(&e.kind, count, i, sp, gs).expand(3.0).contains(hp) {

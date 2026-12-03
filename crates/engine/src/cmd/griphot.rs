@@ -92,7 +92,7 @@ impl GripEdit {
         if self.hot.contains(&(h, i)) || self.hot.len() >= MAX_HOT {
             return Ok(());
         }
-        let p = s.doc()?.entity(h).and_then(|e| e.kind.grips3().get(i).copied()).ok_or_else(|| other("no such grip"))?;
+        let p = s.doc()?.entity(h).and_then(|e| e.grips3().get(i).copied()).ok_or_else(|| other("no such grip"))?;
         if self.hot.is_empty() {
             self.base = p;
             self.targets.push(h);

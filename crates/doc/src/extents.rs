@@ -95,6 +95,10 @@ pub fn entity_bounds(d: &Drawing, e: &Entity, depth: usize) -> Bounds2 {
 /// bounds must not stand in for a shallower reference to the same block (#706).
 fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<(&'a str, usize), Bounds2>) -> Bounds2 {
     match &e.kind {
+        EntityKind::Ellipse(el) if el.is_full() => {
+            let b = entity_bounds3(d, e);
+            Bounds2::new(b.min.xy(), b.max.xy())
+        }
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
         EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
         EntityKind::MText(t) if blank(&t.contents) => Bounds2::EMPTY,
@@ -306,6 +310,12 @@ pub fn entity_bounds3(d: &Drawing, e: &Entity) -> crate::Bounds3 {
             b.add_point(l.a);
             b.add_point(l.b);
             b
+        }
+        EntityKind::Ellipse(el) if el.is_full() => {
+            let a = el.major;
+            let b = el.minor(e.common.extrusion);
+            let half = cadcraft_geom::Vec3::new(a.x.hypot(b.x), a.y.hypot(b.y), a.z.hypot(b.z));
+            crate::Bounds3::new(el.center - half, el.center + half)
         }
         EntityKind::Point(p) => {
             let mut b = crate::Bounds3::EMPTY;

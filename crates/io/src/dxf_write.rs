@@ -679,6 +679,9 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
             w.f(40, el.ratio);
             w.f(41, el.start);
             w.f(42, el.end);
+            if el.is_full() && e.common.extrusion != Vec3::Z {
+                w.p(210, e.common.extrusion);
+            }
         }
         EntityKind::LwPolyline(p) => {
             w.s(0, "LWPOLYLINE");

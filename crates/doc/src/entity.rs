@@ -143,6 +143,13 @@ impl Entity {
     pub fn new(handle: Handle, kind: EntityKind) -> Self {
         Entity { handle, common: Common::default(), kind }
     }
+
+    pub fn grips3(&self) -> Vec<Vec3> {
+        match &self.kind {
+            EntityKind::Ellipse(el) if el.is_full() => el.grips_3d(self.common.extrusion),
+            kind => kind.grips3(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -209,6 +216,39 @@ pub struct Ellipse {
     pub start: f64,
     pub end: f64,
 }
+impl Ellipse {
+    pub fn is_full(&self) -> bool {
+        (cadcraft_geom::ccw_sweep(self.start, self.end) - cadcraft_geom::TAU).abs() <= 1e-9
+    }
+
+    pub fn is_spatial(&self, normal: Vec3) -> bool {
+        self.is_full() && (self.center.z != 0.0 || self.major.z != 0.0 || !normal.near(Vec3::Z, 1e-6))
+    }
+
+    /// The WCS semiaxis perpendicular to the stored major axis in the entity's plane.
+    pub fn minor(&self, normal: Vec3) -> Vec3 {
+        normal.normalized().cross(self.major) * self.ratio
+    }
+
+    pub fn sample_points_3d(&self, normal: Vec3, segments: usize) -> Vec<Vec3> {
+        let segments = segments.clamp(1, 4096);
+        let sweep = cadcraft_geom::ccw_sweep(self.start, self.end);
+        let minor = self.minor(normal);
+        (0..=segments)
+            .map(|step| {
+                let t = self.start + sweep * step as f64 / segments as f64;
+                let (sin, cos) = t.sin_cos();
+                self.center + self.major * cos + minor * sin
+            })
+            .collect()
+    }
+
+    pub fn grips_3d(&self, normal: Vec3) -> Vec<Vec3> {
+        let minor = self.minor(normal);
+        vec![self.center, self.center + self.major, self.center + minor, self.center - self.major, self.center - minor]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LwPolyline {
     pub vertices: Vec<PolyVertex>,
@@ -1372,6 +1412,10 @@ impl EntityKind {
                 }
             }
             EntityKind::Ellipse(e) => {
+                if m.apply_vec(Vec2::X) == Vec2::X && m.apply_vec(Vec2::Y) == Vec2::Y {
+                    t3(&mut e.center);
+                    return;
+                }
                 let sp = m.apply(e.center.xy() + e.major.xy() * e.start.cos() + e.major.xy().perp() * (e.ratio * e.start.sin()));
                 let ep = m.apply(e.center.xy() + e.major.xy() * e.end.cos() + e.major.xy().perp() * (e.ratio * e.end.sin()));
                 t3(&mut e.center);
