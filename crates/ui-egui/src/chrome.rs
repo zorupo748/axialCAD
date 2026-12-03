@@ -132,9 +132,9 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         let (title_text, dirty) = match app.session.state() {
             Ok(st) if !app.ui.start_tab => {
                 let name = if st.title.contains('.') { st.title.clone() } else { format!("{}.dwg", st.title) };
-                (format!("axialCAD - {name}"), st.is_dirty())
+                (format!("{} - {name}", app.product_name), st.is_dirty())
             }
-            _ => (format!("axialCAD - {}", crate::tl!("Start")), false),
+            _ => (format!("{} - {}", app.product_name, crate::tl!("Start")), false),
         };
         let mark = if dirty { "*" } else { "" };
         let full_title = format!("{title_text}{mark}");

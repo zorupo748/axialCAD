@@ -414,6 +414,7 @@ pub struct CadApp {
     /// Whether any drawing finished opening successfully while LISP routines were pending.
     pub opened_while_pending: bool,
     pub integrated_titlebar: bool,
+    pub product_name: &'static str,
     control_rx: Option<(Receiver<ControlRequest>, control::ControlWake)>,
     #[cfg(not(target_arch = "wasm32"))]
     control_solid: Option<control::SolidJob>,
@@ -479,6 +480,7 @@ impl CadApp {
             pending_lisp: Vec::new(),
             opened_while_pending: false,
             integrated_titlebar: false,
+            product_name: "axialCAD",
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
             control_solid: None,

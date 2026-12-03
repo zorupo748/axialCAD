@@ -1,0 +1,3 @@
+#!/bin/sh
+export AXIALCAD_PREVIEW=1
+exec /usr/libexec/axialcad-preview/axialcad "$@"

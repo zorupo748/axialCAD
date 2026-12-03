@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=axialCAD Preview
+GenericName=Computer-Aided Design
+Comment=Preview of axialCAD for drafting and editing DXF and DWG drawings
+Exec=/usr/bin/axialcad-preview %F
+TryExec=/usr/bin/axialcad-preview
+Icon=org.axialcad.Preview
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.axialcad.Preview
+Categories=Graphics;2DGraphics;3DGraphics;Engineering;VectorGraphics;
+MimeType=image/vnd.dxf;image/vnd.dwg;application/x-dxf;application/acad;
+Keywords=axialcad;preview;cad;drafting;dxf;dwg;
