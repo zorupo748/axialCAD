@@ -445,6 +445,8 @@ struct LineM {
     first: Option<snap::Deferred>,
     /// Resolve exactly one free continuation point on global Z=0.
     point_on_z0: bool,
+    pick_extension: bool,
+    extension: Option<(Vec3, Vec3)>,
 }
 
 impl LineM {
@@ -523,6 +525,14 @@ impl Interactive for LineM {
         Ok(Step::Continue)
     }
     fn prompt(&self, s: &Session) -> Prompt {
+        if self.pick_extension {
+            let mut prompt = Prompt::new("Select a line near the endpoint to continue", Accept::POINT);
+            prompt.picks_entity_point = true;
+            return prompt;
+        }
+        if self.extension.is_some() {
+            return Prompt::new("3D extension locked. Enter new segment length", Accept::NUMBER);
+        }
         let base = self.pts.last().map(|p| if self.point_on_z0 { p.xy() } else { s.drawing_plane().coordinates(*p) });
         let base3 = self.pts.last().copied();
         let kw_v = if s.settings.zlock { "NoVertical" } else { "Vertical" };
@@ -530,7 +540,7 @@ impl Interactive for LineM {
         let point_options = if self.point_on_z0 { vec!["Free", kw_v, "Undo"] } else { vec!["Z=0", "Free", kw_v, "Undo"] };
         match self.pts.len() {
             0 if self.first.is_some() => Prompt::new("Specify next point", Accept::POINT).kw(&["Undo"]).deferred(),
-            0 => Prompt::new("Specify first point", Accept::POINT).deferred(),
+            0 => Prompt::new("Specify first point", Accept::POINT).kw(&["COntinue"]).deferred(),
             1 | 2 => {
                 let mut prompt = Prompt::new(message, Accept::POINT).kw(&point_options).base3_opt(base3).base_opt(base);
                 prompt.global_xy_zero = self.point_on_z0;
@@ -546,6 +556,44 @@ impl Interactive for LineM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if self.pick_extension {
+            if matches!(i, Input::Enter | Input::Cancel) {
+                return Ok(Step::Cancel);
+            }
+            let Input::EntityPoint { handle: Some(handle), point3: Some(pick), .. } = i else {
+                return Err(crate::EngineError::Other("Pick a visible line near an endpoint.".into()));
+            };
+            let Some(EntityKind::Line(line)) = s.doc()?.entity(handle).map(|e| &e.kind) else {
+                return Err(crate::EngineError::Other("Pick a line to continue it.".into()));
+            };
+            let (origin, opposite) = if pick.dist(line.a) <= pick.dist(line.b) { (line.a, line.b) } else { (line.b, line.a) };
+            let axis = origin - opposite;
+            let length = axis.len();
+            if !length.is_finite() || length <= 1e-12 {
+                return Err(crate::EngineError::Other("Invalid line length.".into()));
+            }
+            self.extension = Some((origin, axis / length));
+            self.pick_extension = false;
+            return Ok(Step::Continue);
+        }
+        if let Some((origin, direction)) = self.extension {
+            if matches!(i, Input::Enter | Input::Cancel) {
+                return Ok(Step::Cancel);
+            }
+            let Input::Text(distance) = i else {
+                return Err(crate::EngineError::Other("Enter a positive length for the new segment.".into()));
+            };
+            let length = number(&distance)
+                .filter(|n| *n > 0.0)
+                .ok_or_else(|| crate::EngineError::Other("Enter a positive length for the new segment.".into()))?;
+            let end = origin + direction * length;
+            if !end.is_finite() || end == origin {
+                return Err(crate::EngineError::Other("The new endpoint cannot be represented.".into()));
+            }
+            self.push_point(s, origin)?;
+            self.push_point(s, end)?;
+            return Ok(Step::Done);
+        }
         if self.pts.is_empty()
             && let Some(first) = self.first
         {
@@ -557,6 +605,10 @@ impl Interactive for LineM {
             }
         }
         match i {
+            Input::Keyword(k) if k == "COntinue" && self.pts.is_empty() && self.first.is_none() => {
+                self.pick_extension = true;
+                Ok(Step::Continue)
+            }
             Input::Deferred(d) if self.pts.is_empty() => {
                 self.first = Some(d);
                 Ok(Step::Continue)
@@ -691,6 +743,14 @@ impl Interactive for LineM {
         }
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        if let Some((origin, direction)) = self.extension {
+            let cam = s.camera();
+            let cursor = cam.project_point(s.cursor3);
+            let default_length = cam.height * 0.15;
+            let length = cam.unproject_axis_coordinate(cursor, origin, direction).filter(|n| *n > 1e-12).unwrap_or(default_length);
+            let end = origin + direction * length;
+            return if end.is_finite() { vec![line3(origin, end)] } else { Vec::new() };
+        }
         if let Some(first) = self.first {
             // Over a second curve, show the tangent-to-tangent line the click would draw.
             let end = s.cursor_deferred.map_or(snap::LineEnd::Point(c), snap::LineEnd::Deferred);

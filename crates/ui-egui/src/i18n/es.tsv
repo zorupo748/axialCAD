@@ -20,6 +20,7 @@
 	2 Viewports	2 ventanas gráficas
 	2D Solid	Sólido 2D
 	3 Points	3 puntos
+	3D extension locked. Enter new segment length	Dirección 3D fijada. Introduce la longitud del nuevo segmento
 	3 Viewports	3 ventanas gráficas
 	3D Face	Cara 3D
 	3D Operations	Operaciones 3D
@@ -929,6 +930,7 @@
 	Select a closed polyline.	Selecciona una polilínea cerrada.
 	Select a curve as the path.	Selecciona una curva como camino.
 	Select a dimension constraint type	Selecciona un tipo de restricción dimensional
+	Select a line near the endpoint to continue	Selecciona una línea cerca del extremo que quieres continuar
 	Select a line object	Selecciona una línea
 	Select a line object.	Selecciona una línea.
 	Select a line or an arc.	Selecciona una línea o un arco.
@@ -968,6 +970,7 @@
 	Select object to measure	Selecciona un objeto para medir
 	Select object to offset	Selecciona un objeto para desfasar
 	Select object to trim or shift-select to extend	Selecciona un objeto para recortar o usa Mayús para alargar
+	Select near the endpoint to lengthen	Selecciona cerca del extremo que quieres alargar
 	Select objects	Seleccionar objetos
 	Select objects (crossing window first corner)	Selecciona objetos (primera esquina de la ventana de captura)
 	Select objects to array.	Selecciona objetos para crear la matriz.

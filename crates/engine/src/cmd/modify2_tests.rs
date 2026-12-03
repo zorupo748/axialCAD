@@ -215,6 +215,53 @@ fn lengthen_json() {
 }
 
 #[test]
+fn lengthen_oblique_line_keeps_spatial_direction() {
+    let mut s = Session::new();
+    let line = h(&s.execute("line", &json!({"points": [[1, 2, 3], [3, 5, 9]]})).unwrap());
+    assert_eq!(s.execute("lengthen", &json!({"handle": line})).unwrap()["length"], 7.0);
+    assert_eq!(s.execute("lengthen", &json!({"handle": line, "delta": 7})).unwrap()["length"], 14.0);
+    let EntityKind::Line(oblique) = kind(&s, &line) else { panic!("not a line") };
+    assert_eq!(oblique.a, cadcraft_geom::Vec3::new(1.0, 2.0, 3.0));
+    assert!((oblique.b - cadcraft_geom::Vec3::new(5.0, 8.0, 15.0)).len() < 1e-10);
+    s.execute("lengthen", &json!({"handle": line, "total": 21, "pick": [1, 2]})).unwrap();
+    let EntityKind::Line(oblique) = kind(&s, &line) else { panic!("not a line") };
+    assert!((oblique.a - cadcraft_geom::Vec3::new(-1.0, -1.0, -3.0)).len() < 1e-10);
+    assert!((oblique.b - cadcraft_geom::Vec3::new(5.0, 8.0, 15.0)).len() < 1e-10);
+}
+
+#[test]
+fn lengthen_spatial_pick_selects_vertical_endpoint_and_is_undoable() {
+    use cadcraft_geom::Vec3;
+    let mut s = Session::new();
+    let line = h(&s.execute("line", &json!({"points": [[0, 0, 2], [0, 0, 7]]})).unwrap());
+    s.cmdline("lengthen de 3").unwrap();
+    s.input(crate::Input::EntityPoint { handle: Handle::parse_hex(&line), point: Vec2::ZERO, point3: Some(Vec3::new(0.0, 0.0, 2.0)) }).unwrap();
+    s.input(crate::Input::Enter).unwrap();
+    let EntityKind::Line(extended) = kind(&s, &line) else { panic!("not a line") };
+    assert_eq!(extended.a, Vec3::new(0.0, 0.0, -1.0));
+    assert_eq!(extended.b, Vec3::new(0.0, 0.0, 7.0));
+    s.undo().unwrap();
+    assert!(matches!(kind(&s, &line), EntityKind::Line(l) if l.a.z == 2.0 && l.b.z == 7.0));
+    s.redo().unwrap();
+    assert!(matches!(kind(&s, &line), EntityKind::Line(l) if l.a.z == -1.0 && l.b.z == 7.0));
+}
+
+#[test]
+fn line_continue_appends_a_collinear_segment_to_the_picked_end() {
+    use cadcraft_geom::Vec3;
+    let mut s = Session::new();
+    let line = h(&s.execute("line", &json!({"points": [[1, 2, 3], [3, 5, 9]]})).unwrap());
+    s.cmdline("line continue").unwrap();
+    s.input(crate::Input::EntityPoint { handle: Handle::parse_hex(&line), point: Vec2::new(3.0, 5.0), point3: Some(Vec3::new(3.0, 5.0, 9.0)) })
+        .unwrap();
+    assert!(s.prompt_text().contains("3D extension locked"));
+    s.cmdline("7").unwrap();
+    let EntityKind::Line(segment) = last(&s) else { panic!("not a line") };
+    assert_eq!(segment.a, Vec3::new(3.0, 5.0, 9.0));
+    assert!(segment.b.near(Vec3::new(5.0, 8.0, 15.0), 1e-10));
+}
+
+#[test]
 fn lengthen_keeps_elevation() {
     let mut s = Session::new();
     let l = h(&s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap());
