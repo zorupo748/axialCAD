@@ -344,6 +344,9 @@ fn about(ctx: &egui::Context, open: &mut bool) {
                 _ => {
                     ui.heading(crate::tl!("axialCAD"));
                     ui.label(crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")));
+                    if let Some(sha) = option_env!("CADCRAFT_BUILD_SHA") {
+                        ui.monospace(sha);
+                    }
                     ui.label(crate::tl!("Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust."));
                     ui.add_space(6.0);
                     ui.label(
