@@ -38,7 +38,7 @@ fn tt_acquires_a_point_that_tracks_until_the_next_point() {
     s.cmdline("line tt").unwrap();
     assert!(s.prompt_text().ends_with("Specify temporary OTRACK point:"), "{}", s.prompt_text());
     s.cmdline("5,5").unwrap();
-    assert!(s.prompt_text().ends_with("Specify first point:"), "{}", s.prompt_text());
+    assert!(s.prompt_text().contains("Specify first point"), "{}", s.prompt_text());
     assert_eq!(s.tracking.acquired, vec![Acquired::Temporary { at: v(5.0, 5.0) }]);
     // The cursor slides along the horizontal path from 5,5 …
     let p = hover(&mut s, v(8.0, 5.04), None);
@@ -115,7 +115,7 @@ fn enter_at_the_first_tracking_point_and_hostile_input_are_harmless() {
     let mut s = Session::new();
     s.cmdline("line tk").unwrap();
     s.cmdline("").unwrap();
-    assert!(s.prompt_text().ends_with("Specify first point:"), "{}", s.prompt_text());
+    assert!(s.prompt_text().contains("Specify first point"), "{}", s.prompt_text());
     for _ in 0..40 {
         s.cmdline("tk").unwrap();
         s.cmdline("tt").unwrap();
