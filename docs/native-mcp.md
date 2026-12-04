@@ -1,23 +1,31 @@
 # Native desktop MCP
 
-The **Manage → MCP** ribbon button or **Tools → MCP…** menu opens a dialog that manages the built-in Loopback Streamable HTTP endpoint. It shares the desktop control queue with regular commands and uses the same engine, document and Undo history. The desktop can be launched directly from the application menu. MCP starts disabled.
+The **Manage → MCP** ribbon button or **Tools → MCP…** menu configures axialCAD's built-in Streamable HTTP MCP endpoint. It shares the desktop control queue, active document and Undo history; it does not start another axialCAD process. MCP is disabled by default.
 
-1. Open a drawing. Open **Tools → MCP…** and choose **Setup guide** for the connection steps.
-2. Enable local MCP. Choose a port, or use 0 for an available port. Enable automatic start if desired, then select **Start**.
-3. Copy the URL and the pairing key separately. Add a Streamable HTTP server to a local MCP client that supports setting headers. Set the URL to the copied `http://127.0.0.1:PORT/mcp` and set `Authorization` to `Bearer <pairing key>`.
-4. Select **Test connection** to check authentication and the active drawing. Use the tool list to inspect the available operations.
-5. The editing checkbox adds a limited set of drawing operations. Writes require a unique `operationId`. The built-in endpoint rejects a reused ID for the lifetime of the running server. Inspect the drawing before retrying after a lost response.
+## Local client setup
 
-The key is ephemeral by default. On Linux, if `secret-tool` and an unlocked Secret Service store are available, **Save pairing in Secret Service** keeps the pairing across restarts. The key is passed on stdin and stored by the desktop credential service. A missing helper, locked store or invalid key is reported in the panel. **Revoke pairing** stops the endpoint immediately and removes the saved pairing if one exists. Already started commands follow the engine's normal completion semantics. A revoked or ephemeral pairing must be replaced in the client before reconnecting.
+1. Open **Tools → MCP…**, enable **Local MCP**, and choose a port (0 selects an available port).
+2. Select **Allow drawing edits** only when needed. **Allow destructive operations** is a separate, more permissive switch. Both permissions apply to every client sharing this local pairing; per-client grants are not implemented.
+3. Choose **Start**, copy the displayed `http://127.0.0.1:PORT/mcp` URL and pairing key, and configure a local MCP client to send `Authorization: Bearer <pairing key>`.
+4. Choose **Test connection**. **Start with axialCAD** starts the local server on later app launches. Pairing is ephemeral unless saved in Secret Service. **Revoke pairing** stops the server and invalidates the key.
+5. To export an STL through MCP, choose an existing **STL export folder** in the panel and enable drawing edits. The `export_stl` tool accepts solid handles and a safe filename stem; axialCAD generates a random filename in that folder and refuses to overwrite an existing file.
 
-## Scope and permissions
+The server is loopback-only. It limits request bodies and concurrent connections, checks Host/Origin when supplied, authenticates every request, and only exposes reviewed commands. Operation IDs are single-use for the lifetime of the running server. Paths, scripts, LISP, shell execution and arbitrary file operations are not available through this desktop policy.
 
-The application binds this endpoint to loopback. A remote cloud client cannot reach that address. The built-in endpoint has a shared local pairing key and a common permission level. It does not implement a public listener, OAuth registration or per-client grants. Do not publish the loopback TCP control port or forward the native bearer endpoint to the public Internet.
+## Command packs
 
-The registry supplies command descriptions. An explicit admission policy limits what agents can execute. A new command requires review of its parameters and side effects before admission. Scripts, arbitrary commands and paths to local files remain outside the desktop HTTP policy. The explicit local `cadcraft-cli mcp` and `--control` interfaces remain available.
+The MCP tool list contains the standard inspection/render tools, `pack_catalog`, and eight reviewed command tools: `pack_draw`, `pack_modify`, `pack_solid`, `pack_dimension`, `pack_layers`, `pack_view`, `pack_workspace` and `pack_inspect`. The policy data contains 416 reviewed command contracts and checks each ID against the engine registry before use. `pack_catalog` reports allowed parameters, required-field alternatives and access level. The individual legacy Python convenience wrappers are not all migrated; see the phase-three report.
 
-## Migrating from a remote bridge
+`TEXTTOFRONT` accepts its command-specific `objects: "all"` value. `MLEDIT` treats `tool: "av"` as the command option, not as an entity handle. `view` deletion accepts one literal name and rejects wildcards. These contracts are command-specific.
 
-Keep the existing OAuth-protected HTTPS bridge for ChatGPT or other cloud clients. Its CLI backend still uses the authenticated loopback control port from an explicitly launched desktop instance. The built-in endpoint can coexist on a different port. Migrate local clients first by following the pairing steps and checking the narrower tool catalog. The two endpoints serve the same active drawing, so choose a disposable drawing when comparing their behavior.
+## Optional OpenAI tunnel
 
-A replacement cloud connector requires a publicly reachable HTTPS endpoint, a provider-specific OAuth application and callback configuration, an authenticated transport to axialCAD, and deployment testing. Keep tunnel creation and OAuth enrollment explicit. Native local operation needs no tunnel, Python installation or OAuth environment variables.
+The panel has an opt-in supervisor for OpenAI's Secure MCP Tunnel client. This is a private outbound-tunnel route, not axialCAD's general OAuth authorization server. It keeps the native MCP listener on loopback and forwards the local pairing header. The feature is off by default and requires the official `tunnel-client`, a tunnel ID and a runtime key. The key can be stored in Secret Service; without Secret Service it is session-only.
+
+The implementation has not been verified against a live OpenAI tunnel or ChatGPT account. Its UI readiness probe is not proof that ChatGPT can initialize or call tools. Tailscale Funnel, arbitrary HTTPS reverse proxies, generic MCP OAuth discovery/registration, PKCE flows and per-client permissions are not implemented. Do not treat this route as production-ready or as a replacement for the existing OAuth bridge.
+
+## Migration and rollback
+
+Keep the current Python bridge, its OAuth credentials, Tailscale Funnel and ChatGPT connector unchanged while evaluating the native endpoint. They use separate endpoints and may coexist. First test local MCP against a disposable drawing. For the OpenAI tunnel prototype, create a separate tunnel/runtime key and connector; do not copy credentials into app settings or source files. A new connector may be required because the native endpoint is not the old bridge's HTTPS/OAuth resource.
+
+If any native connection check fails, stop the native endpoint or tunnel and continue using the old bridge. Do not uninstall the Python environment or revoke its credentials until a real ChatGPT connection has been independently verified. See [QA phase three](qa-phase-three-mcp.md) for what remains incomplete.

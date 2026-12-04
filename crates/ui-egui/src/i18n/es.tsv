@@ -1397,3 +1397,20 @@
 	Cloud services need an HTTPS endpoint with remote authentication. This server listens on this computer only.	Los servicios en la nube necesitan un endpoint HTTPS con autenticación remota. Este servidor escucha únicamente en este ordenador.
 	Active requests · {count}	Solicitudes activas · {count}
 	MCP server settings	Configuración del servidor MCP
+	Download the official tunnel client	Descargar el cliente oficial del túnel
+	Enable OpenAI Secure MCP Tunnel	Habilitar OpenAI Secure MCP Tunnel
+	In ChatGPT, add a custom MCP server, choose Connection: Tunnel, select the same tunnel and choose No authentication. The tunnel client forwards axialCAD's local pairing header.	En ChatGPT, añade un servidor MCP personalizado, elige Connection: Tunnel, selecciona el mismo túnel y No authentication. El cliente del túnel reenvía la clave local de axialCAD.
+	Open OpenAI tunnel settings	Abrir la configuración de túneles de OpenAI
+	OpenAI tunnel ID	ID del túnel de OpenAI
+	OpenAI Secure Tunnel is ready.	OpenAI Secure Tunnel está listo.
+	Remote access · ChatGPT	Acceso remoto · ChatGPT
+	Remote access stays off until you enable it. The tunnel makes an outbound connection; it does not publish axialCAD ports.	El acceso remoto permanece desactivado hasta que lo habilites. El túnel inicia una conexión saliente; no publica puertos de axialCAD.
+	Runtime API key	Clave de API de ejecución
+	Save key securely	Guardar clave de forma segura
+	Setup: create or select a tunnel and a runtime key with Tunnels Read and Use access. Enter both here, then start the tunnel.	Configuración: crea o selecciona un túnel y una clave de ejecución con permisos Tunnels Read y Use. Introduce ambos aquí e inicia el túnel.
+	Start remote tunnel	Iniciar túnel remoto
+	Stop remote tunnel	Detener túnel remoto
+	STL export folder	Carpeta de exportación STL
+	Choose folder	Elegir carpeta
+	Choose STL export folder	Elegir carpeta de exportación STL
+	Choose a folder to enable MCP STL export.	Elige una carpeta para habilitar la exportación STL por MCP.

@@ -21,6 +21,7 @@ mod graphics;
 mod logging;
 mod mcp_credentials;
 mod mcp_panel;
+mod mcp_tunnel;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod spacemouse;

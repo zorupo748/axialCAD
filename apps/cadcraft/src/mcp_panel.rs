@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -16,17 +17,36 @@ use crate::mcp_credentials::{self, Action};
 
 const SETTINGS: &str = "axialcad-native-mcp";
 const DEFAULT_PORT: u16 = 7978;
-const TOOLS: &[&str] = &["execute", "inspect_drawing", "list_commands", "query_entities", "find_text"];
+const TOOLS: &[&str] = &[
+    "execute",
+    "inspect_drawing",
+    "list_commands",
+    "query_entities",
+    "find_text",
+    "render",
+    "screenshot",
+    "ui_inspect",
+    "pack_catalog",
+    "export_stl",
+];
 
 pub(crate) struct Panel {
     enabled: bool,
     autostart: bool,
     edit: bool,
+    destructive: bool,
+    export_directory: String,
     port: u16,
     guide: bool,
     remember: bool,
     secret_service: bool,
     profile: String,
+    remote_enabled: bool,
+    tunnel_id: String,
+    remote_api_key: String,
+    remember_remote_key: bool,
+    tunnel: Option<crate::mcp_tunnel::TunnelProcess>,
+    tunnel_status: String,
     credential_job: Option<(CredentialJob, Receiver<CredentialResult>)>,
     gateway: Option<NativeGateway>,
     permission: Arc<AtomicBool>,
@@ -42,6 +62,8 @@ enum CredentialJob {
     Load,
     Store,
     Clear,
+    LoadTunnel,
+    StoreTunnel,
 }
 
 impl Panel {
@@ -49,16 +71,32 @@ impl Panel {
         let config: Value = storage.and_then(|s| s.get_string(SETTINGS)).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
         let flag = |name| config.get(name).and_then(Value::as_bool).unwrap_or(false);
         let permission = Arc::new(AtomicBool::new(false));
-        let backend = LocalBackend { tx, wake, edit: false, permission: Arc::clone(&permission) };
+        let export_directory = config.get("export_directory").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let backend = LocalBackend {
+            tx,
+            wake,
+            edit: false,
+            destructive: false,
+            export_directory: Arc::new(Mutex::new(resolve_export_directory(&export_directory))),
+            permission: Arc::clone(&permission),
+        };
         let mut panel = Self {
             enabled: flag("enabled"),
             autostart: flag("autostart"),
             edit: flag("edit"),
+            destructive: flag("destructive"),
+            export_directory,
             port: config.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).unwrap_or(DEFAULT_PORT),
             guide: false,
             remember: flag("remember"),
             secret_service: mcp_credentials::available(),
             profile: crate::config_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            remote_enabled: flag("remote_enabled"),
+            tunnel_id: config.get("tunnel_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            remote_api_key: String::new(),
+            remember_remote_key: flag("remember_remote_key"),
+            tunnel: None,
+            tunnel_status: "Remote access is not configured.".into(),
             credential_job: None,
             gateway: None,
             permission,
@@ -66,6 +104,9 @@ impl Panel {
             notice: String::new(),
             check: None,
         };
+        if panel.remote_enabled {
+            panel.enabled = true;
+        }
         if panel.enabled && panel.autostart {
             panel.start();
         }
@@ -75,7 +116,19 @@ impl Panel {
     pub(crate) fn save(&self, storage: &mut dyn eframe::Storage) {
         storage.set_string(
             SETTINGS,
-            json!({"enabled":self.enabled,"autostart":self.autostart,"edit":self.edit,"port":self.port,"remember":self.remember}).to_string(),
+            json!({
+                "enabled":self.enabled,
+                "autostart":self.autostart,
+                "edit":self.edit,
+                "destructive":self.destructive,
+                "export_directory":self.export_directory,
+                "port":self.port,
+                "remember":self.remember,
+                "remote_enabled":self.remote_enabled,
+                "tunnel_id":self.tunnel_id,
+                "remember_remote_key":self.remember_remote_key
+            })
+            .to_string(),
         );
     }
 
@@ -93,13 +146,16 @@ impl Panel {
     fn bind(&mut self, token: Option<String>) {
         self.stop();
         let permission = Arc::new(AtomicBool::new(true));
-        let backend = LocalBackend { edit: self.edit, permission: Arc::clone(&permission), ..self.backend.clone() };
+        let backend = LocalBackend { edit: self.edit, destructive: self.destructive, permission: Arc::clone(&permission), ..self.backend.clone() };
         let operations = Mutex::new(HashSet::new());
         match NativeGateway::start_paired(self.port, token, Arc::new(move |message| dispatch(&backend, &operations, message))) {
             Ok(gateway) => {
                 self.permission = permission;
                 self.gateway = Some(gateway);
                 self.notice.clear();
+                if self.remote_enabled {
+                    self.start_remote();
+                }
             }
             Err(error) => {
                 self.notice = error;
@@ -108,6 +164,7 @@ impl Panel {
     }
 
     pub(crate) fn stop(&mut self) {
+        self.stop_remote();
         self.permission.store(false, Ordering::Release);
         self.gateway = None;
         self.check = None;
@@ -121,7 +178,11 @@ impl Panel {
             self.notice = "Secret Service is unavailable. Use a temporary pairing.".into();
             return;
         }
-        let profile = self.profile.clone();
+        let profile = if matches!(kind, CredentialJob::LoadTunnel | CredentialJob::StoreTunnel) {
+            format!("{}:openai-tunnel-runtime", self.profile)
+        } else {
+            self.profile.clone()
+        };
         let wake = Arc::clone(&self.backend.wake);
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new().name("cadcraft-mcp-credentials".into()).spawn(move || {
@@ -148,12 +209,69 @@ impl Panel {
                 self.remember = false;
                 self.notice = "Saved pairing removed.".into();
             }
+            (CredentialJob::LoadTunnel, Ok(Some(key))) if self.remote_enabled => {
+                self.remote_api_key = key;
+                self.start_remote_with_key();
+            }
+            (CredentialJob::LoadTunnel, Ok(None)) => self.tunnel_status = "No saved OpenAI runtime key.".into(),
+            (CredentialJob::StoreTunnel, Ok(_)) => {
+                self.remember_remote_key = true;
+                self.tunnel_status = "OpenAI runtime key saved in Secret Service.".into();
+                self.start_remote_with_key();
+            }
             (_, Err(error)) => self.notice = error,
             _ => {}
         }
         if let Some(storage) = storage {
             self.save(storage);
             storage.flush();
+        }
+    }
+
+    fn start_remote(&mut self) {
+        if !self.remote_enabled || self.tunnel.is_some() {
+            return;
+        }
+        if self.gateway.as_ref().is_none_or(|gateway| !gateway.is_running()) {
+            self.tunnel_status = "Start the local MCP server before connecting the remote tunnel.".into();
+            self.start();
+            return;
+        }
+        if !crate::mcp_tunnel::valid_tunnel_id(&self.tunnel_id) {
+            self.tunnel_status = "Enter a valid OpenAI tunnel ID.".into();
+            return;
+        }
+        if !self.remote_api_key.is_empty() {
+            self.start_remote_with_key();
+        } else if self.remember_remote_key {
+            self.credential(CredentialJob::LoadTunnel, Action::Lookup);
+            self.tunnel_status = "Loading the saved OpenAI runtime key…".into();
+        } else {
+            self.tunnel_status = "Enter a runtime key or save one in Secret Service.".into();
+        }
+    }
+
+    fn start_remote_with_key(&mut self) {
+        if self.tunnel.is_some() || !self.remote_enabled {
+            return;
+        }
+        let Some(gateway) = self.gateway.as_ref().filter(|gateway| gateway.is_running()) else {
+            self.tunnel_status = "The local MCP server is not running.".into();
+            return;
+        };
+        match crate::mcp_tunnel::TunnelProcess::start(&self.tunnel_id, &self.remote_api_key, gateway.port(), gateway.token()) {
+            Ok(tunnel) => {
+                self.tunnel = Some(tunnel);
+                self.tunnel_status = "Starting the OpenAI Secure MCP Tunnel…".into();
+            }
+            Err(error) => self.tunnel_status = error,
+        }
+    }
+
+    fn stop_remote(&mut self) {
+        self.tunnel = None;
+        if self.remote_enabled {
+            self.tunnel_status = "Remote tunnel stopped.".into();
         }
     }
 
@@ -176,14 +294,37 @@ impl Panel {
         if app.ui.dialog.as_deref() != Some("mcp") {
             return;
         }
+        if let Some(tunnel) = &mut self.tunnel {
+            match tunnel.poll() {
+                crate::mcp_tunnel::State::Starting => self.tunnel_status = "Tunnel process is starting; checking readiness…".into(),
+                crate::mcp_tunnel::State::Ready => self.tunnel_status = "OpenAI Secure MCP Tunnel is ready.".into(),
+                crate::mcp_tunnel::State::Delayed(message) => self.tunnel_status = message,
+                crate::mcp_tunnel::State::Stopped(error) => {
+                    self.tunnel = None;
+                    self.tunnel_status = error;
+                }
+            }
+        }
         if let Some(result) = self.check.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.check = None;
             self.notice = result.err().unwrap_or_else(|| "El servidor HTTP y la autenticación responden correctamente.".into());
         }
-        let before = (self.enabled, self.autostart, self.edit, self.port, self.remember);
+        let before = (
+            self.enabled,
+            self.autostart,
+            self.edit,
+            self.destructive,
+            self.export_directory.clone(),
+            self.port,
+            self.remember,
+            self.remote_enabled,
+            self.tunnel_id.clone(),
+            self.remember_remote_key,
+        );
         let mut open = true;
         egui::Window::new("MCP").open(&mut open).default_width(430.0).show(ctx, |ui| {
             if ui.checkbox(&mut self.enabled, tl!("Enable local MCP")).changed() && !self.enabled {
+                self.remote_enabled = false;
                 self.stop();
             }
             ui.add_enabled_ui(self.enabled, |ui| {
@@ -195,6 +336,10 @@ impl Panel {
                     ui.label(tl!("0 = automatic"));
                 });
                 if ui.checkbox(&mut self.edit, tl!("Allow drawing edits")).changed() && running {
+                    self.stop();
+                    self.start();
+                }
+                if ui.checkbox(&mut self.destructive, tl!("Allow destructive operations")).changed() && running {
                     self.stop();
                     self.start();
                 }
@@ -249,13 +394,86 @@ impl Panel {
             if self.remember {
                 ui.label(tl!("Pairing is stored in Secret Service."));
             }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(tl!("STL export folder"));
+                if ui.button(tl!("Choose folder")).clicked()
+                    && let Some(path) = rfd::FileDialog::new().set_title(tl!("Choose STL export folder")).pick_folder()
+                {
+                    self.export_directory = path.to_string_lossy().into_owned();
+                    if let Ok(mut selected) = self.backend.export_directory.lock() {
+                        *selected = resolve_export_directory(&self.export_directory);
+                    }
+                }
+            });
+            if self.export_directory.is_empty() {
+                ui.label(tl!("Choose a folder to enable MCP STL export."));
+            } else {
+                ui.monospace(&self.export_directory);
+            }
+            ui.separator();
+            ui.collapsing(tl!("Remote access · ChatGPT"), |ui| {
+                if ui.checkbox(&mut self.remote_enabled, tl!("Enable OpenAI Secure MCP Tunnel")).changed() {
+                    if self.remote_enabled {
+                        self.enabled = true;
+                        if self.gateway.is_none() {
+                            self.start();
+                        } else {
+                            self.start_remote();
+                        }
+                    } else {
+                        self.stop_remote();
+                    }
+                }
+                ui.label(tl!("Remote access stays off until you enable it. The tunnel makes an outbound connection; it does not publish axialCAD ports."));
+                ui.horizontal(|ui| {
+                    ui.label(tl!("OpenAI tunnel ID"));
+                    ui.text_edit_singleline(&mut self.tunnel_id);
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tl!("Runtime API key"));
+                    ui.add(egui::TextEdit::singleline(&mut self.remote_api_key).password(true));
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(self.secret_service && !self.remote_api_key.is_empty() && self.credential_job.is_none(), egui::Button::new(tl!("Save key securely")))
+                        .clicked()
+                    {
+                        self.credential(CredentialJob::StoreTunnel, Action::Store(self.remote_api_key.clone()));
+                    }
+                    if ui
+                        .add_enabled(self.remote_enabled && self.tunnel.is_none() && self.credential_job.is_none(), egui::Button::new(tl!("Start remote tunnel")))
+                        .clicked()
+                    {
+                        self.start_remote();
+                    }
+                    if ui.add_enabled(self.tunnel.is_some(), egui::Button::new(tl!("Stop remote tunnel"))).clicked() {
+                        self.stop_remote();
+                    }
+                });
+                if !self.secret_service {
+                    ui.label(tl!("Secret Service is unavailable. The key can be used for this session only and will not be saved to a file."));
+                }
+                ui.label(&self.tunnel_status);
+                ui.hyperlink_to(tl!("Open OpenAI tunnel settings"), "https://platform.openai.com/settings/organization/tunnels");
+                ui.hyperlink_to(tl!("Download the official tunnel client"), crate::mcp_tunnel::release_url());
+                if self.remote_enabled || self.guide {
+                    ui.label(tl!("Setup: create or select a tunnel and a runtime key with Tunnels Read and Use access. Enter both here, then start the tunnel."));
+                    ui.label(tl!("In ChatGPT, add a custom MCP server, choose Connection: Tunnel, select the same tunnel and choose No authentication. The tunnel client forwards axialCAD's local pairing header."));
+                    ui.label(tl!("OpenAI workspace access controls govern who can use that tunnel. axialCAD stays on loopback; the old OAuth bridge is not changed."));
+                }
+            });
             if !self.notice.is_empty() {
                 ui.label(&self.notice);
             }
             ui.collapsing(tl!("Tools and commands"), |ui| {
                 ui.label(TOOLS.join(", "));
-                for (id, _, _) in local_policy::COMMANDS.iter().filter(|(id, _, _)| local_policy::allowed(self.edit, id)) {
-                    ui.monospace(*id);
+                for rule in local_policy::command_rules()
+                    .into_iter()
+                    .flatten()
+                    .filter(|rule| local_policy::allowed_with(self.edit, self.destructive, &rule.command))
+                {
+                    ui.monospace(&rule.command);
                 }
             });
             if ui.button(if self.guide { tl!("Close setup guide") } else { tl!("Setup guide") }).clicked() {
@@ -271,7 +489,19 @@ impl Panel {
         if !open {
             app.ui.dialog = None;
         }
-        if before != (self.enabled, self.autostart, self.edit, self.port, self.remember)
+        if before
+            != (
+                self.enabled,
+                self.autostart,
+                self.edit,
+                self.destructive,
+                self.export_directory.clone(),
+                self.port,
+                self.remember,
+                self.remote_enabled,
+                self.tunnel_id.clone(),
+                self.remember_remote_key,
+            )
             && let Some(storage) = storage
         {
             self.save(storage);
@@ -285,6 +515,8 @@ struct LocalBackend {
     tx: SyncSender<ControlRequest>,
     wake: ControlWake,
     edit: bool,
+    destructive: bool,
+    export_directory: Arc<Mutex<Option<PathBuf>>>,
     permission: Arc<AtomicBool>,
 }
 
@@ -294,11 +526,16 @@ impl Backend for LocalBackend {
             return Err("MCP access revoked".into());
         }
         match method {
-            "drawing.inspect" | "engine.commands" => {}
+            "drawing.inspect" | "engine.commands" | "ui.inspect" | "ui.render" | "ui.screenshot" => {}
             "engine.execute" => {
                 let command = params.get("command").and_then(Value::as_str).ok_or("Missing command")?;
-                if !matches!(command, "entities" | "texts") {
-                    local_policy::validate(self.edit, command, &params["params"])?;
+                if command == "export.stl" {
+                    if !self.edit {
+                        return Err("Drawing edits must be enabled before STL export".into());
+                    }
+                    validate_safe_stl_path(&params["params"], &self.export_directory)?;
+                } else if !matches!(command, "entities" | "texts") {
+                    local_policy::validate_with(self.edit, self.destructive, command, &params["params"])?;
                 }
             }
             _ => return Err("Method is outside the desktop MCP policy".into()),
@@ -314,43 +551,159 @@ impl Backend for LocalBackend {
         if method == "engine.commands"
             && let Some(commands) = result.as_array_mut()
         {
-            commands.retain(|c| c["id"].as_str().is_some_and(|id| local_policy::allowed(self.edit, id)));
+            commands.retain(|c| c["id"].as_str().is_some_and(|id| local_policy::allowed_with(self.edit, self.destructive, id)));
         }
         Ok(result)
     }
 
     fn has_ui(&self) -> bool {
-        false
+        true
     }
     fn describe(&self) -> String {
         "Built-in desktop loopback".into()
     }
 }
 
+fn resolve_export_directory(directory: &str) -> Option<PathBuf> {
+    let path = Path::new(directory).canonicalize().ok()?;
+    path.is_dir().then_some(path)
+}
+
+fn validate_safe_stl_path(params: &Value, export_directory: &Mutex<Option<PathBuf>>) -> Result<(), String> {
+    let output = params.get("path").and_then(Value::as_str).ok_or("STL export path is missing")?;
+    let output = Path::new(output);
+    if !output.is_absolute() {
+        return Err("STL export path must be inside the selected export folder".into());
+    }
+    let selected = export_directory
+        .lock()
+        .map_err(|_| "STL export folder state unavailable")?
+        .clone()
+        .ok_or("Choose an existing STL export folder in MCP settings")?;
+    let parent = output.parent().ok_or("STL export path has no parent folder")?.canonicalize().map_err(|_| "STL export folder is unavailable")?;
+    if parent != selected {
+        return Err("STL exports are restricted to the selected folder".into());
+    }
+    let filename = output.file_name().and_then(|name| name.to_str()).ok_or("STL export filename is invalid")?;
+    let Some(stem) = filename.strip_suffix(".stl") else {
+        return Err("STL export filename must end in .stl".into());
+    };
+    if stem.is_empty() || !stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+        return Err("STL export filename is invalid".into());
+    }
+    match std::fs::symlink_metadata(output) {
+        Ok(_) => return Err("STL export refuses to overwrite an existing file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("Cannot inspect the STL export destination".into()),
+    }
+    Ok(())
+}
+
 fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message: Value) -> Option<Value> {
     let invalid = |error| Some(json!({"jsonrpc":"2.0","id": message["id"], "error":{"code":-32602,"message":error}}));
     if message["method"] == "tools/call" {
         let tool = message["params"]["name"].as_str().unwrap_or_default();
+        let args = &message["params"]["arguments"];
+        if tool == "pack_catalog" {
+            let pack = args.get("pack").and_then(Value::as_str);
+            if pack.is_some_and(|pack| !local_policy::PACKS.iter().any(|(_, id)| *id == pack)) {
+                return invalid("Unknown command pack");
+            }
+            let mut catalog = match local_policy::catalog(pack, backend.edit, backend.destructive) {
+                Ok(catalog) => catalog,
+                Err(error) => return invalid(error),
+            };
+            if let Some(commands) = catalog["commands"].as_array_mut() {
+                commands.retain(|entry| entry["command"].as_str().is_some_and(|id| cadcraft_engine::find_command(id).is_some()));
+            }
+            return Some(tool_reply(message["id"].clone(), catalog, false));
+        }
+        if tool == "export_stl" {
+            let Some(values) = args.as_object() else { return invalid("Export arguments must be an object") };
+            if values.keys().any(|key| !matches!(key.as_str(), "handles" | "name" | "tolerance_mm" | "operationId")) {
+                return invalid("Parameters outside the STL export tool contract");
+            }
+            if !backend.edit {
+                return invalid("Drawing edits must be enabled before STL export");
+            }
+            let Some(handles) = args.get("handles").and_then(Value::as_array).filter(|handles| !handles.is_empty() && handles.len() <= 4096) else {
+                return invalid("STL export needs between 1 and 4096 solid handles");
+            };
+            if handles.iter().any(|handle| {
+                handle.as_str().is_none_or(|value| value.is_empty() || value.len() > 16 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            }) {
+                return invalid("STL export handles must be hexadecimal entity handles");
+            }
+            let name = args.get("name").and_then(Value::as_str).unwrap_or("axialcad");
+            if name.is_empty() || name.len() > 48 || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+                return invalid("STL export name must use 1–48 letters, digits, hyphens or underscores");
+            }
+            let tolerance = args.get("tolerance_mm").and_then(Value::as_f64).unwrap_or(0.05);
+            if !tolerance.is_finite() || !(0.01..=1.0).contains(&tolerance) {
+                return invalid("STL tolerance must be between 0.01 and 1 mm");
+            }
+            if let Err(error) = claim_operation(operations, args.get("operationId").and_then(Value::as_str)) {
+                return invalid(error);
+            }
+            let directory = match backend.export_directory.lock() {
+                Ok(selected) => selected.clone(),
+                Err(_) => return invalid("STL export folder state unavailable"),
+            };
+            let Some(directory) = directory else { return invalid("Choose an existing STL export folder in MCP settings") };
+            let nonce = match cadcraft_mcp::control_token::random_id() {
+                Ok(nonce) => nonce,
+                Err(_) => return invalid("Secure randomness unavailable for the STL filename"),
+            };
+            let output = directory.join(format!("{name}-{nonce}.stl"));
+            let params = json!({
+                "handles":handles,
+                "path":output.to_string_lossy(),
+                "unit":"mm",
+                "save_units":false,
+                "tolerance_mm":tolerance
+            });
+            let mut call_backend = backend.clone();
+            return Some(match call_backend.call("engine.execute", json!({"command":"export.stl","params":params})) {
+                Ok(result) => tool_reply(message["id"].clone(), result, false),
+                Err(error) => tool_reply(message["id"].clone(), json!({"error":error}), true),
+            });
+        }
+        if let Some(pack) = pack_for_tool(tool) {
+            let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
+            let empty_params = Value::Null;
+            let params = args.get("params").unwrap_or(&empty_params);
+            if let Err(error) = local_policy::validate_with(backend.edit, backend.destructive, command, params) {
+                return invalid(error);
+            }
+            if operation_needed(command)
+                && let Err(error) = claim_operation(operations, args.get("operationId").and_then(Value::as_str))
+            {
+                return invalid(error);
+            }
+            if local_policy::command_rules().ok().is_none_or(|rules| !rules.iter().any(|rule| rule.pack == pack && rule.command == command)) {
+                return invalid("Command is outside this pack");
+            }
+            let mut call_backend = backend.clone();
+            return Some(match call_backend.call("engine.execute", json!({"command":command,"params":params})) {
+                Ok(result) => tool_reply(message["id"].clone(), result, false),
+                Err(error) => tool_reply(message["id"].clone(), json!({"error":error}), true),
+            });
+        }
         if !TOOLS.contains(&tool) {
             return invalid("Tool is outside the desktop MCP policy");
         }
+        if matches!(tool, "render" | "screenshot") && args.get("path").is_some_and(|path| !path.is_null()) {
+            return invalid("File paths are not available through desktop MCP");
+        }
         if tool == "execute" {
-            let args = &message["params"]["arguments"];
             let command = args["command"].as_str().unwrap_or_default();
-            if let Err(error) = local_policy::validate(backend.edit, command, &args["params"]) {
+            if let Err(error) = local_policy::validate_with(backend.edit, backend.destructive, command, &args["params"]) {
                 return invalid(error);
             }
-            if !local_policy::allowed(false, command) {
-                let nonce = args["operationId"].as_str().filter(|value| {
-                    (16..=64).contains(&value.len()) && value.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
-                });
-                let Some(nonce) = nonce else {
-                    return invalid("Writes require a unique operationId (16–64 letters, digits, hyphens or underscores)");
-                };
-                let Ok(mut seen) = operations.lock() else { return invalid("Operation history unavailable") };
-                if seen.len() >= 4096 || !seen.insert(nonce.to_owned()) {
-                    return invalid("Operation already submitted or operation history is full");
-                }
+            if operation_needed(command)
+                && let Err(error) = claim_operation(operations, args["operationId"].as_str())
+            {
+                return invalid(error);
             }
         }
     }
@@ -358,14 +711,109 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
     let mut reply = Server::new(Box::new(backend.clone())).handle(message)?;
     if listing && let Some(tools) = reply["result"]["tools"].as_array_mut() {
         tools.retain(|tool| tool["name"].as_str().is_some_and(|name| TOOLS.contains(&name)));
+        for tool in tools.iter_mut().filter(|tool| matches!(tool["name"].as_str(), Some("render" | "screenshot"))) {
+            if let Some(properties) = tool["inputSchema"]["properties"].as_object_mut() {
+                properties.remove("path");
+            }
+        }
         if let Some(execute) = tools.iter_mut().find(|t| t["name"] == "execute") {
-            let commands = local_policy::COMMANDS.iter().filter_map(|(id, _, _)| local_policy::allowed(backend.edit, id).then_some(*id));
+            let commands = local_policy::command_rules()
+                .into_iter()
+                .flatten()
+                .filter(|rule| local_policy::allowed_with(backend.edit, backend.destructive, &rule.command))
+                .filter(|rule| cadcraft_engine::find_command(&rule.command).is_some())
+                .map(|rule| rule.command.as_str());
             execute["description"] = json!("Execute an admitted axialCAD command. Commands that edit the drawing require a unique operationId.");
             execute["inputSchema"]["properties"]["command"]["enum"] = json!(commands.collect::<Vec<_>>());
             execute["inputSchema"]["properties"]["operationId"] = json!({"type":"string","minLength":16,"maxLength":64});
         }
+        for (tool_name, pack) in local_policy::PACKS {
+            let commands = local_policy::command_rules()
+                .into_iter()
+                .flatten()
+                .filter(|rule| rule.pack == *pack && local_policy::allowed_with(backend.edit, backend.destructive, &rule.command))
+                .filter(|rule| cadcraft_engine::find_command(&rule.command).is_some())
+                .map(|rule| rule.command.as_str())
+                .collect::<Vec<_>>();
+            tools.push(json!({
+                "name":tool_name,
+                "description":format!("Execute one reviewed {pack} command. Use pack_catalog to discover its accepted parameters and required fields. Mutating calls require a unique operationId."),
+                "inputSchema":{
+                    "type":"object",
+                    "properties":{
+                        "command":{"type":"string","enum":commands},
+                        "params":{"type":"object","additionalProperties":true},
+                        "operationId":{"type":"string","minLength":16,"maxLength":64}
+                    },
+                    "required":["command","params"]
+                },
+                "annotations":if *pack=="inspect" {
+                    json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false})
+                } else {
+                    json!({"readOnlyHint":false,"destructiveHint":*pack=="modify" || *pack=="solid" || *pack=="workspace","openWorldHint":false})
+                }
+            }));
+        }
+        tools.push(json!({
+            "name":"pack_catalog",
+            "description":"List admitted commands in the eight reviewed packs with command-specific accepted parameters, required-field alternatives, and access level.",
+            "inputSchema":{"type":"object","properties":{"pack":{"type":"string","enum":local_policy::PACKS.iter().map(|(_, pack)| *pack).collect::<Vec<_>>()}}},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
+        }));
+        let export_enabled = backend.edit && backend.export_directory.lock().ok().is_some_and(|directory| directory.is_some());
+        if export_enabled {
+            tools.push(json!({
+                "name":"export_stl",
+                "description":"Export selected solid handles as a validated STL into the folder explicitly selected in axialCAD's MCP settings. The filename is generated and existing files are never overwritten.",
+                "inputSchema":{
+                    "type":"object",
+                    "properties":{
+                        "handles":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"string"}},
+                        "name":{"type":"string","minLength":1,"maxLength":48},
+                        "tolerance_mm":{"type":"number","minimum":0.01,"maximum":1},
+                        "operationId":{"type":"string","minLength":16,"maxLength":64}
+                    },
+                    "required":["handles","operationId"]
+                },
+                "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}
+            }));
+        }
     }
     Some(reply)
+}
+
+fn pack_for_tool(tool: &str) -> Option<&'static str> {
+    local_policy::PACKS.iter().find_map(|(name, pack)| (*name == tool).then_some(*pack))
+}
+
+fn operation_needed(command: &str) -> bool {
+    !matches!(local_policy::permission(command), Some(local_policy::Permission::Read))
+}
+
+fn claim_operation(operations: &Mutex<HashSet<String>>, operation_id: Option<&str>) -> Result<(), &'static str> {
+    let nonce = operation_id
+        .filter(|value| (16..=64).contains(&value.len()) && value.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_')));
+    let Some(nonce) = nonce else {
+        return Err("Writes require a unique operationId (16–64 letters, digits, hyphens or underscores)");
+    };
+    let mut seen = operations.lock().map_err(|_| "Operation history unavailable")?;
+    if seen.len() >= 4096 || !seen.insert(nonce.to_owned()) {
+        return Err("Operation already submitted or operation history is full");
+    }
+    Ok(())
+}
+
+fn tool_reply(id: Value, result: Value, is_error: bool) -> Value {
+    let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".into());
+    json!({
+        "jsonrpc":"2.0",
+        "id":id,
+        "result":{
+            "content":[{"type":"text","text":text}],
+            "structuredContent":result,
+            "isError":is_error
+        }
+    })
 }
 
 fn probe(port: u16, token: &str) -> Result<(), String> {
@@ -439,7 +887,14 @@ mod tests {
     #[test]
     fn local_permissions_and_single_submission() {
         let (tx, rx) = mpsc::sync_channel(4);
-        let backend = LocalBackend { tx, wake: Arc::new(|| {}), edit: false, permission: Arc::new(AtomicBool::new(true)) };
+        let backend = LocalBackend {
+            tx,
+            wake: Arc::new(|| {}),
+            edit: false,
+            destructive: false,
+            export_directory: Arc::new(Mutex::new(None)),
+            permission: Arc::new(AtomicBool::new(true)),
+        };
         let operations = Mutex::new(HashSet::new());
         let point = execute("point", json!({"at":[0,0]}));
         assert!(dispatch(&backend, &operations, point.clone()).unwrap()["error"].is_object());
@@ -461,5 +916,66 @@ mod tests {
         assert!(dispatch(&backend, &operations, point.clone()).unwrap()["result"].is_object());
         assert!(dispatch(&backend, &operations, point).unwrap()["error"].is_object());
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn stl_exports_are_confined_to_the_selected_folder_and_never_overwrite() {
+        let root = std::env::temp_dir().join(format!("axialcad-mcp-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let selected = root.join("selected");
+        std::fs::create_dir_all(&selected).unwrap();
+        let directory = Arc::new(Mutex::new(resolve_export_directory(selected.to_str().unwrap())));
+        let output = selected.join("axialcad-random.stl");
+        assert!(validate_safe_stl_path(&json!({"path":output}), &directory).is_ok());
+        assert!(validate_safe_stl_path(&json!({"path":root.join("outside.stl")}), &directory).is_err());
+        std::fs::write(&output, b"existing").unwrap();
+        assert!(validate_safe_stl_path(&json!({"path":output}), &directory).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stl_tool_is_advertised_after_folder_selection_and_uses_generated_confined_path() {
+        let root = std::env::temp_dir().join(format!("axialcad-mcp-export-tool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let selected = resolve_export_directory(root.to_str().unwrap()).unwrap();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let backend = LocalBackend {
+            tx,
+            wake: Arc::new(|| {}),
+            edit: true,
+            destructive: false,
+            export_directory: Arc::new(Mutex::new(Some(selected.clone()))),
+            permission: Arc::new(AtomicBool::new(true)),
+        };
+        let operations = Mutex::new(HashSet::new());
+        let listing = dispatch(&backend, &operations, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
+        assert!(listing["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "export_stl"));
+        let worker = std::thread::spawn(move || {
+            let request = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(request.begin());
+            assert_eq!(request.params["command"], "export.stl");
+            let output = PathBuf::from(request.params["params"]["path"].as_str().unwrap());
+            assert_eq!(output.parent(), Some(selected.as_path()));
+            assert_eq!(output.extension().and_then(|extension| extension.to_str()), Some("stl"));
+            request.reply.send(json!({"ok":true,"result":{"status":"ok"}})).unwrap();
+        });
+        let response = dispatch(
+            &backend,
+            &operations,
+            json!({
+                "jsonrpc":"2.0",
+                "id":2,
+                "method":"tools/call",
+                "params":{
+                    "name":"export_stl",
+                    "arguments":{"handles":["10"],"operationId":"0123456789abcdef"}
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(response["result"]["structuredContent"]["status"], "ok");
+        worker.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

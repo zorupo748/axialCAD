@@ -1,0 +1,6553 @@
+[
+  {
+    "command": "zoom",
+    "pack": "view",
+    "params": [
+      "mode",
+      "p1",
+      "p2",
+      "center",
+      "height",
+      "factor",
+      "xp",
+      "limits"
+    ],
+    "required": [
+      [
+        "mode"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "zoom.realtime",
+    "pack": "view",
+    "params": [
+      "factor"
+    ],
+    "required": [
+      [
+        "factor"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "zoom.dynamic",
+    "pack": "view",
+    "params": [
+      "center",
+      "height"
+    ],
+    "required": [
+      [
+        "center",
+        "height"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "zoom.window",
+    "pack": "view",
+    "params": [
+      "p1",
+      "p2"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "zoom.previous",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "zoom.in",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "zoom.out",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "zoom.all",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "zoom.extents",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "zoom.object",
+    "pack": "view",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "pan",
+    "pack": "view",
+    "params": [
+      "delta",
+      "from",
+      "to",
+      "center"
+    ],
+    "required": [
+      [
+        "delta"
+      ],
+      [
+        "from",
+        "to"
+      ],
+      [
+        "center"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "pan.left",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "pan.right",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "pan.up",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "pan.down",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "regen",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "regenall",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "redraw",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.set",
+    "pack": "view",
+    "params": [
+      "center",
+      "height"
+    ],
+    "required": [
+      [
+        "center",
+        "height"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "plan.world",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "plan.current",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "vpoint",
+    "pack": "view",
+    "params": [
+      "direction"
+    ],
+    "required": [
+      [
+        "direction"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "view.top",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.bottom",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.left",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.right",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.front",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.back",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.swiso",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.seiso",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.neiso",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.nwiso",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "3dorbit",
+    "pack": "view",
+    "params": [
+      "direction",
+      "azimuth",
+      "elevation"
+    ],
+    "required": [
+      [
+        "direction"
+      ],
+      [
+        "azimuth",
+        "elevation"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "vscurrent",
+    "pack": "view",
+    "params": [
+      "style"
+    ],
+    "required": [
+      [
+        "style"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "line",
+    "pack": "draw",
+    "params": [
+      "points",
+      "closed"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "pline",
+    "pack": "draw",
+    "params": [
+      "vertices",
+      "closed",
+      "width"
+    ],
+    "required": [
+      [
+        "vertices"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "circle",
+    "pack": "draw",
+    "params": [
+      "center",
+      "radius",
+      "diameter",
+      "p1",
+      "p2",
+      "p3"
+    ],
+    "required": [
+      [
+        "center",
+        "radius"
+      ],
+      [
+        "center",
+        "diameter"
+      ],
+      [
+        "p1",
+        "p2"
+      ],
+      [
+        "p1",
+        "p2",
+        "p3"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc",
+    "pack": "draw",
+    "params": [
+      "p1",
+      "p2",
+      "p3",
+      "center",
+      "radius",
+      "start",
+      "end"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2",
+        "p3"
+      ],
+      [
+        "center",
+        "radius",
+        "start",
+        "end"
+      ],
+      [
+        "start",
+        "center",
+        "end"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "rectang",
+    "pack": "draw",
+    "params": [
+      "p1",
+      "p2",
+      "dimensions",
+      "area",
+      "length",
+      "breadth",
+      "rotation",
+      "fillet",
+      "chamfer",
+      "width",
+      "elevation",
+      "thickness",
+      "center"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2"
+      ],
+      [
+        "p1",
+        "dimensions"
+      ],
+      [
+        "p1",
+        "area",
+        "length"
+      ],
+      [
+        "p1",
+        "area",
+        "breadth"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "polygon",
+    "pack": "draw",
+    "params": [
+      "sides",
+      "center",
+      "radius",
+      "inscribed",
+      "angle",
+      "edge"
+    ],
+    "required": [
+      [
+        "sides",
+        "center",
+        "radius"
+      ],
+      [
+        "sides",
+        "edge"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ellipse",
+    "pack": "draw",
+    "params": [
+      "center",
+      "major",
+      "ratio",
+      "start",
+      "end",
+      "isocircle"
+    ],
+    "required": [
+      [
+        "center",
+        "major",
+        "ratio"
+      ],
+      [
+        "isocircle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "point",
+    "pack": "draw",
+    "params": [
+      "at",
+      "points"
+    ],
+    "required": [
+      [
+        "at"
+      ],
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "point.multiple",
+    "pack": "draw",
+    "params": [
+      "points"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "xline",
+    "pack": "draw",
+    "params": [
+      "base",
+      "through",
+      "angle",
+      "hor",
+      "ver",
+      "vertex",
+      "start",
+      "end",
+      "handle",
+      "distance",
+      "side"
+    ],
+    "required": [
+      [
+        "base",
+        "through"
+      ],
+      [
+        "base",
+        "angle"
+      ],
+      [
+        "base",
+        "hor"
+      ],
+      [
+        "base",
+        "ver"
+      ],
+      [
+        "vertex",
+        "start",
+        "end"
+      ],
+      [
+        "handle",
+        "distance",
+        "side"
+      ],
+      [
+        "handle",
+        "through"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ray",
+    "pack": "draw",
+    "params": [
+      "base",
+      "through"
+    ],
+    "required": [
+      [
+        "base",
+        "through"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "spline",
+    "pack": "draw",
+    "params": [
+      "fit",
+      "closed",
+      "knots",
+      "startTangent",
+      "endTangent",
+      "tolerance",
+      "control",
+      "degree"
+    ],
+    "required": [
+      [
+        "fit"
+      ],
+      [
+        "control"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "donut",
+    "pack": "draw",
+    "params": [
+      "center",
+      "inside",
+      "outside"
+    ],
+    "required": [
+      [
+        "center",
+        "inside",
+        "outside"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "text",
+    "pack": "draw",
+    "params": [
+      "at",
+      "text",
+      "height",
+      "rotation",
+      "justify"
+    ],
+    "required": [
+      [
+        "at",
+        "text"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mtext",
+    "pack": "draw",
+    "params": [
+      "at",
+      "text",
+      "height",
+      "width",
+      "attach",
+      "justify",
+      "rotation",
+      "style",
+      "lineSpacing",
+      "lineSpacingExact",
+      "list",
+      "indent",
+      "firstIndent",
+      "rightIndent",
+      "tabs",
+      "align",
+      "columns"
+    ],
+    "required": [
+      [
+        "at",
+        "text"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "3dface",
+    "pack": "draw",
+    "params": [
+      "points"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.sce",
+    "pack": "draw",
+    "params": [
+      "start",
+      "center",
+      "end"
+    ],
+    "required": [
+      [
+        "start",
+        "center",
+        "end"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.sca",
+    "pack": "draw",
+    "params": [
+      "start",
+      "center",
+      "angle"
+    ],
+    "required": [
+      [
+        "start",
+        "center",
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.scl",
+    "pack": "draw",
+    "params": [
+      "start",
+      "center",
+      "length"
+    ],
+    "required": [
+      [
+        "start",
+        "center",
+        "length"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.sea",
+    "pack": "draw",
+    "params": [
+      "start",
+      "end",
+      "angle"
+    ],
+    "required": [
+      [
+        "start",
+        "end",
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.sed",
+    "pack": "draw",
+    "params": [
+      "start",
+      "end",
+      "direction"
+    ],
+    "required": [
+      [
+        "start",
+        "end",
+        "direction"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.ser",
+    "pack": "draw",
+    "params": [
+      "start",
+      "end",
+      "radius"
+    ],
+    "required": [
+      [
+        "start",
+        "end",
+        "radius"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.cse",
+    "pack": "draw",
+    "params": [
+      "center",
+      "start",
+      "end"
+    ],
+    "required": [
+      [
+        "center",
+        "start",
+        "end"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.csa",
+    "pack": "draw",
+    "params": [
+      "center",
+      "start",
+      "angle"
+    ],
+    "required": [
+      [
+        "center",
+        "start",
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.csl",
+    "pack": "draw",
+    "params": [
+      "center",
+      "start",
+      "length"
+    ],
+    "required": [
+      [
+        "center",
+        "start",
+        "length"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arc.continue",
+    "pack": "draw",
+    "params": [
+      "start",
+      "direction",
+      "end"
+    ],
+    "required": [
+      [
+        "start",
+        "direction",
+        "end"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "circle.cd",
+    "pack": "draw",
+    "params": [
+      "center",
+      "diameter"
+    ],
+    "required": [
+      [
+        "center",
+        "diameter"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "circle.2p",
+    "pack": "draw",
+    "params": [
+      "p1",
+      "p2"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "circle.3p",
+    "pack": "draw",
+    "params": [
+      "p1",
+      "p2",
+      "p3"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2",
+        "p3"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "circle.ttr",
+    "pack": "draw",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "radius"
+    ],
+    "required": [
+      [
+        "h1",
+        "p1",
+        "h2",
+        "p2",
+        "radius"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "circle.ttt",
+    "pack": "draw",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1",
+        "p1",
+        "h2",
+        "p2",
+        "h3",
+        "p3"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ellipse.axis",
+    "pack": "draw",
+    "params": [
+      "p1",
+      "p2",
+      "distance",
+      "p3"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2",
+        "distance"
+      ],
+      [
+        "p1",
+        "p2",
+        "p3"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ellipse.arc",
+    "pack": "draw",
+    "params": [
+      "center",
+      "major",
+      "ratio",
+      "p1",
+      "p2",
+      "distance",
+      "start",
+      "end"
+    ],
+    "required": [
+      [
+        "center",
+        "major",
+        "ratio",
+        "start",
+        "end"
+      ],
+      [
+        "p1",
+        "p2",
+        "distance",
+        "start",
+        "end"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "divide",
+    "pack": "draw",
+    "params": [
+      "handle",
+      "segments",
+      "block",
+      "align"
+    ],
+    "required": [
+      [
+        "handle",
+        "segments"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "revcloud.polygonal",
+    "pack": "draw",
+    "params": [
+      "points",
+      "arcLength"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "3dpoly",
+    "pack": "draw",
+    "params": [
+      "points",
+      "closed"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "helix",
+    "pack": "draw",
+    "params": [
+      "center",
+      "baseRadius",
+      "topRadius",
+      "height",
+      "turns",
+      "ccw",
+      "startAngle"
+    ],
+    "required": [
+      [
+        "center",
+        "baseRadius",
+        "height",
+        "turns"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "spline.cv",
+    "pack": "draw",
+    "params": [
+      "control",
+      "degree",
+      "closed"
+    ],
+    "required": [
+      [
+        "control"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "centermark",
+    "pack": "draw",
+    "params": [
+      "handle",
+      "handles"
+    ],
+    "required": [
+      [
+        "handle"
+      ],
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "centerline",
+    "pack": "draw",
+    "params": [
+      "h1",
+      "h2"
+    ],
+    "required": [
+      [
+        "h1",
+        "h2"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "boundary",
+    "pack": "draw",
+    "params": [
+      "points"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "region",
+    "pack": "draw",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "hatch",
+    "pack": "draw",
+    "params": [
+      "handles",
+      "pattern",
+      "scale",
+      "angle",
+      "associative",
+      "separate",
+      "style"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "erase",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "destructive"
+  },
+  {
+    "command": "move",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "from",
+      "to",
+      "delta"
+    ],
+    "required": [
+      [
+        "handles",
+        "delta"
+      ],
+      [
+        "handles",
+        "from",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "copy",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "delta",
+      "from",
+      "to",
+      "count"
+    ],
+    "required": [
+      [
+        "handles",
+        "delta"
+      ],
+      [
+        "handles",
+        "from",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "rotate",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "base",
+      "angle",
+      "copy"
+    ],
+    "required": [
+      [
+        "handles",
+        "base",
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "scale",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "base",
+      "factor",
+      "copy"
+    ],
+    "required": [
+      [
+        "handles",
+        "base",
+        "factor"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mirror",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "p1",
+      "p2",
+      "erase"
+    ],
+    "required": [
+      [
+        "handles",
+        "p1",
+        "p2"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "stretch",
+    "pack": "modify",
+    "params": [
+      "window",
+      "polygon",
+      "fence",
+      "delta"
+    ],
+    "required": [
+      [
+        "window",
+        "delta"
+      ],
+      [
+        "polygon",
+        "delta"
+      ],
+      [
+        "fence",
+        "delta"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "offset",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "distance",
+      "side",
+      "erase",
+      "layer"
+    ],
+    "required": [
+      [
+        "handle",
+        "distance",
+        "side"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "trim",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "pick",
+      "edges",
+      "edgeMode",
+      "mode"
+    ],
+    "required": [
+      [
+        "handle",
+        "pick",
+        "edges"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "extend",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "pick",
+      "edges",
+      "edgeMode"
+    ],
+    "required": [
+      [
+        "handle",
+        "pick",
+        "edges"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "fillet",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "radius",
+      "trim",
+      "handle",
+      "polyline"
+    ],
+    "required": [
+      [
+        "h1",
+        "p1",
+        "h2",
+        "p2",
+        "radius"
+      ],
+      [
+        "handle",
+        "polyline",
+        "radius"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "chamfer",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "d1",
+      "d2",
+      "length",
+      "angle",
+      "trim",
+      "handle",
+      "polyline"
+    ],
+    "required": [
+      [
+        "h1",
+        "p1",
+        "h2",
+        "p2",
+        "d1",
+        "d2"
+      ],
+      [
+        "h1",
+        "p1",
+        "h2",
+        "p2",
+        "length",
+        "angle"
+      ],
+      [
+        "handle",
+        "polyline",
+        "d1",
+        "d2"
+      ],
+      [
+        "handle",
+        "polyline",
+        "length",
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "explode",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "break",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "p1",
+      "p2"
+    ],
+    "required": [
+      [
+        "handle",
+        "p1",
+        "p2"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "breakatpoint",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "at"
+    ],
+    "required": [
+      [
+        "handle",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "join",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "close"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arrayrect",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "rows",
+      "cols",
+      "rowSpacing",
+      "colSpacing",
+      "levels",
+      "levelSpacing",
+      "rowElevation",
+      "axisAngle",
+      "base",
+      "associative"
+    ],
+    "required": [
+      [
+        "handles",
+        "rows",
+        "cols",
+        "rowSpacing",
+        "colSpacing"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arraypolar",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "center",
+      "count",
+      "angle",
+      "rotate",
+      "rows",
+      "rowSpacing",
+      "rowElevation",
+      "levels",
+      "levelSpacing",
+      "base",
+      "associative"
+    ],
+    "required": [
+      [
+        "handles",
+        "center",
+        "count"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "pedit",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "handles",
+      "option",
+      "width",
+      "handles2",
+      "fuzz",
+      "action",
+      "index",
+      "index2",
+      "to",
+      "startWidth",
+      "endWidth",
+      "tangents",
+      "convert"
+    ],
+    "required": [
+      [
+        "handle",
+        "option"
+      ],
+      [
+        "handles",
+        "option"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "splinedit",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "option",
+      "handles2",
+      "fit",
+      "index",
+      "to",
+      "before",
+      "at",
+      "start",
+      "end",
+      "tolerance",
+      "weight",
+      "order",
+      "precision"
+    ],
+    "required": [
+      [
+        "handle",
+        "option"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "lengthen",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "pick",
+      "delta",
+      "deltaAngle",
+      "percent",
+      "total",
+      "totalAngle",
+      "to"
+    ],
+    "required": [
+      [
+        "handle",
+        "pick",
+        "delta"
+      ],
+      [
+        "handle",
+        "pick",
+        "deltaAngle"
+      ],
+      [
+        "handle",
+        "pick",
+        "percent"
+      ],
+      [
+        "handle",
+        "pick",
+        "total"
+      ],
+      [
+        "handle",
+        "pick",
+        "totalAngle"
+      ],
+      [
+        "handle",
+        "pick",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "align",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "s1",
+      "d1",
+      "s2",
+      "d2",
+      "scale"
+    ],
+    "required": [
+      [
+        "handles",
+        "s1",
+        "d1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "blend",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "continuity"
+    ],
+    "required": [
+      [
+        "h1",
+        "p1",
+        "h2",
+        "p2"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "flatten",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimlinear",
+    "pack": "dimension",
+    "params": [
+      "p1",
+      "p2",
+      "at",
+      "rotation",
+      "text",
+      "object"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2",
+        "at"
+      ],
+      [
+        "object",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimaligned",
+    "pack": "dimension",
+    "params": [
+      "p1",
+      "p2",
+      "at",
+      "text"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimradius",
+    "pack": "dimension",
+    "params": [
+      "handle",
+      "at",
+      "center",
+      "point"
+    ],
+    "required": [
+      [
+        "handle",
+        "at"
+      ],
+      [
+        "center",
+        "point"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimdiameter",
+    "pack": "dimension",
+    "params": [
+      "handle",
+      "at",
+      "center",
+      "point"
+    ],
+    "required": [
+      [
+        "handle",
+        "at"
+      ],
+      [
+        "center",
+        "point"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimangular",
+    "pack": "dimension",
+    "params": [
+      "vertex",
+      "p1",
+      "p2",
+      "at",
+      "lines",
+      "arc"
+    ],
+    "required": [
+      [
+        "vertex",
+        "p1",
+        "p2",
+        "at"
+      ],
+      [
+        "lines",
+        "at"
+      ],
+      [
+        "arc",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimarc",
+    "pack": "dimension",
+    "params": [
+      "handle",
+      "at"
+    ],
+    "required": [
+      [
+        "handle",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimordinate",
+    "pack": "dimension",
+    "params": [
+      "feature",
+      "leader",
+      "xtype"
+    ],
+    "required": [
+      [
+        "feature",
+        "leader"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimcontinue",
+    "pack": "dimension",
+    "params": [
+      "points"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimbaseline",
+    "pack": "dimension",
+    "params": [
+      "points"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dim",
+    "pack": "dimension",
+    "params": [
+      "p1",
+      "p2",
+      "at"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimtedit",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "at",
+      "mode",
+      "angle"
+    ],
+    "required": [
+      [
+        "handles",
+        "at"
+      ],
+      [
+        "handles",
+        "mode"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimspace",
+    "pack": "dimension",
+    "params": [
+      "base",
+      "handles",
+      "spacing"
+    ],
+    "required": [
+      [
+        "base",
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimedit.oblique",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "angle"
+    ],
+    "required": [
+      [
+        "handles",
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimjogged",
+    "pack": "dimension",
+    "params": [
+      "handle",
+      "centerOverride",
+      "at",
+      "jog",
+      "text"
+    ],
+    "required": [
+      [
+        "handle",
+        "centerOverride",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimjogline",
+    "pack": "dimension",
+    "params": [
+      "handle",
+      "at",
+      "remove"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimbreak",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "mode",
+      "objects",
+      "first",
+      "second",
+      "size"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "diminspect",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "shape",
+      "label",
+      "rate",
+      "remove"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layer.new",
+    "pack": "layers",
+    "params": [
+      "name",
+      "color",
+      "linetype",
+      "lineweight",
+      "current"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layer.set",
+    "pack": "layers",
+    "params": [
+      "name",
+      "on",
+      "frozen",
+      "locked",
+      "plot",
+      "color",
+      "linetype",
+      "lineweight",
+      "transparency",
+      "description",
+      "newVpFreeze",
+      "plotStyle",
+      "newName"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layer.current",
+    "pack": "layers",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "properties.set",
+    "pack": "layers",
+    "params": [
+      "handles",
+      "layer",
+      "color",
+      "linetype",
+      "lineweight",
+      "ltscale",
+      "thickness",
+      "transparency",
+      "visible",
+      "radius",
+      "center",
+      "start",
+      "end",
+      "text",
+      "height",
+      "rotation",
+      "textOverride",
+      "dimStyle",
+      "textHeight",
+      "arrowSize",
+      "dimScale",
+      "precision"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "solid.box",
+    "pack": "solid",
+    "params": [
+      "origin",
+      "size"
+    ],
+    "required": [
+      [
+        "size"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "solid.cylinder",
+    "pack": "solid",
+    "params": [
+      "center",
+      "radius",
+      "height",
+      "axis",
+      "axis_endpoint"
+    ],
+    "required": [
+      [
+        "radius",
+        "height"
+      ],
+      [
+        "radius",
+        "axis_endpoint"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "solid.sphere",
+    "pack": "solid",
+    "params": [
+      "center",
+      "radius"
+    ],
+    "required": [
+      [
+        "radius"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "solid.extrude",
+    "pack": "solid",
+    "params": [
+      "profile",
+      "height",
+      "direction"
+    ],
+    "required": [
+      [
+        "profile",
+        "height"
+      ],
+      [
+        "profile",
+        "direction"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "solid.translate",
+    "pack": "solid",
+    "params": [
+      "handle",
+      "delta"
+    ],
+    "required": [
+      [
+        "handle",
+        "delta"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "solid.union",
+    "pack": "solid",
+    "params": [
+      "target",
+      "tool",
+      "handles",
+      "delete_operands"
+    ],
+    "required": [
+      [
+        "target",
+        "tool"
+      ],
+      [
+        "handles"
+      ]
+    ],
+    "access": "destructive"
+  },
+  {
+    "command": "solid.subtract",
+    "pack": "solid",
+    "params": [
+      "target",
+      "tool",
+      "delete_operands",
+      "oversized"
+    ],
+    "required": [
+      [
+        "target",
+        "tool"
+      ]
+    ],
+    "access": "destructive"
+  },
+  {
+    "command": "solid.intersect",
+    "pack": "solid",
+    "params": [
+      "target",
+      "tool",
+      "handles",
+      "delete_operands"
+    ],
+    "required": [
+      [
+        "target",
+        "tool"
+      ],
+      [
+        "handles"
+      ]
+    ],
+    "access": "destructive"
+  },
+  {
+    "command": "undo",
+    "pack": "workspace",
+    "params": [
+      "count"
+    ],
+    "required": [
+      [
+        "count"
+      ]
+    ],
+    "access": "destructive"
+  },
+  {
+    "command": "redo",
+    "pack": "workspace",
+    "params": [
+      "count"
+    ],
+    "required": [
+      [
+        "count"
+      ]
+    ],
+    "access": "destructive"
+  },
+  {
+    "command": "select",
+    "pack": "workspace",
+    "params": [
+      "handles",
+      "window",
+      "crossing",
+      "at",
+      "clear",
+      "add"
+    ],
+    "required": [
+      [
+        "handles"
+      ],
+      [
+        "window"
+      ],
+      [
+        "at"
+      ],
+      [
+        "clear"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "selectsimilar",
+    "pack": "workspace",
+    "params": [
+      "handles",
+      "mode"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "plane.xy",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "plane.xz",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "plane.yz",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "plane.offset",
+    "pack": "workspace",
+    "params": [
+      "offset"
+    ],
+    "required": [
+      [
+        "offset"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "plane.origin",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.origin",
+    "pack": "workspace",
+    "params": [
+      "origin"
+    ],
+    "required": [
+      [
+        "origin"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.world",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.previous",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "view.get",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "layerstate.list",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "layout.list",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "blocks.list",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "groups.list",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "ucs.list",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "properties",
+    "pack": "inspect",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "dist",
+    "pack": "inspect",
+    "params": [
+      "p1",
+      "p2"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "id",
+    "pack": "inspect",
+    "params": [
+      "at"
+    ],
+    "required": [
+      [
+        "at"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "area",
+    "pack": "inspect",
+    "params": [
+      "handle",
+      "points"
+    ],
+    "required": [
+      [
+        "handle"
+      ],
+      [
+        "points"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "massprop",
+    "pack": "inspect",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "radius.measure",
+    "pack": "inspect",
+    "params": [
+      "handle"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "angle.measure",
+    "pack": "inspect",
+    "params": [
+      "vertex",
+      "p1",
+      "p2",
+      "h1",
+      "h2"
+    ],
+    "required": [
+      [
+        "vertex",
+        "p1",
+        "p2"
+      ],
+      [
+        "h1",
+        "h2"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "constraints.inspect",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "constraints.dof",
+    "pack": "inspect",
+    "params": [
+      "handles",
+      "handle"
+    ],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "query.solid",
+    "pack": "inspect",
+    "params": [
+      "handle"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "query.metrics",
+    "pack": "inspect",
+    "params": [
+      "handle"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "plan",
+    "pack": "view",
+    "params": [
+      "option",
+      "name"
+    ],
+    "required": [
+      [
+        "option"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "annovisible.current",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "annovisible.all",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "annovisible.toggle",
+    "pack": "view",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "vports",
+    "pack": "view",
+    "params": [
+      "count",
+      "arrangement",
+      "p1",
+      "p2",
+      "layout"
+    ],
+    "required": [
+      [
+        "count"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "vports.1",
+    "pack": "view",
+    "params": [
+      "p1",
+      "p2",
+      "layout"
+    ],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "vports.2",
+    "pack": "view",
+    "params": [
+      "p1",
+      "p2",
+      "arrangement",
+      "layout"
+    ],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "vports.3",
+    "pack": "view",
+    "params": [
+      "p1",
+      "p2",
+      "arrangement",
+      "layout"
+    ],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "vports.4",
+    "pack": "view",
+    "params": [
+      "p1",
+      "p2",
+      "layout"
+    ],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "viewport.set",
+    "pack": "view",
+    "params": [
+      "handle",
+      "scale",
+      "viewHeight",
+      "center",
+      "locked",
+      "freeze",
+      "thaw",
+      "colors"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "vplayer",
+    "pack": "view",
+    "params": [
+      "handle",
+      "freeze",
+      "thaw",
+      "colors"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "revcloud",
+    "pack": "draw",
+    "params": [
+      "p1",
+      "p2",
+      "points",
+      "freehand",
+      "handle",
+      "arcLength",
+      "style",
+      "reverse"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2"
+      ],
+      [
+        "points"
+      ],
+      [
+        "freehand"
+      ],
+      [
+        "handle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "revcloud.freehand",
+    "pack": "draw",
+    "params": [
+      "freehand",
+      "arcLength"
+    ],
+    "required": [
+      [
+        "freehand"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "wipeout",
+    "pack": "draw",
+    "params": [
+      "points",
+      "handle",
+      "erase",
+      "frames"
+    ],
+    "required": [
+      [
+        "points"
+      ],
+      [
+        "handle"
+      ],
+      [
+        "frames"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "hatch.diag45",
+    "pack": "draw",
+    "params": [
+      "points",
+      "handles",
+      "origin"
+    ],
+    "required": [
+      [
+        "points"
+      ],
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "hatch.user",
+    "pack": "draw",
+    "params": [
+      "points",
+      "handles",
+      "spacing",
+      "angle",
+      "double",
+      "origin",
+      "scale"
+    ],
+    "required": [
+      [
+        "points"
+      ],
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gradient",
+    "pack": "draw",
+    "params": [
+      "points",
+      "handles",
+      "name",
+      "color1",
+      "color2",
+      "angle",
+      "centered"
+    ],
+    "required": [
+      [
+        "points"
+      ],
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "block",
+    "pack": "draw",
+    "params": [
+      "name",
+      "base",
+      "handles",
+      "keep",
+      "description",
+      "annotative"
+    ],
+    "required": [
+      [
+        "name",
+        "base",
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "-block",
+    "pack": "draw",
+    "params": [
+      "name",
+      "base",
+      "handles",
+      "keep",
+      "description"
+    ],
+    "required": [
+      [
+        "name",
+        "base",
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "insert",
+    "pack": "draw",
+    "params": [
+      "name",
+      "at",
+      "scale",
+      "rotation",
+      "basePoint",
+      "attribs",
+      "explode"
+    ],
+    "required": [
+      [
+        "name",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "attdef",
+    "pack": "draw",
+    "params": [
+      "tag",
+      "prompt",
+      "default",
+      "at",
+      "height",
+      "invisible"
+    ],
+    "required": [
+      [
+        "tag",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "base",
+    "pack": "draw",
+    "params": [
+      "at"
+    ],
+    "required": [
+      [
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "group",
+    "pack": "draw",
+    "params": [
+      "name",
+      "description",
+      "handles",
+      "selectable"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "counttable",
+    "pack": "draw",
+    "params": [
+      "at",
+      "space",
+      "nested"
+    ],
+    "required": [
+      [
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table",
+    "pack": "draw",
+    "params": [
+      "at",
+      "rows",
+      "cols",
+      "rowHeight",
+      "colWidth",
+      "cells",
+      "title",
+      "header"
+    ],
+    "required": [
+      [
+        "at",
+        "rows",
+        "cols"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "reverse",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ncopy",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "pick",
+      "delta",
+      "from",
+      "to"
+    ],
+    "required": [
+      [
+        "handle",
+        "delta"
+      ],
+      [
+        "handle",
+        "from",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mocoro",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "base",
+      "ops"
+    ],
+    "required": [
+      [
+        "handles",
+        "base",
+        "ops"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "chspace",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "to",
+      "viewport"
+    ],
+    "required": [
+      [
+        "handles",
+        "to",
+        "viewport"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "textedit",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "text"
+    ],
+    "required": [
+      [
+        "handle",
+        "text"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "overkill",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "tolerance",
+      "ignore",
+      "plines",
+      "partialOverlap",
+      "endToEnd",
+      "associativity"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "matchprop",
+    "pack": "modify",
+    "params": [
+      "source",
+      "targets",
+      "properties"
+    ],
+    "required": [
+      [
+        "source",
+        "targets"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "draworder",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "order",
+      "reference"
+    ],
+    "required": [
+      [
+        "handles",
+        "order"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "draworder.front",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "draworder.back",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "draworder.above",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "reference"
+    ],
+    "required": [
+      [
+        "handles",
+        "reference"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "draworder.under",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "reference"
+    ],
+    "required": [
+      [
+        "handles",
+        "reference"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ungroup",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "name"
+    ],
+    "required": [
+      [
+        "handles"
+      ],
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "groupedit",
+    "pack": "modify",
+    "params": [
+      "name",
+      "add",
+      "remove",
+      "rename"
+    ],
+    "required": [
+      [
+        "name",
+        "add"
+      ],
+      [
+        "name",
+        "remove"
+      ],
+      [
+        "name",
+        "rename"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "blocks.reference.set",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "name",
+      "value"
+    ],
+    "required": [
+      [
+        "handle",
+        "name",
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "blocks.reference.grip",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "node",
+      "part",
+      "to"
+    ],
+    "required": [
+      [
+        "handle",
+        "node",
+        "part",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "hatchedit",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "pattern",
+      "scale",
+      "angle",
+      "gradient",
+      "associative",
+      "boundary",
+      "addPoints",
+      "addBoundary",
+      "removeLoops",
+      "style",
+      "origin",
+      "originMode",
+      "separate",
+      "recreate",
+      "associate"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "isolateobjects",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "hideobjects",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "unisolateobjects",
+    "pack": "modify",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "objectscale",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "add",
+      "delete"
+    ],
+    "required": [
+      [
+        "handles",
+        "add"
+      ],
+      [
+        "handles",
+        "delete"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "aiobjectscaleadd",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "aiobjectscaleremove",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "annoreset",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "annoupdate",
+    "pack": "modify",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "geomconstraint",
+    "pack": "modify",
+    "params": [
+      "type",
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "type",
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "autoconstrain",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "tolerance",
+      "angleTolerance",
+      "types"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "delconstraint",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "ids"
+    ],
+    "required": [
+      [
+        "handles"
+      ],
+      [
+        "ids"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.set",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "row",
+      "col",
+      "text"
+    ],
+    "required": [
+      [
+        "handle",
+        "row",
+        "col",
+        "text"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.insertrow",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "row",
+      "height"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.deleterow",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "row"
+    ],
+    "required": [
+      [
+        "handle",
+        "row"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.insertcol",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "col",
+      "width"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.deletecol",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "col"
+    ],
+    "required": [
+      [
+        "handle",
+        "col"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.merge",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "row",
+      "col",
+      "rows",
+      "cols"
+    ],
+    "required": [
+      [
+        "handle",
+        "row",
+        "col",
+        "rows",
+        "cols"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.unmerge",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "row",
+      "col"
+    ],
+    "required": [
+      [
+        "handle",
+        "row",
+        "col"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mleader",
+    "pack": "dimension",
+    "params": [
+      "points",
+      "text",
+      "leaderType",
+      "block",
+      "blockAttach"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "directrizzr",
+    "pack": "dimension",
+    "params": [
+      "points"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "leader",
+    "pack": "dimension",
+    "params": [
+      "points",
+      "text"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimstyle.update",
+    "pack": "dimension",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimreassociate",
+    "pack": "dimension",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimdisassociate",
+    "pack": "dimension",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimtedit.home",
+    "pack": "dimension",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimtedit.angle",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "angle"
+    ],
+    "required": [
+      [
+        "handles",
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimtedit.left",
+    "pack": "dimension",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimtedit.center",
+    "pack": "dimension",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimtedit.right",
+    "pack": "dimension",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mleaderedit",
+    "pack": "dimension",
+    "params": [
+      "handle",
+      "mode",
+      "points",
+      "index"
+    ],
+    "required": [
+      [
+        "handle",
+        "points"
+      ],
+      [
+        "handle",
+        "index"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mleaderedit.add",
+    "pack": "dimension",
+    "params": [
+      "handle",
+      "points"
+    ],
+    "required": [
+      [
+        "handle",
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mleaderedit.remove",
+    "pack": "dimension",
+    "params": [
+      "handle",
+      "points",
+      "index"
+    ],
+    "required": [
+      [
+        "handle",
+        "points"
+      ],
+      [
+        "handle",
+        "index"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mleaderalign",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "option",
+      "spacing",
+      "to",
+      "direction",
+      "angle",
+      "points"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mleadercollect",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "at",
+      "mode",
+      "width",
+      "spacing"
+    ],
+    "required": [
+      [
+        "handles",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimconstraint",
+    "pack": "dimension",
+    "params": [
+      "type",
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "value",
+      "name"
+    ],
+    "required": [
+      [
+        "type",
+        "h1",
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dclinear",
+    "pack": "dimension",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "value",
+      "name"
+    ],
+    "required": [
+      [
+        "h1",
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "tolerance",
+    "pack": "dimension",
+    "params": [
+      "at",
+      "symbol",
+      "tol1",
+      "tol2",
+      "datums",
+      "line2",
+      "height",
+      "projected",
+      "datumId",
+      "rotation",
+      "style",
+      "text"
+    ],
+    "required": [
+      [
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "laymcur",
+    "pack": "layers",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "laymch",
+    "pack": "layers",
+    "params": [
+      "handles",
+      "layer"
+    ],
+    "required": [
+      [
+        "handles",
+        "layer"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "laycur",
+    "pack": "layers",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layiso",
+    "pack": "layers",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layuniso",
+    "pack": "layers",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "layfrz",
+    "pack": "layers",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layoff",
+    "pack": "layers",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "laylck",
+    "pack": "layers",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layulk",
+    "pack": "layers",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layon",
+    "pack": "layers",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "laythw",
+    "pack": "layers",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "layerp",
+    "pack": "layers",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "layerstate.save",
+    "pack": "layers",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layerstate.restore",
+    "pack": "layers",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layerstate.rename",
+    "pack": "layers",
+    "params": [
+      "from",
+      "to"
+    ],
+    "required": [
+      [
+        "from",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "color",
+    "pack": "layers",
+    "params": [
+      "color"
+    ],
+    "required": [
+      [
+        "color"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "linetype",
+    "pack": "layers",
+    "params": [
+      "current"
+    ],
+    "required": [
+      [
+        "current"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "lweight",
+    "pack": "layers",
+    "params": [
+      "lineweight"
+    ],
+    "required": [
+      [
+        "lineweight"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ltscale",
+    "pack": "layers",
+    "params": [
+      "scale"
+    ],
+    "required": [
+      [
+        "scale"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "style",
+    "pack": "layers",
+    "params": [
+      "name",
+      "height",
+      "widthFactor",
+      "oblique",
+      "backwards",
+      "upsideDown",
+      "vertical",
+      "annotative",
+      "current"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "style.rename",
+    "pack": "layers",
+    "params": [
+      "from",
+      "to"
+    ],
+    "required": [
+      [
+        "from",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "style.current",
+    "pack": "layers",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimstyle",
+    "pack": "layers",
+    "params": [
+      "name",
+      "current",
+      "arrowSize",
+      "textHeight",
+      "dimScale",
+      "precision",
+      "DIMASZ",
+      "DIMTXT",
+      "DIMSCALE",
+      "DIMDEC"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimstyle.rename",
+    "pack": "layers",
+    "params": [
+      "from",
+      "to"
+    ],
+    "required": [
+      [
+        "from",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimstyle.current",
+    "pack": "layers",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mleaderstyle",
+    "pack": "layers",
+    "params": [
+      "name",
+      "arrowSize",
+      "textHeight",
+      "landingGap",
+      "dogleg",
+      "textStyle",
+      "annotative",
+      "current"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "tablestyle",
+    "pack": "layers",
+    "params": [
+      "name",
+      "textHeight",
+      "margin",
+      "title",
+      "header",
+      "current"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ddptype",
+    "pack": "layers",
+    "params": [
+      "pdmode",
+      "pdsize"
+    ],
+    "required": [
+      [
+        "pdmode",
+        "pdsize"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "rename",
+    "pack": "layers",
+    "params": [
+      "table",
+      "from",
+      "to"
+    ],
+    "required": [
+      [
+        "table",
+        "from",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "plane",
+    "pack": "workspace",
+    "params": [
+      "plane"
+    ],
+    "required": [
+      [
+        "plane"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "plane.auto",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.xaxis",
+    "pack": "workspace",
+    "params": [
+      "origin",
+      "direction"
+    ],
+    "required": [
+      [
+        "direction"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.yaxis",
+    "pack": "workspace",
+    "params": [
+      "origin",
+      "direction"
+    ],
+    "required": [
+      [
+        "direction"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.zaxis",
+    "pack": "workspace",
+    "params": [
+      "origin",
+      "direction"
+    ],
+    "required": [
+      [
+        "direction"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.x",
+    "pack": "workspace",
+    "params": [
+      "angle"
+    ],
+    "required": [
+      [
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.y",
+    "pack": "workspace",
+    "params": [
+      "angle"
+    ],
+    "required": [
+      [
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.z",
+    "pack": "workspace",
+    "params": [
+      "angle"
+    ],
+    "required": [
+      [
+        "angle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.view",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.preset",
+    "pack": "workspace",
+    "params": [
+      "preset"
+    ],
+    "required": [
+      [
+        "preset"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.save",
+    "pack": "workspace",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.restore",
+    "pack": "workspace",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.rename",
+    "pack": "workspace",
+    "params": [
+      "old_name",
+      "new_name"
+    ],
+    "required": [
+      [
+        "old_name",
+        "new_name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layout.set",
+    "pack": "workspace",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layout.new",
+    "pack": "workspace",
+    "params": [
+      "name",
+      "viewport"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layout.rename",
+    "pack": "workspace",
+    "params": [
+      "from",
+      "to"
+    ],
+    "required": [
+      [
+        "from",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layout.copy",
+    "pack": "workspace",
+    "params": [
+      "from",
+      "to"
+    ],
+    "required": [
+      [
+        "from",
+        "to"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mview",
+    "pack": "workspace",
+    "params": [
+      "option",
+      "p1",
+      "p2",
+      "count",
+      "arrangement",
+      "points",
+      "bulges",
+      "object",
+      "handles",
+      "locked",
+      "name",
+      "layout"
+    ],
+    "required": [
+      [
+        "option",
+        "p1",
+        "p2"
+      ],
+      [
+        "option",
+        "points"
+      ],
+      [
+        "option",
+        "object"
+      ],
+      [
+        "option",
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mview.polygonal",
+    "pack": "workspace",
+    "params": [
+      "points",
+      "bulges",
+      "layout"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "vpclip",
+    "pack": "workspace",
+    "params": [
+      "handle",
+      "object",
+      "points",
+      "bulges",
+      "delete",
+      "layout"
+    ],
+    "required": [
+      [
+        "handle",
+        "object"
+      ],
+      [
+        "handle",
+        "points"
+      ],
+      [
+        "handle",
+        "delete"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mspace",
+    "pack": "workspace",
+    "params": [
+      "handle",
+      "at"
+    ],
+    "required": [
+      [
+        "handle"
+      ],
+      [
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "pspace",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "ortho",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "zlock",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "grid",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "snap",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "polar",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "otrack",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "axistrack",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dynmode",
+    "pack": "workspace",
+    "params": [
+      "on",
+      "value"
+    ],
+    "required": [
+      [
+        "on"
+      ],
+      [
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "lwdisplay",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "isodraft",
+    "pack": "workspace",
+    "params": [
+      "on",
+      "plane"
+    ],
+    "required": [
+      [
+        "on"
+      ],
+      [
+        "plane"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "isoplane",
+    "pack": "workspace",
+    "params": [
+      "plane"
+    ],
+    "required": [
+      [
+        "plane"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "transparencydisplay",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "qpmode",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "selectioncycling",
+    "pack": "workspace",
+    "params": [
+      "on"
+    ],
+    "required": [
+      [
+        "on"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "osnap",
+    "pack": "workspace",
+    "params": [
+      "on",
+      "modes",
+      "osmode"
+    ],
+    "required": [
+      [
+        "on"
+      ],
+      [
+        "modes"
+      ],
+      [
+        "osmode"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dsettings",
+    "pack": "workspace",
+    "params": [
+      "snapunit",
+      "gridunit",
+      "polarang",
+      "gridmajor"
+    ],
+    "required": [
+      [
+        "snapunit"
+      ],
+      [
+        "gridunit"
+      ],
+      [
+        "polarang"
+      ],
+      [
+        "gridmajor"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "units",
+    "pack": "workspace",
+    "params": [
+      "lunits",
+      "luprec",
+      "aunits",
+      "auprec",
+      "insunits"
+    ],
+    "required": [
+      [
+        "lunits"
+      ],
+      [
+        "luprec"
+      ],
+      [
+        "aunits"
+      ],
+      [
+        "auprec"
+      ],
+      [
+        "insunits"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "limits",
+    "pack": "workspace",
+    "params": [
+      "min",
+      "max"
+    ],
+    "required": [
+      [
+        "min",
+        "max"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "constraintbar",
+    "pack": "workspace",
+    "params": [
+      "mode",
+      "handles"
+    ],
+    "required": [
+      [
+        "mode",
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "constraintbar.showall",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "constraintbar.hideall",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "dcdisplay",
+    "pack": "workspace",
+    "params": [
+      "mode",
+      "handles"
+    ],
+    "required": [
+      [
+        "mode",
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dcdisplay.showall",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "dcdisplay.hideall",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "constraintsettings",
+    "pack": "workspace",
+    "params": [
+      "infer",
+      "distanceTolerance",
+      "angleTolerance",
+      "autoTypes",
+      "barsVisible",
+      "barTransparency",
+      "dimsVisible"
+    ],
+    "required": [
+      [
+        "infer"
+      ],
+      [
+        "distanceTolerance"
+      ],
+      [
+        "angleTolerance"
+      ],
+      [
+        "autoTypes"
+      ],
+      [
+        "barsVisible"
+      ],
+      [
+        "barTransparency"
+      ],
+      [
+        "dimsVisible"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "constraintinfer",
+    "pack": "workspace",
+    "params": [
+      "value"
+    ],
+    "required": [
+      [
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "parameters",
+    "pack": "workspace",
+    "params": [
+      "name",
+      "value",
+      "description",
+      "rename"
+    ],
+    "required": [
+      [
+        "name",
+        "value"
+      ],
+      [
+        "name",
+        "rename"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "scalelistedit",
+    "pack": "workspace",
+    "params": [
+      "add"
+    ],
+    "required": [
+      [
+        "add"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layer",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "style.list",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "dimstyle.list",
+    "pack": "inspect",
+    "params": [
+      "name"
+    ],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "blocks.dynamic",
+    "pack": "inspect",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "blocks.reference",
+    "pack": "inspect",
+    "params": [
+      "handle"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "blocks.reference.grips",
+    "pack": "inspect",
+    "params": [
+      "handle"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "list",
+    "pack": "inspect",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "time",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "status",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "drawing.inspect",
+    "pack": "inspect",
+    "params": [
+      "entities",
+      "limit"
+    ],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "entities",
+    "pack": "inspect",
+    "params": [
+      "type",
+      "layer",
+      "selected",
+      "window",
+      "crossing",
+      "limit",
+      "offset"
+    ],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "shapes",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "usage",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "loops",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "texts",
+    "pack": "inspect",
+    "params": [
+      "contains",
+      "layer",
+      "window",
+      "limit",
+      "offset"
+    ],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "countlist",
+    "pack": "inspect",
+    "params": [
+      "space",
+      "nested"
+    ],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "hatch.patterns",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "quickcalc.pick",
+    "pack": "inspect",
+    "params": [
+      "mode",
+      "points"
+    ],
+    "required": [
+      [
+        "mode",
+        "points"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "view",
+    "pack": "view",
+    "params": [
+      "option",
+      "name",
+      "p1",
+      "p2",
+      "layerSnapshot"
+    ],
+    "required": [
+      [
+        "option"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "-vports",
+    "pack": "view",
+    "params": [
+      "option",
+      "arrangement",
+      "applyTo",
+      "name",
+      "dominant",
+      "join"
+    ],
+    "required": [
+      [
+        "option"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "vports.activate",
+    "pack": "view",
+    "params": [
+      "index"
+    ],
+    "required": [
+      [
+        "index"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "measure",
+    "pack": "draw",
+    "params": [
+      "handle",
+      "length",
+      "block",
+      "align",
+      "from"
+    ],
+    "required": [
+      [
+        "handle",
+        "length"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mline",
+    "pack": "draw",
+    "params": [
+      "points",
+      "scale",
+      "justification",
+      "style",
+      "closed"
+    ],
+    "required": [
+      [
+        "points"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "breakline",
+    "pack": "draw",
+    "params": [
+      "p1",
+      "p2",
+      "at",
+      "size",
+      "extension",
+      "block"
+    ],
+    "required": [
+      [
+        "p1",
+        "p2"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "arraypath",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "path_handle",
+      "count",
+      "spacing",
+      "align"
+    ],
+    "required": [
+      [
+        "handles",
+        "path_handle",
+        "count"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "texttofront",
+    "pack": "modify",
+    "params": [
+      "objects"
+    ],
+    "required": [
+      [
+        "objects"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "texttofront.text",
+    "pack": "modify",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "texttofront.dimensions",
+    "pack": "modify",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "texttofront.leaders",
+    "pack": "modify",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "texttofront.all",
+    "pack": "modify",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "hatchtoback",
+    "pack": "modify",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "txt2mtxt",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "combine",
+      "sort",
+      "wrap"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "attedit",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "values"
+    ],
+    "required": [
+      [
+        "handle",
+        "values"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "-attedit",
+    "pack": "modify",
+    "params": [
+      "handles",
+      "find",
+      "replace",
+      "block",
+      "tag",
+      "value"
+    ],
+    "required": [
+      [
+        "handles",
+        "find",
+        "replace"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mledit",
+    "pack": "modify",
+    "params": [
+      "tool",
+      "first",
+      "p1",
+      "second",
+      "p2",
+      "handle",
+      "point"
+    ],
+    "required": [
+      [
+        "tool",
+        "first",
+        "p1",
+        "second",
+        "p2"
+      ],
+      [
+        "tool",
+        "handle",
+        "point"
+      ],
+      [
+        "tool",
+        "handle",
+        "p1",
+        "p2"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.cellstyle",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "style",
+      "row",
+      "col",
+      "rows",
+      "cols"
+    ],
+    "required": [
+      [
+        "handle",
+        "style",
+        "row"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.formula",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "row",
+      "col",
+      "function",
+      "range",
+      "cell"
+    ],
+    "required": [
+      [
+        "handle",
+        "row",
+        "col",
+        "function"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.recalc",
+    "pack": "modify",
+    "params": [
+      "handle"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "tabledit",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "at",
+      "row",
+      "col",
+      "text"
+    ],
+    "required": [
+      [
+        "handle",
+        "row",
+        "col",
+        "text"
+      ],
+      [
+        "handle",
+        "at",
+        "text"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "table.break",
+    "pack": "modify",
+    "params": [
+      "handle",
+      "enabled",
+      "direction",
+      "repeatTop",
+      "repeatBottom",
+      "height",
+      "heights",
+      "spacing",
+      "resetPositions"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gccoincident",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gcperpendicular",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gcparallel",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gctangent",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gchorizontal",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gcvertical",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gccollinear",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gcconcentric",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gcsmooth",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gcsymmetric",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gcequal",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "gcfix",
+    "pack": "modify",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "h3",
+      "p3"
+    ],
+    "required": [
+      [
+        "h1"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "qdim",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "at",
+      "mode",
+      "vertical",
+      "datum",
+      "add",
+      "remove",
+      "tolerance"
+    ],
+    "required": [
+      [
+        "handles",
+        "at"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimedit",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "mode",
+      "text",
+      "angle"
+    ],
+    "required": [
+      [
+        "handles",
+        "mode"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimoverride",
+    "pack": "dimension",
+    "params": [
+      "handles",
+      "clear",
+      "text",
+      "arrowSize",
+      "textHeight",
+      "dimScale",
+      "precision",
+      "DIMASZ",
+      "DIMTXT",
+      "DIMSCALE",
+      "DIMDEC"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dcaligned",
+    "pack": "dimension",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "value",
+      "name"
+    ],
+    "required": [
+      [
+        "h1",
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dchorizontal",
+    "pack": "dimension",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "value",
+      "name"
+    ],
+    "required": [
+      [
+        "h1",
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dcvertical",
+    "pack": "dimension",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "value",
+      "name"
+    ],
+    "required": [
+      [
+        "h1",
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dcangular",
+    "pack": "dimension",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "value",
+      "name"
+    ],
+    "required": [
+      [
+        "h1",
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dcradius",
+    "pack": "dimension",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "value",
+      "name"
+    ],
+    "required": [
+      [
+        "h1",
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dcdiameter",
+    "pack": "dimension",
+    "params": [
+      "h1",
+      "p1",
+      "h2",
+      "p2",
+      "value",
+      "name"
+    ],
+    "required": [
+      [
+        "h1",
+        "value"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layer.delete",
+    "pack": "layers",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layerstate.delete",
+    "pack": "layers",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "style.delete",
+    "pack": "layers",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimstyle.delete",
+    "pack": "layers",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimstyle.dimension",
+    "pack": "layers",
+    "params": [
+      "name",
+      "current",
+      "arrowSize",
+      "textHeight",
+      "dimScale",
+      "precision",
+      "DIMASZ",
+      "DIMTXT",
+      "DIMSCALE",
+      "DIMDEC"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dimstyle.override",
+    "pack": "layers",
+    "params": [
+      "handles",
+      "clear",
+      "arrowSize",
+      "textHeight",
+      "dimScale",
+      "precision",
+      "DIMASZ",
+      "DIMTXT",
+      "DIMSCALE",
+      "DIMDEC"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "mlstyle",
+    "pack": "layers",
+    "params": [
+      "name",
+      "description",
+      "elements",
+      "fill",
+      "joints",
+      "startCaps",
+      "endCaps",
+      "copyFrom",
+      "current"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "tablestyle.cellstyle",
+    "pack": "layers",
+    "params": [
+      "style",
+      "name",
+      "textStyle",
+      "textHeight",
+      "textColor",
+      "fill",
+      "align",
+      "margin",
+      "marginH",
+      "marginV",
+      "borders",
+      "format",
+      "precision",
+      "merge"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "-linetype",
+    "pack": "layers",
+    "params": [
+      "current"
+    ],
+    "required": [
+      [
+        "current"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "cylinder",
+    "pack": "solid",
+    "params": [
+      "center",
+      "radius",
+      "height",
+      "axis",
+      "axis_endpoint"
+    ],
+    "required": [
+      [
+        "radius",
+        "height"
+      ],
+      [
+        "radius",
+        "axis_endpoint"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "sphere",
+    "pack": "solid",
+    "params": [
+      "center",
+      "radius"
+    ],
+    "required": [
+      [
+        "radius"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "extrude",
+    "pack": "solid",
+    "params": [
+      "profile",
+      "handles",
+      "height",
+      "direction",
+      "delete_profile"
+    ],
+    "required": [
+      [
+        "profile",
+        "height"
+      ],
+      [
+        "profile",
+        "direction"
+      ],
+      [
+        "handles",
+        "height"
+      ],
+      [
+        "handles",
+        "direction"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "dmextrude",
+    "pack": "solid",
+    "params": [
+      "profile",
+      "handles",
+      "height",
+      "direction",
+      "delete_profile"
+    ],
+    "required": [
+      [
+        "profile",
+        "height"
+      ],
+      [
+        "profile",
+        "direction"
+      ],
+      [
+        "handles",
+        "height"
+      ],
+      [
+        "handles",
+        "direction"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "union",
+    "pack": "solid",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "subtract",
+    "pack": "solid",
+    "params": [
+      "from",
+      "remove"
+    ],
+    "required": [
+      [
+        "from",
+        "remove"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "intersect",
+    "pack": "solid",
+    "params": [
+      "handles"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "stlout",
+    "pack": "solid",
+    "params": [
+      "handles",
+      "handle",
+      "name",
+      "unit",
+      "tolerance_mm"
+    ],
+    "required": [
+      [
+        "handles"
+      ],
+      [
+        "handle"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "export.stl",
+    "pack": "solid",
+    "params": [
+      "handles",
+      "name",
+      "unit",
+      "tolerance_mm"
+    ],
+    "required": [
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "new",
+    "pack": "workspace",
+    "params": [
+      "metric"
+    ],
+    "required": [
+      [
+        "metric"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "document.switch",
+    "pack": "workspace",
+    "params": [
+      "index"
+    ],
+    "required": [
+      [
+        "index"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "u",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "mredo",
+    "pack": "workspace",
+    "params": [
+      "count"
+    ],
+    "required": [
+      [
+        "count"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ai_deselect",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "selectall",
+    "pack": "workspace",
+    "params": [],
+    "required": [],
+    "access": "edit"
+  },
+  {
+    "command": "qselect",
+    "pack": "workspace",
+    "params": [
+      "type",
+      "property",
+      "operator",
+      "value",
+      "mode",
+      "applyTo",
+      "layer",
+      "color"
+    ],
+    "required": [
+      [
+        "type"
+      ],
+      [
+        "layer"
+      ],
+      [
+        "property"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "hatchpick",
+    "pack": "workspace",
+    "params": [
+      "points",
+      "handles"
+    ],
+    "required": [
+      [
+        "points"
+      ],
+      [
+        "handles"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layout",
+    "pack": "workspace",
+    "params": [
+      "option",
+      "name",
+      "to"
+    ],
+    "required": [
+      [
+        "option"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "layout.delete",
+    "pack": "workspace",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "pagesetup",
+    "pack": "workspace",
+    "params": [
+      "layout",
+      "paper",
+      "width",
+      "height",
+      "landscape",
+      "margins",
+      "lineweights",
+      "plotArea",
+      "scale",
+      "scaleToFit",
+      "center",
+      "displayPlotStyles",
+      "plotTransparency"
+    ],
+    "required": [
+      [
+        "paper"
+      ],
+      [
+        "width",
+        "height"
+      ],
+      [
+        "layout"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs.delete",
+    "pack": "workspace",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "ucs",
+    "pack": "workspace",
+    "params": [
+      "option",
+      "origin",
+      "x_axis",
+      "y_pt",
+      "angle",
+      "name",
+      "preset"
+    ],
+    "required": [
+      [
+        "option"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "find",
+    "pack": "workspace",
+    "params": [
+      "find",
+      "matchCase",
+      "wholeWord"
+    ],
+    "required": [
+      [
+        "find"
+      ]
+    ],
+    "access": "edit"
+  },
+  {
+    "command": "audit",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "qselect.info",
+    "pack": "inspect",
+    "params": [
+      "applyTo",
+      "type"
+    ],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "count",
+    "pack": "inspect",
+    "params": [
+      "block",
+      "object",
+      "space",
+      "handles",
+      "nested"
+    ],
+    "required": [],
+    "access": "read"
+  },
+  {
+    "command": "getvar",
+    "pack": "inspect",
+    "params": [
+      "name"
+    ],
+    "required": [
+      [
+        "name"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "measuregeom",
+    "pack": "inspect",
+    "params": [
+      "mode",
+      "p1",
+      "p2",
+      "handle",
+      "vertex",
+      "h1",
+      "h2",
+      "points"
+    ],
+    "required": [
+      [
+        "mode"
+      ]
+    ],
+    "access": "read"
+  },
+  {
+    "command": "tableexport",
+    "pack": "inspect",
+    "params": [
+      "handle",
+      "separator"
+    ],
+    "required": [
+      [
+        "handle"
+      ]
+    ],
+    "access": "read"
+  }
+]

@@ -115,6 +115,11 @@ pub(crate) fn random_hex() -> io::Result<String> {
     Ok(s)
 }
 
+/// Generate a fresh 256-bit hexadecimal identifier for collision-resistant operation names.
+pub fn random_id() -> io::Result<String> {
+    random_hex()
+}
+
 /// Replace a stale token with an exclusively created file using Unix mode `0600`, then flush its bytes.
 #[cfg(unix)]
 fn write_private(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {

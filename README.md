@@ -178,7 +178,7 @@ The logger is `apps/cadcraft/src/logging.rs`; the web build logs to the browser 
 
 ## Drive it from agents, MCP and the CLI
 
-For local MCP clients, open **Tools → MCP…** in the desktop app. The panel configures startup, pairing, permissions and the connection check. [Native MCP setup and migration](docs/native-mcp.md).
+For local MCP clients, open **Tools → MCP…** in the desktop app. It configures loopback pairing, startup, reviewed command packs, permissions and an optional user-selected STL export folder. An OpenAI tunnel supervisor is available as an unverified opt-in prototype; this is not generic OAuth or a production ChatGPT connection. [Native MCP setup, migration and limitations](docs/native-mcp.md) · [Phase-three status](docs/qa-phase-three-mcp.md).
 
 ```sh
 # MCP server on stdio, headless:
@@ -207,9 +207,9 @@ How image exports (PNG 2400×1600, SVG, PDF) are framed: `convert` fits the mode
 rectangle, centred and scaled without distortion; `--view extents` or `--view current` forces
 either framing. To frame a selection set, `zoom {"mode":"object"}` after selecting.
 
-MCP tools include `command_line` (type at the prompt), `execute` (any command with JSON),
-`inspect_drawing`, `query_entities`, `render` (returns a PNG) and, when connected to the app,
-`screenshot` and `ui_click`. The desktop app's JSON control channel is documented in
+MCP tools include reviewed `execute` commands, the eight command packs backed by 416 explicit
+command policies, `inspect_drawing`, `query_entities`, `render`, `screenshot`, `ui_inspect` and
+`export_stl` (after selecting an export folder and enabling edits). The desktop app's JSON control channel is documented in
 [docs/control-protocol.md](docs/control-protocol.md).
 
 To run LISP routines, scripts and alias files, or to drive axialCAD from your own programs, see
