@@ -7,7 +7,7 @@ La primera fase se mantiene como línea base de rendimiento. La auditoría comun
 | Incidencia | Estado y evidencia |
 |---|---|
 | QA-004 · Volumen de cilindros | El cálculo medía la malla, cuya aproximación se conserva para STL. Las recetas de cilindro y sus traslaciones usan volumen, área y envolvente analíticos. La prueba comprueba `6.283,185307 mm³` con los ejes horizontal y vertical. |
-| QA-007 · Primer punto lento | Se repite en los ensayos HTTP y en el control TCP de QA-001 a QA-006. La fase no introduce un tratamiento especial para el primer comando. |
+| QA-007 · Primer punto lento | La demora de 1.847 ms no se reprodujo. El primer punto del ensayo HTTP tardó 80,81 ms y las 100 escrituras de la regresión Wayland tuvieron un p95 de 5,78 ms. |
 | QA-008 · Círculo TTR | Dos líneas ortogonales y dos puntos de referencia eligen el centro en el cuadrante esperado. Radio inválido o ausencia de solución producen errores descriptivos. El error interno original no se reprodujo. |
 | QA-009 · Colores ACI | El motor leía solo cadenas y adoptaba los colores por defecto para los números. El degradado usa el analizador de propiedades y la prueba comprueba los ACI 1 y 5 almacenados. |
 | QA-010 · MOCORO | `move` y `copy` aceptan destinos absolutos. `move` adelanta la base. Se aclaró el catálogo y se probó la cadena completa lejos del origen, con originales y copia comprobados por coordenadas. |
@@ -61,3 +61,25 @@ Se lanzó un perfil X11 desechable mediante un archivo `.desktop` con `Terminal=
 | Consultas concurrentes desde cuatro clientes | 200 | 134,88 ms |
 
 En esta carga el primer punto tardó 80,81 ms. Hubo cero timeouts. El conteo del dibujo verificó una sola entidad por escritura y el reenvío del mismo identificador se rechazó. El servidor contestó con 401 ante ausencia de credencial o credencial inválida. El renderizado por software y la compilación simultánea superaron el objetivo de p95 de 100 ms en este entorno.
+
+## Regresión de QA-001 a QA-006 en Wayland
+
+La aplicación release se ejecutó en un perfil desechable y pasó `apps/cadcraft/tests/control_load.rs` sin timeouts. Para repetir el ensayo, iniciar el binario con `--control 17990` y ejecutar `AXIAL_QA_PORT=17990 cargo test -p cadcraft --test control_load -- --ignored --nocapture` desde el mismo usuario y directorio de runtime.
+
+| Prueba | Muestras | p95 |
+|---|---:|---:|
+| Lecturas TCP autenticadas consecutivas | 1.000 | 4,51 ms |
+| Escrituras de puntos | 100 | 5,78 ms |
+| Alternancia de lecturas y escrituras | 100 | 7,60 ms |
+| Ráfagas de cuatro conexiones con cámara activa | 200 | 8,35 ms |
+| Conexiones nuevas | 40 | 5,31 ms |
+| Cambios de cámara durante la sustracción | 123 | 0,85 ms |
+| Consultas repetidas de métricas | 10 | 4,30 ms |
+
+La booleana caja–cilindro de QA-001 a QA-006 tardó 6,30 s y la primera consulta de métricas, 0,44 ms. También se comprobaron el volumen, Undo/Redo y el recuento de entidades después de descartar la respuesta de una escritura. En desarrollo, bajo carga de compilación, la misma sustracción tardó 31,36 s con 579 actualizaciones de cámara y p95 de 9,32 ms.
+
+El proxy FastMCP local, conectado al mismo binario release por el CLI, registró p95 de 10,13 ms en 1.000 lecturas y 36,04 ms en 100 escrituras con proceso CLI nuevo.
+
+Se verificó en el MCP nativo `mledit` con `tool:"av"` sobre una multilínea, `texttofront` con `objects:"all"` y la eliminación de una vista guardada por nombre literal. El puente OAuth de producción respondió a una consulta autenticada del catálogo anterior al despliegue. El flujo nativo remoto y el estado de la migración se detallan en [QA de fase tres MCP](qa-phase-three-mcp.md).
+
+La verificación del árbol publicado con `cargo xtask ci` pasó las siete etapas. Nextest ejecutó 3.149 pruebas con cero fallos y nueve omitidas.
