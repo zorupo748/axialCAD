@@ -60,4 +60,4 @@ Mantener el puente Python y el conector de ChatGPT actuales. Probar primero la c
 
 Pendiente: OAuth MCP remoto interoperable, proveedores Tailscale Funnel y proxy HTTPS, permisos por cliente, migración de las 56 herramientas, pruebas reales del túnel y ChatGPT, ciclo de vida probado tras fallos, validación de instalación/autostart en Fedora, suite completa, mediciones, procedimiento de migración validado y pruebas independientes de aceptación.
 
-No hay commit de fase tres ni publicación de estos cambios en esta rama. Por tanto, QA-011 continúa abierto y el escenario «Fedora sin terminal → ChatGPT → crear/consultar/exportar STL» **no está verificado ni debe darse por aceptado**.
+El avance parcial está en el commit `3612e5c` (`feat: extend native MCP with reviewed command packs`). No representa la finalización de la fase ni una aceptación de QA-011. El escenario «Fedora sin terminal → ChatGPT → crear/consultar/exportar STL» **no está verificado ni debe darse por aceptado**.
