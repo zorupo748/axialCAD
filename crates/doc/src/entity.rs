@@ -1539,10 +1539,28 @@ impl EntityKind {
                 let a = if mirror { t.rotation() } else { t.rotation() + rot };
                 t.dir = Vec2::from_angle(cadcraft_geom::norm_angle(a)).to3(0.0);
             }
-            EntityKind::Solid3d(s) => {
-                let delta = m.apply(Vec2::ZERO);
-                if delta.x != 0.0 || delta.y != 0.0 {
-                    s.translate(Vec3::new(delta.x, delta.y, 0.0));
+            EntityKind::Solid3d(sol) => {
+                // Only apply true proper-rigid 2D transforms (orthonormal columns, det = +1);
+                // non-uniform/uniform scale, shear, and mirror are not silently emulated on B-Rep
+                // solids until explicitly supported.
+                let c0 = m.apply_vec(Vec2::X);
+                let c1 = m.apply_vec(Vec2::Y);
+                let t = m.apply(Vec2::ZERO);
+                let det = c0.x * c1.y - c0.y * c1.x;
+                let rigid = c0.is_finite()
+                    && c1.is_finite()
+                    && t.is_finite()
+                    && (c0.dot(c0) - 1.0).abs() <= 1e-9
+                    && (c1.dot(c1) - 1.0).abs() <= 1e-9
+                    && c0.dot(c1).abs() <= 1e-9
+                    && (det - 1.0).abs() <= 1e-9;
+                if rigid {
+                    let angle = c0.y.atan2(c0.x);
+                    let mut candidate = sol.clone();
+                    let rot_ok = if angle.abs() > 1e-15 { candidate.rotate(Vec3::ZERO, Vec3::Z, angle) } else { true };
+                    if rot_ok && candidate.try_translate(Vec3::new(t.x, t.y, 0.0)) {
+                        *sol = candidate;
+                    }
                 }
             }
             EntityKind::Unknown(_) => {}

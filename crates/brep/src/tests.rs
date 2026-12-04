@@ -529,3 +529,77 @@ fn test_validation_suite_cases_a_through_g() {
     assert!(rep_g.consistent_orientation);
     assert!((rep_g.signed_volume - vol_holed_expected).abs() < 15.0);
 }
+
+#[test]
+fn test_rigid_rotation_preserves_volume_bounds_and_stl_validity() {
+    let b = BrepSolid::box_dimensions(Vec3::new(0.0, 0.0, 0.0), Vec3::new(100.0, 40.0, 20.0)).expect("box");
+    let v0 = b.volume().expect("vol0");
+
+    // Rotate +90 deg around Z at non-origin pivot (10, 20, 0):
+    // Corners [0..100, 0..40, 0..20] -> x' = 10 - (y - 20) in [-10..30], y' = 20 + (x - 10) in [10..110], z' in [0..20].
+    let r90 = b.rotate(Vec3::new(10.0, 20.0, 0.0), Vec3::Z, std::f64::consts::FRAC_PI_2).expect("rotate 90");
+    let bb = r90.bounding_box();
+    assert!((bb.min.x - (-10.0)).abs() < 0.15, "min.x={}", bb.min.x);
+    assert!((bb.max.x - 30.0).abs() < 0.15, "max.x={}", bb.max.x);
+    assert!((bb.min.y - 10.0).abs() < 0.15, "min.y={}", bb.min.y);
+    assert!((bb.max.y - 110.0).abs() < 0.15, "max.y={}", bb.max.y);
+    assert!((bb.min.z - 0.0).abs() < 0.15, "min.z={}", bb.min.z);
+    assert!((bb.max.z - 20.0).abs() < 0.15, "max.z={}", bb.max.z);
+    let v1 = r90.volume().expect("vol1");
+    assert!((v1 - v0).abs() < 1.0, "volume changed: {v0} -> {v1}");
+
+    // 4x90 deg returns to original bounds and passes closed manifold STL validation.
+    let r360 = r90
+        .rotate(Vec3::new(10.0, 20.0, 0.0), Vec3::Z, std::f64::consts::FRAC_PI_2)
+        .expect("180")
+        .rotate(Vec3::new(10.0, 20.0, 0.0), Vec3::Z, std::f64::consts::FRAC_PI_2)
+        .expect("270")
+        .rotate(Vec3::new(10.0, 20.0, 0.0), Vec3::Z, std::f64::consts::FRAC_PI_2)
+        .expect("360");
+    let bb360 = r360.bounding_box();
+    assert!((bb360.min.x - 0.0).abs() < 0.15);
+    assert!((bb360.max.x - 100.0).abs() < 0.15);
+    assert!((bb360.min.y - 0.0).abs() < 0.15);
+    assert!((bb360.max.y - 40.0).abs() < 0.15);
+    let mesh = r90.triangulate(0.05).expect("triangulate");
+    let report = mesh.validate_for_stl(1e-5).expect("STL valid");
+    assert_eq!(report.open_edges, 0);
+    assert_eq!(report.non_manifold_edges, 0);
+    assert!(report.consistent_orientation);
+
+    // Snapshot roundtrip preserves rotated geometry.
+    let snap = r90.to_snapshot().expect("snapshot");
+    let restored = BrepSolid::from_snapshot(&snap).expect("restore");
+    let bb_restored = restored.bounding_box();
+    assert!((bb_restored.min.x - (-10.0)).abs() < 0.15);
+    assert!((bb_restored.max.y - 110.0).abs() < 0.15);
+}
+
+#[test]
+fn test_rigid_rotation_rejects_invalid_inputs() {
+    let b = BrepSolid::box_dimensions(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).expect("box");
+    assert!(b.rotate(Vec3::ZERO, Vec3::ZERO, 1.0).is_err(), "zero axis must fail");
+    assert!(b.rotate(Vec3::new(f64::NAN, 0.0, 0.0), Vec3::Z, 1.0).is_err(), "NaN origin must fail");
+    assert!(b.rotate(Vec3::ZERO, Vec3::new(0.0, 0.0, f64::INFINITY), 1.0).is_err(), "Inf axis must fail");
+    assert!(b.rotate(Vec3::ZERO, Vec3::Z, f64::NAN).is_err(), "NaN angle must fail");
+    // Zero, pi, and direct 2*pi rotations with a far non-zero pivot.
+    let pivot = Vec3::new(1000.0, -500.0, 250.0);
+    let r0 = b.rotate(pivot, Vec3::Z, 0.0).expect("zero angle ok");
+    assert!((r0.volume().expect("vol0") - 1000.0).abs() < 1.0);
+    let r2pi = b.rotate(pivot, Vec3::Z, std::f64::consts::TAU).expect("2pi angle ok");
+    let bb0 = b.bounding_box();
+    let bb2pi = r2pi.bounding_box();
+    assert!((bb2pi.min.x - bb0.min.x).abs() < 1e-6);
+    assert!((bb2pi.max.x - bb0.max.x).abs() < 1e-6);
+    assert!((bb2pi.min.y - bb0.min.y).abs() < 1e-6);
+    assert!((bb2pi.max.y - bb0.max.y).abs() < 1e-6);
+    assert!((r2pi.volume().expect("vol2pi") - 1000.0).abs() < 1.0);
+
+    let rpi = b.rotate(Vec3::new(5.0, 5.0, 0.0), Vec3::Z, std::f64::consts::PI).expect("pi angle ok");
+    let bbpi = rpi.bounding_box();
+    assert!((bbpi.min.x - 0.0).abs() < 0.15);
+    assert!((bbpi.max.x - 10.0).abs() < 0.15);
+    assert!((bbpi.min.y - 0.0).abs() < 0.15);
+    assert!((bbpi.max.y - 10.0).abs() < 0.15);
+    assert!((rpi.volume().expect("volpi") - 1000.0).abs() < 1.0);
+}

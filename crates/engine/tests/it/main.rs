@@ -130,6 +130,7 @@ mod snaps_more;
 mod solid3d_booleans;
 mod solid3d_jarvis;
 mod solid3d_persistence;
+mod solid3d_rotate;
 mod space_is_enter;
 mod spline_degree;
 mod spline_options;
