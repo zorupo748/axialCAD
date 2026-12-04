@@ -19,6 +19,8 @@ mod desktop_theme;
 #[cfg(any(target_os = "windows", test))]
 mod graphics;
 mod logging;
+mod mcp_credentials;
+mod mcp_panel;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod spacemouse;
@@ -30,6 +32,7 @@ use cadcraft_ui_egui::{CadApp, Services, i18n};
 
 struct App {
     cad: CadApp,
+    mcp: mcp_panel::Panel,
     spacemouse: spacemouse::SpaceMouse,
     /// The desktop's light/dark choice where winit reports none (Linux, the BSDs).
     desktop_theme: desktop_theme::DesktopTheme,
@@ -65,7 +68,7 @@ fn follow_desktop(raw: &mut egui::RawInput, desktop: Option<egui::Theme>) {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
         {
             if self.native_menu.is_none() && std::env::var_os("CADCRAFT_NO_NATIVE_MENU").is_none() {
@@ -77,6 +80,7 @@ impl eframe::App for App {
         }
         self.cad.system_animations = self.system_animations.current();
         self.cad.logic(ctx);
+        self.mcp.poll(frame.storage_mut());
         self.spacemouse.poll(&mut self.cad, ctx);
         self.persist_workspace(false);
         if std::mem::take(&mut self.cad.quit_requested) {
@@ -88,8 +92,9 @@ impl eframe::App for App {
         self.cad.raw_input_hook(raw);
         cadcraft_ui_egui::cmdline::capture_tab(ctx, raw);
     }
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.cad.ui(ui);
+        i18n::with_language(self.cad.language(), || self.mcp.show(&mut self.cad, ui.ctx(), frame.storage_mut()));
         self.persist_workspace(false);
         cadcraft_ui_egui::debug_cursor::trace_frame_end(ui.ctx());
     }
@@ -97,10 +102,12 @@ impl eframe::App for App {
     /// crash leaves them for recovery).
     fn on_exit(&mut self) {
         self.persist_workspace(true);
+        self.mcp.stop();
         self.cad.shutdown_autosave();
     }
     /// Preferences (the interface theme) survive restarts; window and egui state are not kept.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.mcp.save(storage);
         storage.set_string(cadcraft_ui_egui::options::PROFILE_KEY, self.cad.profile_json());
         storage.set_string(cadcraft_ui_egui::PREFS_KEY, self.cad.prefs_json());
         storage.set_string(cadcraft_ui_egui::autosave::PREFS_KEY, cadcraft_ui_egui::autosave::prefs_json());
@@ -528,12 +535,14 @@ fn main() -> eframe::Result {
             if let Some(rs) = &cc.wgpu_render_state {
                 app.set_wgpu(rs, eframe::egui_wgpu::depth_format_from_bits(24, STENCIL_BITS));
             }
+            let (tx, rx) = std::sync::mpsc::sync_channel(64);
+            let wake = control_wake(cc);
             if let Some(port) = control_port {
-                let wake = control_wake(cc);
-                let rx = control_server::start(port, wake.clone());
-                app = app.with_control(rx, wake);
+                control_server::start(port, wake.clone(), tx.clone());
             }
+            app = app.with_control(rx, wake.clone());
             apply_startup(&mut app, sample, control_port, &files);
+            let mcp = mcp_panel::Panel::load(cc.storage, tx, wake);
             let ctx = cc.egui_ctx.clone();
             let desktop_theme = desktop_theme::DesktopTheme::start(move || ctx.request_repaint());
             let ctx = cc.egui_ctx.clone();
@@ -542,6 +551,7 @@ fn main() -> eframe::Result {
                 desktop_theme,
                 system_animations,
                 cad: app,
+                mcp,
                 spacemouse: spacemouse::SpaceMouse::start(cc.egui_ctx.clone()),
                 workspace,
                 workspace_error,

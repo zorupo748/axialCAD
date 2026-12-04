@@ -301,8 +301,11 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, (u16, &'st
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut reader = BufReader::new(stream);
     let mut first_line = String::new();
-    reader.read_line(&mut first_line).map_err(|_| (400, "cannot read request line"))?;
+    (&mut reader).take(64 * 1024 + 1).read_line(&mut first_line).map_err(|_| (400, "cannot read request line"))?;
 
+    if first_line.len() > 64 * 1024 || !first_line.ends_with('\n') {
+        return Err((431, "request line too large or incomplete"));
+    }
     let parts: Vec<&str> = first_line.split_whitespace().collect();
     if parts.len() < 2 {
         return Err((400, "malformed request line"));
@@ -315,7 +318,11 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, (u16, &'st
 
     loop {
         let mut line = String::new();
-        let bytes_read = reader.read_line(&mut line).map_err(|_| (400, "cannot read headers"))?;
+        let remaining = (64 * 1024usize).saturating_sub(total_header_bytes);
+        let bytes_read = (&mut reader).take(remaining as u64 + 1).read_line(&mut line).map_err(|_| (400, "cannot read headers"))?;
+        if bytes_read == 0 || !line.ends_with('\n') {
+            return Err((400, "incomplete headers"));
+        }
         total_header_bytes += bytes_read;
         if total_header_bytes > 64 * 1024 {
             return Err((431, "request header fields too large"));
@@ -377,6 +384,55 @@ fn status_reason(code: u16) -> &'static str {
     }
 }
 
+fn validate_request(stream: &mut TcpStream, req: &ParsedRequest, actual_port: u16, allowed_origins: &[String], auth_token: &str) -> bool {
+    // 1. Path check
+    if req.path != "/mcp" {
+        let body = json!({"error": "not found"}).to_string();
+        write_http_response(stream, 404, "Not Found", &[("Content-Type", "application/json")], body.as_bytes());
+        return false;
+    }
+
+    // 2. Host validation
+    if let Some(host) = req.headers.get("host") {
+        let valid_port = actual_port.to_string();
+        let is_valid =
+            host == &format!("127.0.0.1:{valid_port}") || host == &format!("localhost:{valid_port}") || host == "127.0.0.1" || host == "localhost";
+        if !is_valid {
+            let body = json!({"error": "unauthorized host"}).to_string();
+            write_http_response(stream, 403, "Forbidden", &[("Content-Type", "application/json")], body.as_bytes());
+            return false;
+        }
+    } else {
+        let body = json!({"error": "missing host header"}).to_string();
+        write_http_response(stream, 400, "Bad Request", &[("Content-Type", "application/json")], body.as_bytes());
+        return false;
+    }
+
+    // 3. Origin validation policy (no universal wildcard CORS)
+    if let Some(origin) = req.headers.get("origin") {
+        let valid_port = actual_port.to_string();
+        let allowed = origin == &format!("http://127.0.0.1:{valid_port}")
+            || origin == &format!("http://localhost:{valid_port}")
+            || allowed_origins.iter().any(|o| o == origin);
+        if !allowed {
+            let body = json!({"error": "unauthorized origin"}).to_string();
+            write_http_response(stream, 403, "Forbidden", &[("Content-Type", "application/json")], body.as_bytes());
+            return false;
+        }
+    }
+
+    // 4. Authentication (checked on ALL requests before touching sessions or children)
+    let auth = req.headers.get("authorization");
+    let token = auth.and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")));
+    if !token.is_some_and(|t| token_matches(auth_token, t)) {
+        let body = json!({"error": "unauthorized: missing or invalid authorization token"}).to_string();
+        write_http_response(stream, 401, "Unauthorized", &[("Content-Type", "application/json"), ("WWW-Authenticate", "Bearer")], body.as_bytes());
+        return false;
+    }
+
+    true
+}
+
 fn handle_connection(mut stream: TcpStream, config: GatewayConfig, sessions: Arc<Mutex<HashMap<String, Session>>>, actual_port: u16) {
     let req = match read_http_request(&mut stream) {
         Ok(r) => r,
@@ -387,54 +443,7 @@ fn handle_connection(mut stream: TcpStream, config: GatewayConfig, sessions: Arc
         }
     };
 
-    // 1. Path check
-    if req.path != "/mcp" {
-        let body = json!({"error": "not found"}).to_string();
-        write_http_response(&mut stream, 404, "Not Found", &[("Content-Type", "application/json")], body.as_bytes());
-        return;
-    }
-
-    // 2. Host validation
-    if let Some(host) = req.headers.get("host") {
-        let valid_port = actual_port.to_string();
-        let is_valid =
-            host == &format!("127.0.0.1:{valid_port}") || host == &format!("localhost:{valid_port}") || host == "127.0.0.1" || host == "localhost";
-        if !is_valid {
-            let body = json!({"error": "unauthorized host"}).to_string();
-            write_http_response(&mut stream, 403, "Forbidden", &[("Content-Type", "application/json")], body.as_bytes());
-            return;
-        }
-    } else {
-        let body = json!({"error": "missing host header"}).to_string();
-        write_http_response(&mut stream, 400, "Bad Request", &[("Content-Type", "application/json")], body.as_bytes());
-        return;
-    }
-
-    // 3. Origin validation policy (no universal wildcard CORS)
-    if let Some(origin) = req.headers.get("origin") {
-        let valid_port = actual_port.to_string();
-        let allowed = origin == &format!("http://127.0.0.1:{valid_port}")
-            || origin == &format!("http://localhost:{valid_port}")
-            || config.allowed_origins.iter().any(|o| o == origin);
-        if !allowed {
-            let body = json!({"error": "unauthorized origin"}).to_string();
-            write_http_response(&mut stream, 403, "Forbidden", &[("Content-Type", "application/json")], body.as_bytes());
-            return;
-        }
-    }
-
-    // 4. Authentication (checked on ALL requests before touching sessions or children)
-    let auth = req.headers.get("authorization");
-    let token = auth.and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")));
-    if !token.is_some_and(|t| token_matches(&config.auth_token, t)) {
-        let body = json!({"error": "unauthorized: missing or invalid authorization token"}).to_string();
-        write_http_response(
-            &mut stream,
-            401,
-            "Unauthorized",
-            &[("Content-Type", "application/json"), ("WWW-Authenticate", "Bearer")],
-            body.as_bytes(),
-        );
+    if !validate_request(&mut stream, &req, actual_port, &config.allowed_origins, &config.auth_token) {
         return;
     }
 
@@ -791,3 +800,6 @@ fn handle_post(mut stream: TcpStream, req: ParsedRequest, config: GatewayConfig,
         }
     }
 }
+
+mod native;
+pub use native::NativeGateway;

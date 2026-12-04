@@ -104,7 +104,7 @@ pub fn matches(expected: &str, given: &str) -> bool {
 }
 
 /// Encode 256 bits of operating-system randomness as lowercase hexadecimal, propagating entropy failures.
-fn random_hex() -> io::Result<String> {
+pub(crate) fn random_hex() -> io::Result<String> {
     let mut bytes = [0u8; TOKEN_BYTES];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(format!("no secure randomness: {e}")))?;
     let mut s = String::with_capacity(TOKEN_BYTES * 2);

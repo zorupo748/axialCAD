@@ -425,6 +425,9 @@ impl Default for DimStyle {
 impl DimStyle {
     /// The field a name refers to: a camelCase field name or a DIM* variable name.
     pub fn field_name(name: &str) -> Option<&'static str> {
+        if name.eq_ignore_ascii_case("precision") {
+            return Some("decimals");
+        }
         DIMVARS
             .iter()
             .find(|(var, field)| var.eq_ignore_ascii_case(name) || field.eq_ignore_ascii_case(name))

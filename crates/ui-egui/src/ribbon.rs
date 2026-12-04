@@ -506,6 +506,8 @@ pub const TABS: &[RibbonTab] = &[
                 title: "Customization",
                 items: &[
                     RibbonItem::Large { icon: Icon::Gear, id: "options", label: "Options", tip: "Options Dialog (OPTIONS)" },
+                    #[cfg(not(target_arch = "wasm32"))]
+                    RibbonItem::Large { icon: Icon::Gear, id: "ui.dialog.mcp", label: "MCP", tip: "MCP server settings" },
                     RibbonItem::CompactColumn(&[CompactItem::Button {
                         icon: Icon::Gear,
                         id: "dsettings",

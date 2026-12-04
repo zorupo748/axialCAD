@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["View", "Zoom", "Previous"])
             .noundo()
             .transparent(),
-        CommandSpec::new("zoom.window", "Zoom Window", run_zoom)
+        CommandSpec::new("zoom.window", "Zoom Window", |s, p| zoom(s, &with_mode(p.as_object().cloned().unwrap_or_default().into(), "window", None)))
             .menu(&["View", "Zoom", "Window"])
             .params("{p1, p2}")
             .noundo()
@@ -173,7 +173,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("vscurrent", "Visual Style", run_vscurrent)
             .menu(&["View", "Visual Styles"])
             .alias(&["vs"])
-            .params("{style: 2dwireframe|wireframe|hidden|realistic|conceptual|shaded|shaded_with_edges|shades_of_gray|sketchy|xray}")
+            .params("{style: 2dwireframe|conceptual} (wireframe is an alias of 2dwireframe)")
             .noundo()
             .transparent()
             .interactive(|_| Ok(Box::new(VscurrentM))),
@@ -826,8 +826,8 @@ pub(crate) fn normalize_visual_style(style: &str) -> Option<(&'static str, bool)
     match s.as_str() {
         "2dwireframe" | "2d" | "2" | "wireframe" | "w" => Some(("2dWireframe", true)),
         "conceptual" | "c" => Some(("Conceptual", true)),
-        "realistic" | "r" | "hidden" | "h" | "shaded" | "s" | "shaded with edges" | "edges" | "e" | "shades of gray" | "gray" | "g" | "sketchy"
-        | "k" | "xray" | "x-ray" | "x" => Some(("", false)),
+        "realistic" | "r" | "hidden" | "h" | "shaded" | "s" | "shaded with edges" | "shaded_with_edges" | "edges" | "e" | "shades of gray"
+        | "shades_of_gray" | "gray" | "g" | "sketchy" | "k" | "xray" | "x-ray" | "x" => Some(("", false)),
         _ => None,
     }
 }

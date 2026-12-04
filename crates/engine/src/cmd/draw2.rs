@@ -562,7 +562,11 @@ fn run_circle_ttr(s: &mut Session, p: &Value) -> Result<Value> {
     let (h1, p1) = pick_pair("circle.ttr", p, "h1", "p1")?;
     let (h2, p2) = pick_pair("circle.ttr", p, "h2", "p2")?;
     let r = f64_req("circle.ttr", p, "radius")?;
-    let c = curves::ttr(tan_obj(s, h1, p1)?, p1, tan_obj(s, h2, p2)?, p2, r).ok_or_else(|| other("Circle does not exist."))?;
+    if r <= 0.0 {
+        return Err(bad("circle.ttr", "`radius` must be positive"));
+    }
+    let c = curves::ttr(tan_obj(s, h1, p1)?, p1, tan_obj(s, h2, p2)?, p2, r)
+        .ok_or_else(|| bad("circle.ttr", "no tangent circle for these entities, reference points and radius"))?;
     let h = s.add_entity(circle(c.center, c.radius))?;
     s.doc_mut()?.header.set_f64("CIRCLERAD", c.radius);
     added(h)

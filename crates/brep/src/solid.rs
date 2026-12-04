@@ -39,12 +39,13 @@ impl Default for SubtractOptions {
 #[derive(Clone, Debug)]
 pub struct BrepSolid {
     pub(crate) inner: truck_modeling::Solid,
+    pub(crate) box_bounds: Option<Bounds3>,
 }
 
 impl BrepSolid {
     /// Create a box (cuboid) from an origin corner and extent vector.
     pub fn box_dimensions(origin: Vec3, size: Vec3) -> Result<Self, BrepError> {
-        if !origin.is_finite() || !size.is_finite() {
+        if !origin.is_finite() || !size.is_finite() || !(origin + size).is_finite() {
             return Err(BrepError::InvalidGeometry("origin and size must be finite".into()));
         }
         if size.x <= 1e-9 || size.y <= 1e-9 || size.z <= 1e-9 {
@@ -62,7 +63,7 @@ impl BrepSolid {
         }));
 
         match res {
-            Ok(solid) => Ok(BrepSolid { inner: solid }),
+            Ok(solid) => Ok(BrepSolid { inner: solid, box_bounds: Some(Bounds3::new(origin, origin + size)) }),
             Err(_) => Err(BrepError::KernelPanic("panic while constructing box".into())),
         }
     }
@@ -106,13 +107,29 @@ impl BrepSolid {
             let cap =
                 builder::try_attach_plane(&[circle_wire]).map_err(|e| BrepError::InvalidGeometry(format!("failed to attach cylinder cap: {e:?}")))?;
             let solid = builder::tsweep(&cap, Vector3::new(sweep_vec.x, sweep_vec.y, sweep_vec.z));
-            Ok(BrepSolid { inner: solid })
+            Ok(BrepSolid { inner: solid, box_bounds: None })
         }));
 
         match res {
             Ok(r) => r,
             Err(_) => Err(BrepError::KernelPanic("panic while constructing cylinder".into())),
         }
+    }
+
+    /// Construct a sphere with six rational surface patches.
+    pub fn sphere(center: Vec3, radius: f64) -> Result<Self, BrepError> {
+        if !center.is_finite()
+            || !radius.is_finite()
+            || radius <= 1e-9
+            || [center.x, center.y, center.z].iter().any(|c| {
+                let extent = c.abs() + radius;
+                !extent.is_finite() || extent * f64::EPSILON > radius * 1e-3
+            })
+        {
+            return Err(BrepError::InvalidGeometry("sphere radius or location is outside the kernel precision range".into()));
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::sphere::build_exact_nurbs_cubed_sphere(center, radius)))
+            .map_err(|_| BrepError::KernelPanic("panic while constructing B-Rep sphere".into()))?
     }
 
     /// Extrude a closed 3D polygon profile along a direction vector.
@@ -204,7 +221,7 @@ impl BrepSolid {
                 builder::try_attach_plane(&[wire]).map_err(|e| BrepError::InvalidGeometry(format!("profile is not planar or valid: {e:?}")))?;
 
             let solid = builder::tsweep(&face, Vector3::new(direction.x, direction.y, direction.z));
-            Ok(BrepSolid { inner: solid })
+            Ok(BrepSolid { inner: solid, box_bounds: None })
         }));
 
         match res {
@@ -213,8 +230,88 @@ impl BrepSolid {
         }
     }
 
+    /// Handle cuboid booleans with exact box coordinates whenever the result is
+    /// itself a cuboid, empty, unchanged, or two separated shells.
+    fn box_boolean(&self, tool: &Self, kind: cadcraft_doc::BooleanKind) -> Option<Result<Self, BrepError>> {
+        use cadcraft_doc::BooleanKind::{Difference, Intersection, Union};
+        let (a, b) = (self.box_bounds?, tool.box_bounds?);
+        let a_min = [a.min.x, a.min.y, a.min.z];
+        let a_max = [a.max.x, a.max.y, a.max.z];
+        let b_min = [b.min.x, b.min.y, b.min.z];
+        let b_max = [b.max.x, b.max.y, b.max.z];
+        let low: [f64; 3] = std::array::from_fn(|i| a_min[i].max(b_min[i]));
+        let high: [f64; 3] = std::array::from_fn(|i| a_max[i].min(b_max[i]));
+        let cuboid = |lo: [f64; 3], hi: [f64; 3]| {
+            let origin = Vec3::new(lo[0], lo[1], lo[2]);
+            Self::box_dimensions(origin, Vec3::new(hi[0], hi[1], hi[2]) - origin)
+        };
+        let empty = || {
+            truck_modeling::Solid::try_new(Vec::new())
+                .map(|inner| Self { inner, box_bounds: None })
+                .map_err(|e| BrepError::InvalidGeometry(format!("empty solid representation failed: {e:?}")))
+        };
+        let positive_overlap = (0..3).all(|i| low[i] < high[i]);
+        if kind == Intersection {
+            return Some(if positive_overlap { cuboid(low, high) } else { empty() });
+        }
+        let a_contains_b = low == b_min && high == b_max;
+        let b_contains_a = low == a_min && high == a_max;
+        let shared_cross_section = (0..3).find(|&axis| (0..3).filter(|&i| i != axis).all(|i| a_min[i] == b_min[i] && a_max[i] == b_max[i]));
+        if kind == Difference {
+            if !positive_overlap {
+                return Some(Ok(self.clone()));
+            }
+            if b_contains_a {
+                return Some(empty());
+            }
+            let Some(axis) = (0..3).find(|&axis| (0..3).filter(|&i| i != axis).all(|i| low[i] == a_min[i] && high[i] == a_max[i])) else {
+                return Some(crate::box_boolean::evaluate(a, b, kind));
+            };
+            if low[axis] == a_min[axis] {
+                let mut min = a_min;
+                min[axis] = high[axis];
+                return Some(cuboid(min, a_max));
+            }
+            if high[axis] == a_max[axis] {
+                let mut max = a_max;
+                max[axis] = low[axis];
+                return Some(cuboid(a_min, max));
+            }
+            return Some(cuboid(a_min, std::array::from_fn(|i| if i == axis { low[i] } else { a_max[i] })).and_then(|left| {
+                cuboid(std::array::from_fn(|i| if i == axis { high[i] } else { a_min[i] }), a_max).and_then(|right| left.separate_shells(&right))
+            }));
+        }
+        if kind == Union && a_contains_b {
+            return Some(Ok(self.clone()));
+        }
+        if kind == Union && b_contains_a {
+            return Some(Ok(tool.clone()));
+        }
+        if (0..3).any(|i| low[i] > high[i]) {
+            return Some(self.separate_shells(tool));
+        }
+        if shared_cross_section.is_some() {
+            return Some(cuboid(std::array::from_fn(|i| a_min[i].min(b_min[i])), std::array::from_fn(|i| a_max[i].max(b_max[i]))));
+        }
+        if (0..3).filter(|&i| low[i] == high[i]).count() > 1 {
+            return Some(Err(BrepError::NonTransversalIntersection(
+                "cuboids touching only at an edge or vertex do not form one manifold body".into(),
+            )));
+        }
+        Some(crate::box_boolean::evaluate(a, b, kind))
+    }
+
+    fn separate_shells(&self, other: &Self) -> Result<Self, BrepError> {
+        let shells = self.inner.boundaries().iter().chain(other.inner.boundaries()).cloned().collect();
+        let inner = truck_modeling::Solid::try_new(shells).map_err(|e| BrepError::InvalidGeometry(format!("invalid disjoint shells: {e:?}")))?;
+        Ok(Self { inner, box_bounds: None })
+    }
+
     /// Compute the boolean union of two solids.
     pub fn union(&self, other: &BrepSolid) -> Result<BrepSolid, BrepError> {
+        if let Some(result) = self.box_boolean(other, cadcraft_doc::BooleanKind::Union) {
+            return result;
+        }
         let tolerance = 0.05;
         let self_clone = self.inner.clone();
         let other_clone = other.inner.clone();
@@ -222,7 +319,7 @@ impl BrepSolid {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| truck_shapeops::or(&self_clone, &other_clone, tolerance)));
 
         match res {
-            Ok(Some(solid)) => Ok(BrepSolid { inner: solid }),
+            Ok(Some(solid)) => Ok(BrepSolid { inner: solid, box_bounds: None }),
             Ok(None) => Err(BrepError::NonTransversalIntersection("boolean union failed: faces are coincident, tangent, or non-transversal".into())),
             Err(_) => Err(BrepError::KernelPanic("panic in boolean union".into())),
         }
@@ -230,6 +327,9 @@ impl BrepSolid {
 
     /// Compute the boolean difference (self minus tool).
     pub fn subtract(&self, tool: &BrepSolid, options: SubtractOptions) -> Result<BrepSolid, BrepError> {
+        if let Some(result) = self.box_boolean(tool, cadcraft_doc::BooleanKind::Difference) {
+            return result;
+        }
         let tol = if options.tolerance.is_finite() && options.tolerance > 1e-9 { options.tolerance } else { 0.05 };
 
         let self_clone = self.inner.clone();
@@ -241,7 +341,7 @@ impl BrepSolid {
         }));
 
         match res {
-            Ok(Some(solid)) => Ok(BrepSolid { inner: solid }),
+            Ok(Some(solid)) => Ok(BrepSolid { inner: solid, box_bounds: None }),
             Ok(None) => Err(BrepError::NonTransversalIntersection(
                 "boolean difference failed: tool and target have coplanar or non-transversal faces. \
                  Ensure cutting tools extend through boundaries (through-cut tool oversizing)."
@@ -253,6 +353,9 @@ impl BrepSolid {
 
     /// Compute the boolean intersection of two solids.
     pub fn intersect(&self, other: &BrepSolid) -> Result<BrepSolid, BrepError> {
+        if let Some(result) = self.box_boolean(other, cadcraft_doc::BooleanKind::Intersection) {
+            return result;
+        }
         let tolerance = 0.05;
         let self_clone = self.inner.clone();
         let other_clone = other.inner.clone();
@@ -260,7 +363,7 @@ impl BrepSolid {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| truck_shapeops::and(&self_clone, &other_clone, tolerance)));
 
         match res {
-            Ok(Some(solid)) => Ok(BrepSolid { inner: solid }),
+            Ok(Some(solid)) => Ok(BrepSolid { inner: solid, box_bounds: None }),
             Ok(None) => {
                 Err(BrepError::NonTransversalIntersection("boolean intersection failed: faces are coincident, tangent, or non-transversal".into()))
             }
@@ -270,8 +373,8 @@ impl BrepSolid {
 
     /// Translate the solid rigidly by a 3D displacement vector without topology reconstruction.
     pub fn translate(&self, delta: Vec3) -> Result<BrepSolid, BrepError> {
-        if !delta.is_finite() {
-            return Err(BrepError::InvalidGeometry("translation vector must be finite".into()));
+        if !delta.is_finite() || self.box_bounds.is_some_and(|b| !(b.min + delta).is_finite() || !(b.max + delta).is_finite()) {
+            return Err(BrepError::InvalidGeometry("translation exceeds finite coordinate range".into()));
         }
 
         let self_clone = self.inner.clone();
@@ -279,7 +382,7 @@ impl BrepSolid {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder::translated(&self_clone, Vector3::new(delta.x, delta.y, delta.z))));
 
         match res {
-            Ok(solid) => Ok(BrepSolid { inner: solid }),
+            Ok(solid) => Ok(BrepSolid { inner: solid, box_bounds: self.box_bounds.map(|b| Bounds3::new(b.min + delta, b.max + delta)) }),
             Err(_) => Err(BrepError::KernelPanic("panic during rigid translation".into())),
         }
     }
@@ -296,6 +399,9 @@ impl BrepSolid {
 
     /// Compute the 3D bounding box by triangulating with a coarse tolerance.
     pub fn bounding_box(&self) -> Bounds3 {
+        if let Some(bounds) = self.box_bounds {
+            return bounds;
+        }
         match self.triangulate(0.1) {
             Ok(mesh) => mesh.bounding_box(),
             Err(_) => Bounds3::EMPTY,
@@ -414,6 +520,6 @@ impl BrepSolid {
         snapshot.validate_compatibility()?;
         let inner: truck_modeling::Solid =
             serde_json::from_slice(&snapshot.payload).map_err(|e| BrepError::SerializationError(format!("JSON deserialization failed: {e}")))?;
-        Ok(BrepSolid { inner })
+        Ok(BrepSolid { inner, box_bounds: None })
     }
 }

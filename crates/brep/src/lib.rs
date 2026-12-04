@@ -8,11 +8,13 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod bounds;
+mod box_boolean;
 pub mod error;
 pub mod mesh;
 pub mod recipe;
 pub mod snapshot;
 pub mod solid;
+mod sphere;
 
 #[cfg(test)]
 mod tests;

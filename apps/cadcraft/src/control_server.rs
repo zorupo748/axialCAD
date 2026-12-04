@@ -11,7 +11,9 @@ use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+#[cfg(test)]
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::Duration;
 
 use cadcraft_ui_egui::{ControlRequest, control::ControlWake};
@@ -25,6 +27,7 @@ struct Limits {
     /// Longest request line in bytes (newline excluded); a longer one closes the connection.
     max_line: usize,
     /// Requests waiting for the app at once; more are answered `busy`.
+    #[cfg(test)]
     queue: usize,
     /// How long a connection may go without sending a byte before it is closed.
     idle_timeout: Duration,
@@ -40,6 +43,7 @@ impl Default for Limits {
             max_clients: 16,
             // Generous, so requests that carry whole drawings or images as base64 still fit.
             max_line: 256 * 1024 * 1024,
+            #[cfg(test)]
             queue: 64,
             idle_timeout: Duration::from_secs(600),
             write_timeout: Duration::from_secs(30),
@@ -49,8 +53,8 @@ impl Default for Limits {
 }
 
 /// Start the loopback server with a fresh session token and a bounded request queue.
-/// Binding or token-issuance failure returns a disconnected receiver.
-pub fn start(port: u16, wake: ControlWake) -> Receiver<ControlRequest> {
+/// Binding or token-issuance failure is logged and leaves the shared queue available to native MCP.
+pub fn start(port: u16, wake: ControlWake, tx: SyncSender<ControlRequest>) {
     match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => {
             // Loopback TCP cannot tell local users apart, so issue an unguessable per-session
@@ -61,17 +65,20 @@ pub fn start(port: u16, wake: ControlWake) -> Receiver<ControlRequest> {
                 Ok(t) => Arc::new(t),
                 Err(e) => {
                     log::error!("control server not started: could not write the control token: {e}");
-                    return sync_channel::<ControlRequest>(0).1;
+                    return;
                 }
             };
             if let Ok(path) = cadcraft_mcp::control_token::token_path(port) {
                 log::info!("control server listening on 127.0.0.1:{port} (token in {})", path.display());
             }
-            serve_listener(l, Limits::default(), wake, token)
+            if let Err(error) =
+                std::thread::Builder::new().name("cadcraft-control".into()).spawn(move || accept_loop(l, tx, wake, Limits::default(), token))
+            {
+                log::error!("control server could not start listener thread: {error}");
+            }
         }
         Err(e) => {
             log::error!("control server failed to bind 127.0.0.1:{port}: {e}");
-            sync_channel::<ControlRequest>(0).1
         }
     }
 }
@@ -87,6 +94,7 @@ fn accepted<T>(incoming: impl Iterator<Item = std::io::Result<T>>, mut wait: imp
 }
 
 /// Accept connections on `listener` under `limits`; requests arrive on the returned receiver.
+#[cfg(test)]
 fn serve_listener(listener: TcpListener, limits: Limits, wake: ControlWake, token: Arc<String>) -> Receiver<ControlRequest> {
     let (tx, rx) = sync_channel::<ControlRequest>(limits.queue.max(1));
     std::thread::spawn(move || accept_loop(listener, tx, wake, limits, token));

@@ -1373,3 +1373,27 @@
 	US Survey Yard	Yardas topográficas de EE. UU.
 	US Survey Mile	Millas topográficas de EE. UU.
 	Unknown	Desconocidas
+	Enable local MCP	Habilitar MCP local
+	Start with axialCAD	Iniciar con axialCAD
+	Port	Puerto
+	0 = automatic	0 = automático
+	Allow drawing edits	Permitir edición del dibujo
+	Stop	Detener
+	Restart	Reiniciar
+	Revoke pairing	Revocar
+	Local server running	Servidor local activo
+	The server has stopped	El servidor se ha detenido
+	Copy URL	Copiar URL
+	Copy pairing key	Copiar clave de acceso
+	Test connection	Probar conexión
+	Save pairing in Secret Service	Guardar clave en Secret Service
+	Pairing is stored in Secret Service.	Clave guardada en Secret Service.
+	Tools and commands	Herramientas y comandos
+	Close setup guide	Cerrar ayuda
+	Setup guide	Guía de configuración
+	MCP lets a compatible client inspect the drawing. Enable editing only for clients you trust.	MCP permite que un cliente compatible consulte el dibujo. Activa la edición solo para clientes en los que confíes.
+	Enable the local server and select Start. In your client, choose Streamable HTTP, paste the URL and set Authorization: Bearer with the copied key.	Habilita el servidor local y pulsa Iniciar. En tu cliente, elige Streamable HTTP, pega la URL y configura Authorization: Bearer con la clave copiada.
+	Select Test connection. Revoke pairing stops the server and invalidates the key. To keep the pairing across restarts, save the key in Secret Service when available.	Pulsa Probar conexión. Revocar detiene el servidor e invalida la clave. Para conservar el emparejamiento entre reinicios, guarda la clave en Secret Service si está disponible.
+	Cloud services need an HTTPS endpoint with remote authentication. This server listens on this computer only.	Los servicios en la nube necesitan un endpoint HTTPS con autenticación remota. Este servidor escucha únicamente en este ordenador.
+	Active requests · {count}	Solicitudes activas · {count}
+	MCP server settings	Configuración del servidor MCP

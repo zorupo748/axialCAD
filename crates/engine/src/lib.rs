@@ -1142,6 +1142,7 @@ impl Session {
     pub fn drafting_settings(&self) -> Settings {
         let mut settings = self.settings.clone();
         if let Ok(d) = self.doc() {
+            settings.annoallvisible = d.anno_all_visible();
             settings.snapunit = d.header.snap_unit();
             settings.gridunit = d.header.grid_unit();
             if let Some(gm) = d.header.grid_mode() {

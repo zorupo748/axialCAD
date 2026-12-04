@@ -11,6 +11,7 @@
 mod backend;
 pub mod control_token;
 pub mod gateway;
+pub mod local_policy;
 mod server;
 mod tools;
 

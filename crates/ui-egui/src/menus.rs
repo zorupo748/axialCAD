@@ -101,6 +101,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dialog.qselect", "Quick Select...", &[], None),
     ("ui.dialog.parameters", "Parameters Manager", &["Window", "Parameters Manager"], None),
     ("ui.dialog.dsettings", "Drafting Settings...", &[], None),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("ui.dialog.mcp", "MCP…", &["Tools", "MCP…"], None),
     ("ui.dialog.about", "About axialCAD", &["Help", "About axialCAD"], None),
     ("ui.dialog.commands", "Command Reference", &["Help", "axialCAD Help"], Some("F1")),
     ("ui.toggle.history", "Command History", &["Window", "Command History"], Some("F2")),
@@ -522,6 +524,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         | "ui.dialog.layers"
         | "ui.dialog.blocks"
         | "ui.dialog.dsettings"
+        | "ui.dialog.mcp"
         | "ui.dialog.about"
         | "ui.dialog.commands"
         | "ui.dialog.qselect"

@@ -425,11 +425,30 @@ fn all_layers(s: &mut Session, f: fn(&mut Layer)) -> Result<Value> {
     ok()
 }
 
+fn state_index(d: &cadcraft_doc::Drawing, name: &str, cmd: &'static str) -> Result<Option<usize>> {
+    let name = name.trim();
+    if let Some(index) = d.layer_states.iter().position(|st| st.name == name) {
+        return Ok(Some(index));
+    }
+    let mut matching = d.layer_states.iter().enumerate().filter(|(_, st)| st.name.trim().eq_ignore_ascii_case(name));
+    let index = matching.next().map(|(i, _)| i);
+    if matching.next().is_some() {
+        return Err(bad(cmd, "ambiguous layer state; use the stored capitalization"));
+    }
+    Ok(index)
+}
+
 fn run_state_save(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_param(p, "name").ok_or_else(|| bad("layerstate.save", "`name` is required"))?.to_string();
+    let name = str_param(p, "name")
+        .map(str::trim)
+        .filter(|name| valid_name(name))
+        .ok_or_else(|| bad("layerstate.save", "a valid `name` is required"))?
+        .to_string();
     let d = s.doc_mut()?;
     let layers = d.layers.clone();
-    d.layer_states.retain(|st| st.name != name);
+    if let Some(index) = state_index(d, &name, "layerstate.save")? {
+        d.layer_states.remove(index);
+    }
     d.layer_states.push(cadcraft_doc::LayerState { name, layers });
     ok()
 }
@@ -437,7 +456,10 @@ fn run_state_save(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_state_restore(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layerstate.restore", "`name` is required"))?;
     let d = s.doc_mut()?;
-    let st = d.layer_states.iter().find(|st| st.name == name).cloned().ok_or_else(|| bad("layerstate.restore", "no such layer state"))?;
+    let st = state_index(d, name, "layerstate.restore")?
+        .and_then(|i| d.layer_states.get(i))
+        .cloned()
+        .ok_or_else(|| bad("layerstate.restore", "no such layer state"))?;
     for saved in st.layers {
         if let Some(l) = d.layer_mut(&saved.name) {
             *l = saved;
@@ -460,10 +482,8 @@ fn run_state_list(s: &mut Session, _p: &Value) -> Result<Value> {
 fn run_state_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layerstate.delete", "`name` is required"))?;
     let d = s.doc_mut()?;
-    if !d.layer_states.iter().any(|st| st.name == name) {
-        return Err(bad("layerstate.delete", "no such layer state"));
-    }
-    d.layer_states.retain(|st| st.name != name);
+    let index = state_index(d, name, "layerstate.delete")?.ok_or_else(|| bad("layerstate.delete", "no such layer state"))?;
+    d.layer_states.remove(index);
     ok()
 }
 
@@ -474,10 +494,11 @@ fn run_state_rename(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layerstate.rename", "invalid name"));
     }
     let d = s.doc_mut()?;
-    if d.layer_states.iter().any(|st| st.name == to) {
+    let index = state_index(d, from, "layerstate.rename")?.ok_or_else(|| bad("layerstate.rename", "no such layer state"))?;
+    if d.layer_states.iter().enumerate().any(|(i, st)| i != index && st.name.trim().eq_ignore_ascii_case(&to)) {
         return Err(bad("layerstate.rename", format!("layer state `{to}` already exists")));
     }
-    let st = d.layer_states.iter_mut().find(|st| st.name == from).ok_or_else(|| bad("layerstate.rename", "no such layer state"))?;
+    let st = d.layer_states.get_mut(index).ok_or_else(|| bad("layerstate.rename", "no such layer state"))?;
     st.name = to;
     ok()
 }

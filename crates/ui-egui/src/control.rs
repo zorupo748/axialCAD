@@ -39,6 +39,7 @@ pub struct ControlRequest {
     pub params: Value,
     pub reply: Sender<ControlResponse>,
     state: Arc<AtomicU8>,
+    permission: Option<Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(not(target_arch = "wasm32"))]
     queued_at: std::time::Instant,
 }
@@ -58,6 +59,7 @@ impl ControlRequest {
                 params,
                 reply: tx,
                 state: state.clone(),
+                permission: None,
                 #[cfg(not(target_arch = "wasm32"))]
                 queued_at: std::time::Instant::now(),
             },
@@ -65,10 +67,20 @@ impl ControlRequest {
         )
     }
 
+    /// Tie an enqueued request to a revocable transport authorization.
+    pub fn with_permission(mut self, permission: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.permission = Some(permission);
+        self
+    }
+
     /// Mark the request as started. False when the transport already gave up on it
     /// ([`PendingReply::wait`] timed out): the app must then skip it, since the client was told it
     /// did not run and may send it again.
     pub fn begin(&self) -> bool {
+        if self.permission.as_ref().is_some_and(|permission| !permission.load(Ordering::Acquire)) {
+            let _ = self.reply.send(json!({"ok": false, "error": "MCP access revoked", "state": "not-run"}));
+            return false;
+        }
         let started = self.state.compare_exchange(QUEUED, STARTED, Ordering::AcqRel, Ordering::Acquire).is_ok();
         #[cfg(not(target_arch = "wasm32"))]
         log::trace!("control {:?} left queue after {:?} (started: {started})", self.method, self.queued_at.elapsed());

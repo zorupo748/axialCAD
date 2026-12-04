@@ -208,6 +208,7 @@ fn create_and_add_cylinder(s: &mut Session, center: Vec3, radius: f64, height: f
 
 fn create_and_add_sphere(s: &mut Session, center: Vec3, radius: f64) -> Result<Handle> {
     let mut recipe = Recipe::new();
+    BrepSolid::sphere(center, radius).map_err(|e| bad("sphere", format!("evaluation failed: {e}")))?;
     recipe.add_feature(1, FeatureOp::Sphere { center, radius });
 
     let r_vec = Vec3::new(radius, radius, radius);
@@ -583,19 +584,26 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.translate", "`handle` is required"))?;
     let delta = p.get("delta").and_then(parse_vec3).ok_or_else(|| bad("solid.translate", "`delta` [dx, dy, dz] is required"))?;
 
-    let mut new_bbox = Bounds3::EMPTY;
-    s.doc_mut()?.modify_entity(handle, |e| {
-        let EntityKind::Solid3d(solid) = &mut e.kind else { return };
-        solid.translate(delta);
-        if let Ok(eval) = BrepSolid::evaluate_recipe(&solid.recipe) {
-            solid.bbox = eval.bounding_box();
-            solid.faces = eval.to_face3d_mesh(0.05).unwrap_or_default();
-            solid.status = Solid3dStatus::Evaluated;
-            new_bbox = solid.bbox;
-        } else {
-            solid.status = Solid3dStatus::Failed("re-evaluation failed after translation".into());
-        }
-    })?;
+    let ent = s.doc()?.entity(handle).ok_or_else(|| bad("solid.translate", "solid not found"))?;
+    let EntityKind::Solid3d(solid) = &ent.kind else {
+        return Err(bad("solid.translate", "entity is not a 3D solid"));
+    };
+    let mut translated = solid.clone();
+    translated.translate(delta);
+    if translated.faces.is_empty() || translated.status != Solid3dStatus::Evaluated {
+        let evaluated = BrepSolid::evaluate_recipe(&translated.recipe).map_err(|e| bad("solid.translate", e.to_string()))?;
+        translated.bbox = evaluated.bounding_box();
+        translated.faces = evaluated.to_face3d_mesh(0.05).map_err(|e| bad("solid.translate", e.to_string()))?;
+        translated.status = Solid3dStatus::Evaluated;
+    }
+    if let Some(metrics) = primitive_metrics(&translated.recipe) {
+        translated.bbox = metrics.bbox;
+    }
+    let new_bbox = translated.bbox;
+    if !new_bbox.min.is_finite() || !new_bbox.max.is_finite() || translated.faces.iter().any(|f| f.corners.iter().any(|p| !p.is_finite())) {
+        return Err(bad("solid.translate", "translation produces coordinates outside the finite range"));
+    }
+    s.doc_mut()?.modify_entity(handle, |e| e.kind = EntityKind::Solid3d(translated))?;
 
     Ok(json!({
         "status": "ok",
@@ -635,13 +643,14 @@ fn run_query_solid(s: &mut Session, p: &Value) -> Result<Value> {
 #[derive(Clone, Copy)]
 pub(crate) struct SolidMetrics {
     volume: f64,
+    surface_area: Option<f64>,
     bbox: Bounds3,
     boundaries: usize,
 }
 
 impl SolidMetrics {
     fn new(solid: &BrepSolid, mesh: &TriangleMesh) -> Self {
-        Self { volume: mesh.signed_volume().abs(), bbox: mesh.bounding_box(), boundaries: solid.boundaries_count() }
+        Self { volume: mesh.signed_volume().abs(), surface_area: None, bbox: mesh.bounding_box(), boundaries: solid.boundaries_count() }
     }
 
     fn reply(self, handle: Handle) -> Value {
@@ -649,6 +658,7 @@ impl SolidMetrics {
             "status": "ok",
             "handle": handle.hex(),
             "volume": self.volume,
+            "surfaceArea": self.surface_area,
             "bbox": bbox_to_json(&self.bbox),
             "boundaries": self.boundaries,
         })
@@ -687,6 +697,48 @@ fn remember_metrics(s: &mut Session, recipe: Recipe, metrics: SolidMetrics) {
     }
 }
 
+/// Recognize a primitive followed only by translations. A compound recipe keeps
+/// the kernel's mesh-based metrics, even if it happens to contain primitives.
+fn primitive_metrics(recipe: &Recipe) -> Option<SolidMetrics> {
+    let (primitive, transforms) = recipe.features.split_first()?;
+    let mut previous = primitive.id;
+    let mut delta = Vec3::ZERO;
+    for feature in transforms {
+        let FeatureOp::Translation { target_id, delta: step } = feature.op else { return None };
+        if target_id != previous {
+            return None;
+        }
+        previous = feature.id;
+        delta = delta + step;
+    }
+    let pi = std::f64::consts::PI;
+    let (volume, surface_area, bbox) = match primitive.op {
+        FeatureOp::Cylinder { center, radius, height, axis } if radius > 1e-9 && height > 1e-9 && axis.len() > 1e-9 => {
+            let axis = axis.normalized();
+            let start = center + delta;
+            let end = start + axis * height;
+            let radial = |component: f64| radius * (1.0 - component * component).max(0.0).sqrt();
+            let r = Vec3::new(radial(axis.x), radial(axis.y), radial(axis.z));
+            let low = Vec3::new(start.x.min(end.x), start.y.min(end.y), start.z.min(end.z));
+            let high = Vec3::new(start.x.max(end.x), start.y.max(end.y), start.z.max(end.z));
+            (pi * radius * radius * height, 2.0 * pi * radius * (height + radius), Bounds3::new(low - r, high + r))
+        }
+        FeatureOp::Sphere { center, radius } if radius > 0.0 => {
+            let center = center + delta;
+            let r = Vec3::new(radius, radius, radius);
+            let area = 4.0 * pi * radius * radius;
+            (area * radius / 3.0, area, Bounds3::new(center - r, center + r))
+        }
+        _ => return None,
+    };
+    (volume.is_finite() && surface_area.is_finite() && bbox.min.is_finite() && bbox.max.is_finite()).then_some(SolidMetrics {
+        volume,
+        surface_area: Some(surface_area),
+        bbox,
+        boundaries: 1,
+    })
+}
+
 fn calculate_metrics(recipe: &Recipe) -> Result<SolidMetrics> {
     let solid = BrepSolid::evaluate_recipe(recipe).map_err(|e| bad("query.metrics", format!("failed to evaluate solid: {e}")))?;
     let mesh = metrics_mesh(&solid).map_err(|e| bad("query.metrics", format!("failed volume calculation: {e}")))?;
@@ -695,7 +747,7 @@ fn calculate_metrics(recipe: &Recipe) -> Result<SolidMetrics> {
 
 fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
     let (handle, recipe) = metrics_input(s, p)?;
-    if let Some(metrics) = cached_metrics(s, recipe) {
+    if let Some(metrics) = primitive_metrics(recipe).or_else(|| cached_metrics(s, recipe)) {
         return Ok(metrics.reply(handle));
     }
     let metrics = calculate_metrics(recipe)?;
@@ -1246,7 +1298,7 @@ pub fn background_work(s: &Session, id: &str, p: &Value) -> Result<Option<SolidW
 
     let work: SolidWork = if cmd == "query.metrics" {
         let (handle, recipe) = metrics_input(s, p)?;
-        if cached_metrics(s, recipe).is_some() {
+        if primitive_metrics(recipe).is_some() || cached_metrics(s, recipe).is_some() {
             return Ok(None);
         }
         let recipe = recipe.clone();

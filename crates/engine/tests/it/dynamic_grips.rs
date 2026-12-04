@@ -77,6 +77,22 @@ fn grips_are_listed_and_dragged_in_one_undo_step() {
 }
 
 #[test]
+fn dynamic_grip_survives_redo_and_reopening() {
+    let (mut s, handle) = session();
+    s.execute("blocks.reference.grip", &json!({"handle":handle.hex(),"node":2,"part":"end","to":[130.4,7]})).unwrap();
+    s.undo().unwrap();
+    assert_eq!(width(&mut s, handle), "36.0000");
+    s.redo().unwrap();
+    assert_eq!(width(&mut s, handle), "30.0000");
+    let bytes = cadcraft_io::write(s.doc().unwrap(), "grip.dxf").unwrap();
+    let doc = cadcraft_io::read(&bytes, "grip.dxf").unwrap();
+    s.open_drawing(doc, "Reopened door", None);
+    assert_eq!(width(&mut s, handle), "30.0000");
+    let grips = s.execute("blocks.reference.grips", &json!({"handle":handle.hex()})).unwrap();
+    assert!(grips.as_array().unwrap().iter().any(|g| g["node"] == 2 && g["part"] == "end"));
+}
+
+#[test]
 fn a_grip_drag_previews_the_reference_and_takes_a_point_or_a_distance() {
     let (mut s, h) = session();
     s.start_dyn_grip(h, 2, GripPart::End).unwrap();

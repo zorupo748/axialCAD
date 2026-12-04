@@ -178,6 +178,8 @@ The logger is `apps/cadcraft/src/logging.rs`; the web build logs to the browser 
 
 ## Drive it from agents, MCP and the CLI
 
+For local MCP clients, open **Tools → MCP…** in the desktop app. The panel configures startup, pairing, permissions and the connection check. [Native MCP setup and migration](docs/native-mcp.md).
+
 ```sh
 # MCP server on stdio, headless:
 cadcraft-cli mcp

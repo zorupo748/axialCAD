@@ -358,7 +358,7 @@ pub fn check(formula: &str) -> std::result::Result<(), &'static str> {
     parse(formula).map(|_| ()).map_err(FormulaError::text)
 }
 
-/// A cell's text as a number: plain numbers, with thousands separators or a percent sign.
+/// Parse a decimal point, optional percent, and validated comma or space thousands groups.
 pub fn number_of(text: &str) -> Option<f64> {
     let t = text.trim();
     if t.is_empty() || t.len() > 64 {
@@ -368,7 +368,21 @@ pub fn number_of(text: &str) -> Option<f64> {
         Some(rest) => (rest.trim_end(), 0.01),
         None => (t, 1.0),
     };
-    let plain: String = t.chars().filter(|c| *c != ',' && *c != ' ').collect();
+    if let Ok(value) = t.parse::<f64>() {
+        return value.is_finite().then_some(value * scale);
+    }
+    let int_end = t.find(['.', 'e', 'E']).unwrap_or(t.len());
+    let (integer, suffix) = t.split_at(int_end);
+    let digits = integer.strip_prefix(['-', '+']).unwrap_or(integer);
+    let separator = if digits.contains(',') { ',' } else { ' ' };
+    let mut groups = digits.split(separator);
+    let first = groups.next()?;
+    let valid = |group: &str| group.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits.contains(separator) || !(1..=3).contains(&first.len()) || !valid(first) || !groups.all(|g| g.len() == 3 && valid(g)) {
+        return None;
+    }
+    let mut plain: String = integer.chars().filter(|&c| c != separator).collect();
+    plain.push_str(suffix);
     plain.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v * scale)
 }
 
@@ -768,5 +782,20 @@ mod tests {
         assert_eq!(shift_refs("=Sum(C1:A1)", Shift::DeleteCol(0)), "=Sum(A1:B1)");
         assert_eq!(shift_refs("=Sum(A5:A2)", Shift::InsertRow(2)), "=Sum(A2:A6)");
         assert_eq!(shift_refs("=Sum(A5:A2)", Shift::InsertRow(9)), "=Sum(A5:A2)");
+    }
+}
+
+#[cfg(test)]
+mod numeric_cells {
+    use super::number_of;
+
+    #[test]
+    fn rejects_ambiguous_groups_and_accepts_explicit_numeric_syntax() {
+        for (text, value) in [(" 10 ", 10.0), ("-1,234.50", -1234.5), ("1 234 567", 1234567.0), ("12.5%", 0.125), ("-4.2e2", -420.0)] {
+            assert_eq!(number_of(text), Some(value), "{text}");
+        }
+        for text in ["10 3", "10,3", "1, 234", "1.2 3", "1,234 567", "abc", "", "NaN", "1e999"] {
+            assert_eq!(number_of(text), None, "{text}");
+        }
     }
 }

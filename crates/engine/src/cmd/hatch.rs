@@ -321,8 +321,8 @@ impl HatchSettings {
         };
         let g = gradient.then(|| Gradient {
             name: str_param(p, "name").and_then(gradient_name).unwrap_or("LINEAR").to_string(),
-            color1: str_param(p, "color1").and_then(Color::parse).unwrap_or(Color::Index(5)),
-            color2: str_param(p, "color2").and_then(Color::parse).unwrap_or(Color::Index(7)),
+            color1: p.get("color1").and_then(super::props::parse_color).unwrap_or(Color::Index(5)),
+            color2: p.get("color2").and_then(super::props::parse_color).unwrap_or(Color::Index(7)),
             angle: f64_or(p, "angle", 0.0).to_radians(),
             centered: bool_or(p, "centered", true),
         });

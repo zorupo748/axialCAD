@@ -92,7 +92,7 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
         o.insert("annotative".into(), json!(cadcraft_doc::is_annotative(e)));
         o.insert("annotativeScales".into(), json!(e.common.anno_scales.iter().map(|s| s.name.clone()).collect::<Vec<_>>()));
     }
-    let geo = serde_json::to_value(&e.kind).unwrap_or(Value::Null);
+    let geo = entity_geometry(d, e);
     if let (Some(o), Some(g)) = (v.as_object_mut(), geo.as_object()) {
         o.insert("geometry".into(), Value::Object(g.clone()));
         let b = cadcraft_doc::entity_bounds(d, e, 0);
@@ -151,7 +151,17 @@ fn run_get(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "count": ents.len(), "objects": ents }))
 }
 
-fn parse_color(v: &Value) -> Option<Color> {
+pub(super) fn entity_geometry(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) -> Value {
+    let mut geometry = serde_json::to_value(&e.kind).unwrap_or(Value::Null);
+    if let EntityKind::Dimension(dim) = &e.kind
+        && let Some(fields) = geometry.as_object_mut()
+    {
+        fields.insert("measurement".into(), json!(cadcraft_render::dimension_in(d, dim).measurement));
+    }
+    geometry
+}
+
+pub(super) fn parse_color(v: &Value) -> Option<Color> {
     v.as_str().and_then(Color::parse).or_else(|| v.as_i64().and_then(|i| i16::try_from(i).ok()).map(Color::from_aci))
 }
 
