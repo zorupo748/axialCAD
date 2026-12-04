@@ -529,8 +529,9 @@ fn main() -> eframe::Result {
                 app.set_wgpu(rs, eframe::egui_wgpu::depth_format_from_bits(24, STENCIL_BITS));
             }
             if let Some(port) = control_port {
-                let rx = control_server::start(port, cc.egui_ctx.clone());
-                app = app.with_control(rx);
+                let wake = control_wake(cc);
+                let rx = control_server::start(port, wake.clone());
+                app = app.with_control(rx, wake);
             }
             apply_startup(&mut app, sample, control_port, &files);
             let ctx = cc.egui_ctx.clone();
@@ -549,6 +550,24 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+fn control_wake(cc: &eframe::CreationContext<'_>) -> cadcraft_ui_egui::control::ControlWake {
+    let ctx = cc.egui_ctx.clone();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let window = cc.winit_window().map(std::sync::Arc::downgrade);
+    std::sync::Arc::new(move || {
+        // Wayland may withhold frame callbacks for an idle/occluded surface. Dispatch
+        // control work even when ordinary repaints are waiting for the compositor.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(window) = window.as_ref().and_then(std::sync::Weak::upgrade) {
+            use winit::platform::wayland::WindowExtWayland;
+            if window.request_redraw_without_frame_callback() {
+                return;
+            }
+        }
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    })
 }
 
 /// Apply startup file opening and initial drawing creation according to CLI options.

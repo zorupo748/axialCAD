@@ -491,14 +491,19 @@ impl<T: 'static> EventLoop<T> {
                 let mut window =
                     state.windows.get_mut().get_mut(window_id).unwrap().lock().unwrap();
 
-                if window.frame_callback_state() == FrameCallbackState::Requested {
+                let requests = window_requests.get(window_id).unwrap();
+                let forced = requests.redraw_without_frame_callback.swap(false, Ordering::AcqRel);
+                let awaiting_frame = window.frame_callback_state() == FrameCallbackState::Requested;
+                if awaiting_frame && !forced {
                     return None;
                 }
 
-                // Reset the frame callbacks state.
-                window.frame_callback_reset();
-                let mut redraw_requested =
-                    window_requests.get(window_id).unwrap().take_redraw_requested();
+                // Keep tracking an outstanding callback when dispatching a forced redraw.
+                if !awaiting_frame {
+                    window.frame_callback_reset();
+                }
+                let requested = requests.take_redraw_requested();
+                let mut redraw_requested = forced || requested;
 
                 // Redraw the frame while at it.
                 redraw_requested |= window.refresh_frame();

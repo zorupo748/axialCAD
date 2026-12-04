@@ -289,7 +289,9 @@ pub struct CadApp {
     /// Whether any drawing finished opening successfully while LISP routines were pending.
     pub opened_while_pending: bool,
     pub integrated_titlebar: bool,
-    control_rx: Option<Receiver<ControlRequest>>,
+    control_rx: Option<(Receiver<ControlRequest>, control::ControlWake)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    control_solid: Option<control::SolidJob>,
     pending_shots: Vec<(u64, Option<String>, std::sync::mpsc::Sender<Value>, f64)>,
     queued_shots: Vec<(u64, f64, u32)>,
     shot_token: u64,
@@ -352,6 +354,8 @@ impl CadApp {
             opened_while_pending: false,
             integrated_titlebar: false,
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            control_solid: None,
             pending_shots: Vec::new(),
             queued_shots: Vec::new(),
             shot_token: 0,
@@ -395,8 +399,8 @@ impl CadApp {
         self.canvas.gpu_device = Some(rs.device.clone());
     }
 
-    pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {
-        self.control_rx = Some(rx);
+    pub fn with_control(mut self, rx: Receiver<ControlRequest>, wake: control::ControlWake) -> Self {
+        self.control_rx = Some((rx, wake));
         self
     }
 
@@ -1086,10 +1090,28 @@ impl CadApp {
     }
 
     fn drain_control(&mut self, ctx: &egui::Context) {
-        let Some(rx) = self.control_rx.take() else { return };
-        while let Ok(req) = rx.try_recv() {
+        let Some((rx, wake)) = self.control_rx.take() else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.finish_control_solid();
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = std::time::Instant::now();
+        const MAX_REQUESTS_PER_FRAME: usize = 16;
+        for index in 0..MAX_REQUESTS_PER_FRAME {
+            #[cfg(not(target_arch = "wasm32"))]
+            if index != 0 && started.elapsed() >= std::time::Duration::from_millis(4) {
+                wake();
+                break;
+            }
+            let Ok(req) = rx.try_recv() else { break };
+            if index + 1 == MAX_REQUESTS_PER_FRAME {
+                wake();
+            }
             // Timed out while queued: the client was told it did not run (#345).
             if !req.begin() {
+                continue;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if control::start_solid(self, &wake, &req) {
                 continue;
             }
             let reply = req.reply.clone();
@@ -1104,9 +1126,9 @@ impl CadApp {
                     self.pending_shots.push((token, path, reply, now_ms() + 8000.0));
                 }
             }
-            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
-        self.control_rx = Some(rx);
+        self.control_rx = Some((rx, wake));
     }
 
     fn issue_screenshots(&mut self, ctx: &egui::Context) {

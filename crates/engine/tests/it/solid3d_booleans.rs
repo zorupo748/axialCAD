@@ -694,3 +694,44 @@ fn test_autocad_standard_commands_dispatch_to_solids_and_reject_mixed() {
     let msg = err_mixed.unwrap_err().to_string();
     assert!(msg.contains("Cannot combine solids with regions"), "expected clear message: {msg}");
 }
+
+#[test]
+fn background_subtraction_commits_one_undo_step_and_reuses_metrics() {
+    let mut session = Session::new();
+    let box_result = session.execute("solid.box", &json!({"size": [60, 40, 5]})).unwrap();
+    let cylinder = session.execute("solid.cylinder", &json!({"center": [30, 20, -1], "radius": 5, "height": 7})).unwrap();
+    let params = json!({"target": box_result["handle"], "tool": cylinder["handle"], "delete_operands": true});
+    let work = cadcraft_engine::cmd::solids::background_work(&session, "solid.subtract", &params).unwrap().unwrap();
+    let worker = std::thread::spawn(work);
+
+    session.execute("view.set", &json!({"center": [25, 30], "height": 100})).unwrap();
+    assert_eq!(session.doc().unwrap().entity_count(), 2);
+
+    let result = worker.join().unwrap().unwrap()(&mut session).unwrap();
+    assert_eq!(session.doc().unwrap().entity_count(), 1);
+    let query = json!({"handle": result["handle"]});
+    assert!(cadcraft_engine::cmd::solids::background_work(&session, "query.metrics", &query).unwrap().is_none());
+    let metrics = session.execute("query.metrics", &query).unwrap();
+    let expected = 12_000.0 - 125.0 * std::f64::consts::PI;
+    assert!((metrics["volume"].as_f64().unwrap() - expected).abs() < 5.0);
+
+    session.execute("undo", &json!({})).unwrap();
+    assert_eq!(session.doc().unwrap().entity_count(), 2);
+    session.execute("redo", &json!({})).unwrap();
+    assert_eq!(session.doc().unwrap().entity_count(), 1);
+    assert_eq!(session.execute("query.metrics", &query).unwrap(), metrics);
+}
+
+#[test]
+fn background_commit_refuses_a_changed_drawing() {
+    let mut session = Session::new();
+    let (target, tool) = create_test_boxes(&mut session);
+    let params = json!({"target": target, "tool": tool, "delete_operands": true});
+    let work = cadcraft_engine::cmd::solids::background_work(&session, "solid.subtract", &params).unwrap().unwrap();
+    let commit = work().unwrap();
+    session.execute("point", &json!({"at": [0, 0]})).unwrap();
+    let undo = session.state().unwrap().undo.len();
+    assert!(commit(&mut session).unwrap_err().to_string().contains("drawing changed"));
+    assert_eq!(session.doc().unwrap().entity_count(), 3);
+    assert_eq!(session.state().unwrap().undo.len(), undo);
+}

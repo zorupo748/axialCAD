@@ -632,28 +632,75 @@ fn run_query_solid(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
+#[derive(Clone, Copy)]
+pub(crate) struct SolidMetrics {
+    volume: f64,
+    bbox: Bounds3,
+    boundaries: usize,
+}
+
+impl SolidMetrics {
+    fn new(solid: &BrepSolid, mesh: &TriangleMesh) -> Self {
+        Self { volume: mesh.signed_volume().abs(), bbox: mesh.bounding_box(), boundaries: solid.boundaries_count() }
+    }
+
+    fn reply(self, handle: Handle) -> Value {
+        json!({
+            "status": "ok",
+            "handle": handle.hex(),
+            "volume": self.volume,
+            "bbox": bbox_to_json(&self.bbox),
+            "boundaries": self.boundaries,
+        })
+    }
+}
+
+fn metrics_mesh(solid: &BrepSolid) -> std::result::Result<TriangleMesh, cadcraft_brep::BrepError> {
+    solid.triangulate(0.02).or_else(|_| solid.triangulate(0.1)).or_else(|_| solid.triangulate(0.25))
+}
+
+fn metrics_input<'a>(s: &'a Session, p: &Value) -> Result<(Handle, &'a Recipe)> {
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("query.metrics", "`handle` is required"))?;
+    let recipe = solid_recipe(s, "query.metrics", handle)?;
+    Ok((handle, recipe))
+}
 
-    let doc = s.doc()?;
-    let ent = doc.entity(handle).ok_or_else(|| bad("query.metrics", format!("entity {handle:?} not found")))?;
+fn solid_recipe<'a>(s: &'a Session, cmd: &'static str, handle: Handle) -> Result<&'a Recipe> {
+    let ent = s.doc()?.entity(handle).ok_or_else(|| bad(cmd, format!("entity {handle:?} not found")))?;
     let EntityKind::Solid3d(solid) = &ent.kind else {
-        return Err(bad("query.metrics", format!("entity {handle:?} is not a 3D Solid")));
+        return Err(bad(cmd, format!("entity {handle:?} is not a 3D Solid")));
     };
+    Ok(&solid.recipe)
+}
 
-    let evaluated = BrepSolid::evaluate_recipe(&solid.recipe).map_err(|e| bad("query.metrics", format!("failed to evaluate solid: {e}")))?;
+fn cached_metrics(s: &Session, recipe: &Recipe) -> Option<SolidMetrics> {
+    s.solid_metrics.iter().find_map(|(cached, metrics)| (cached == recipe).then_some(*metrics))
+}
 
-    let volume = evaluated.volume().map_err(|e| bad("query.metrics", format!("failed volume calculation: {e}")))?;
-    let bbox = evaluated.bounding_box();
-    let boundaries = evaluated.boundaries_count();
+fn remember_metrics(s: &mut Session, recipe: Recipe, metrics: SolidMetrics) {
+    // Limit both the number of entries and the number of features in each cached recipe.
+    if recipe.features.len() <= 16 && !recipe.features.iter().any(|f| matches!(f.op, FeatureOp::Extrusion { .. })) {
+        if s.solid_metrics.len() == 8 {
+            s.solid_metrics.remove(0);
+        }
+        s.solid_metrics.push((recipe, metrics));
+    }
+}
 
-    Ok(json!({
-        "status": "ok",
-        "handle": handle.hex(),
-        "volume": volume,
-        "bbox": bbox_to_json(&bbox),
-        "boundaries": boundaries
-    }))
+fn calculate_metrics(recipe: &Recipe) -> Result<SolidMetrics> {
+    let solid = BrepSolid::evaluate_recipe(recipe).map_err(|e| bad("query.metrics", format!("failed to evaluate solid: {e}")))?;
+    let mesh = metrics_mesh(&solid).map_err(|e| bad("query.metrics", format!("failed volume calculation: {e}")))?;
+    Ok(SolidMetrics::new(&solid, &mesh))
+}
+
+fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
+    let (handle, recipe) = metrics_input(s, p)?;
+    if let Some(metrics) = cached_metrics(s, recipe) {
+        return Ok(metrics.reply(handle));
+    }
+    let metrics = calculate_metrics(recipe)?;
+    remember_metrics(s, recipe.clone(), metrics);
+    Ok(metrics.reply(handle))
 }
 
 const DEFAULT_STL_TOLERANCE_MM: f64 = 0.05;
@@ -1099,36 +1146,36 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
     Ok(combined)
 }
 
-fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKind) -> Result<Value> {
-    let params = parse_boolean_params(cmd, p)?;
+fn boolean_recipe(s: &Session, params: &BooleanParams, cmd: &'static str, kind: BooleanKind) -> Result<Recipe> {
+    let target = solid_recipe(s, cmd, params.target)?;
+    let tool = solid_recipe(s, cmd, params.tool)?;
+    merge_recipes_for_boolean(cmd, target, tool, kind, params.oversized)
+}
 
-    let (target_recipe, tool_recipe) = {
-        let doc = s.doc()?;
-        let target_ent = doc.entity(params.target).ok_or_else(|| bad(cmd, format!("target entity with handle {} not found", params.target.hex())))?;
-        let EntityKind::Solid3d(target_solid) = &target_ent.kind else {
-            return Err(bad(cmd, format!("target entity with handle {} is not a 3D Solid", params.target.hex())));
-        };
-
-        let tool_ent = doc.entity(params.tool).ok_or_else(|| bad(cmd, format!("tool entity with handle {} not found", params.tool.hex())))?;
-        let EntityKind::Solid3d(tool_solid) = &tool_ent.kind else {
-            return Err(bad(cmd, format!("tool entity with handle {} is not a 3D Solid", params.tool.hex())));
-        };
-
-        (target_solid.recipe.clone(), tool_solid.recipe.clone())
-    };
-
-    let combined_recipe = merge_recipes_for_boolean(cmd, &target_recipe, &tool_recipe, kind, params.oversized)?;
-
-    let evaluated = BrepSolid::evaluate_recipe(&combined_recipe).map_err(|e| bad(cmd, format!("boolean evaluation failed: {e}")))?;
-
+fn evaluate_boolean(cmd: &'static str, recipe: Recipe) -> Result<(Solid3d, Option<SolidMetrics>)> {
+    let evaluated = BrepSolid::evaluate_recipe(&recipe).map_err(|e| bad(cmd, format!("boolean evaluation failed: {e}")))?;
     if evaluated.is_empty() {
         return Err(bad(cmd, "boolean operation produced an empty solid (no common volume)"));
     }
-
+    if let Ok(mesh) = evaluated.triangulate(0.02) {
+        let metrics = SolidMetrics::new(&evaluated, &mesh);
+        return Ok((Solid3d::with_faces(recipe, metrics.bbox, mesh.to_face3d_mesh()), Some(metrics)));
+    }
     let bbox = evaluated.bounding_box();
     let faces = evaluated.to_face3d_mesh(0.05).unwrap_or_default();
+    Ok((Solid3d::with_faces(recipe, bbox, faces), None))
+}
 
-    let solid = Solid3d::with_faces(combined_recipe, bbox, faces);
+fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKind) -> Result<Value> {
+    let params = parse_boolean_params(cmd, p)?;
+    let recipe = boolean_recipe(s, &params, cmd, kind)?;
+    let (solid, metrics) = evaluate_boolean(cmd, recipe)?;
+    apply_boolean(s, params, cmd, solid, metrics)
+}
+
+fn apply_boolean(s: &mut Session, params: BooleanParams, cmd: &'static str, solid: Solid3d, metrics: Option<SolidMetrics>) -> Result<Value> {
+    let bbox = solid.bbox;
+    let cache = metrics.map(|metrics| (solid.recipe.clone(), metrics));
 
     // Snapshot document before modifying to guarantee complete atomicity on any mutation failure
     let doc_backup = s.doc()?.clone();
@@ -1151,6 +1198,9 @@ fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKi
         }
     }
 
+    if let Some((recipe, metrics)) = cache {
+        remember_metrics(s, recipe, metrics);
+    }
     let mut resp = json!({
         "status": "ok",
         "handle": handle.hex(),
@@ -1163,6 +1213,72 @@ fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKi
     }
 
     Ok(resp)
+}
+
+/// A solid calculation whose inputs are captured on the session thread and whose result is
+/// committed through the normal command transaction on that same thread.
+pub type SolidWork = Box<dyn FnOnce() -> Result<SolidCommit> + Send>;
+pub type SolidCommit = Box<dyn FnOnce(&mut Session) -> Result<Value> + Send>;
+
+/// Return background work for the expensive programmatic solid commands. Cached inquiries
+/// are cheap enough to go through the ordinary dispatch path.
+pub fn background_work(s: &Session, id: &str, p: &Value) -> Result<Option<SolidWork>> {
+    let cmd = match id.to_ascii_lowercase().as_str() {
+        "solid.union" => "solid.union",
+        "solid.subtract" => "solid.subtract",
+        "solid.intersect" => "solid.intersect",
+        "query.metrics" => "query.metrics",
+        _ => return Ok(None),
+    };
+    s.programmatic_command(cmd)?;
+    let state = s.state()?;
+    let uid = state.uid;
+    let space = s.space();
+    let drawing = state.doc.clone();
+
+    let check_context = move |s: &Session| -> Result<()> {
+        let state = s.state()?;
+        if uid != state.uid || space != s.space() || !std::sync::Arc::ptr_eq(&drawing, &state.doc) {
+            return Err(bad(cmd, "drawing changed during calculation; no result applied"));
+        }
+        Ok(())
+    };
+
+    let work: SolidWork = if cmd == "query.metrics" {
+        let (handle, recipe) = metrics_input(s, p)?;
+        if cached_metrics(s, recipe).is_some() {
+            return Ok(None);
+        }
+        let recipe = recipe.clone();
+        Box::new(move || {
+            let metrics = calculate_metrics(&recipe)?;
+            Ok(Box::new(move |s| {
+                check_context(s)?;
+                let spec = s.programmatic_command(cmd)?;
+                s.execute_command(spec, |s| {
+                    remember_metrics(s, recipe, metrics);
+                    Ok(metrics.reply(handle))
+                })
+            }))
+        })
+    } else {
+        let kind = match cmd {
+            "solid.union" => BooleanKind::Union,
+            "solid.subtract" => BooleanKind::Difference,
+            _ => BooleanKind::Intersection,
+        };
+        let params = parse_boolean_params(cmd, p)?;
+        let recipe = boolean_recipe(s, &params, cmd, kind)?;
+        Box::new(move || {
+            let (solid, metrics) = evaluate_boolean(cmd, recipe)?;
+            Ok(Box::new(move |s| {
+                check_context(s)?;
+                let spec = s.programmatic_command(cmd)?;
+                s.execute_command(spec, |s| apply_boolean(s, params, cmd, solid, metrics))
+            }))
+        })
+    };
+    Ok(Some(work))
 }
 
 fn run_union(s: &mut Session, p: &Value) -> Result<Value> {

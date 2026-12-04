@@ -706,6 +706,7 @@ impl Default for MLeaderOptions {
 
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
+    solid_metrics: Vec<(cadcraft_doc::Recipe, cmd::solids::SolidMetrics)>,
     pub docs: Vec<DocState>,
     pub active: usize,
     pub settings: Settings,
@@ -823,6 +824,7 @@ impl Session {
     /// A session with no open drawing (the Start tab).
     pub fn empty() -> Self {
         Session {
+            solid_metrics: Vec::new(),
             docs: Vec::new(),
             active: 0,
             settings: Settings::default(),
@@ -1336,6 +1338,11 @@ impl Session {
 
     /// Run a command with JSON parameters (no dialogs). Records undo when the drawing changes.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let spec = self.programmatic_command(id)?;
+        self.execute_command(spec, |session| (spec.run)(session, params))
+    }
+
+    fn programmatic_command(&self, id: &str) -> Result<&'static CommandSpec> {
         let id_lower = id.to_ascii_lowercase();
         let real_id = if find_command(&id_lower).is_some() { id_lower } else { cmd::resolve_alias(&id_lower) };
         if self.in_script
@@ -1348,10 +1355,13 @@ impl Session {
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
+        Ok(spec)
+    }
+
+    fn execute_command(&mut self, spec: &CommandSpec, run: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
-        let run = spec.run;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self, params)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self)));
         let result = match result {
             Ok(r) => r,
             Err(p) => {
@@ -1365,7 +1375,7 @@ impl Session {
                     st.doc = doc.clone();
                     st.selection = sel.clone();
                 }
-                return Err(EngineError::Internal(id.into(), msg));
+                return Err(EngineError::Internal(spec.id.into(), msg));
             }
         };
         let violation = before.as_ref().and_then(|b| cmd::blocks::refedit::after_command(self, &b.0, spec.id));

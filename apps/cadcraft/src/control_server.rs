@@ -7,14 +7,14 @@
 //! ([`Limits`]): simultaneous connections, request line length, queued requests, and how long a
 //! socket may sit idle or blocked on a write.
 
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
-use cadcraft_ui_egui::ControlRequest;
+use cadcraft_ui_egui::{ControlRequest, control::ControlWake};
 use serde_json::{Value, json};
 
 /// Resource bounds for the control server.
@@ -50,7 +50,7 @@ impl Default for Limits {
 
 /// Start the loopback server with a fresh session token and a bounded request queue.
 /// Binding or token-issuance failure returns a disconnected receiver.
-pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
+pub fn start(port: u16, wake: ControlWake) -> Receiver<ControlRequest> {
     match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => {
             // Loopback TCP cannot tell local users apart, so issue an unguessable per-session
@@ -67,7 +67,7 @@ pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
             if let Ok(path) = cadcraft_mcp::control_token::token_path(port) {
                 log::info!("control server listening on 127.0.0.1:{port} (token in {})", path.display());
             }
-            serve_listener(l, Limits::default(), ctx, token)
+            serve_listener(l, Limits::default(), wake, token)
         }
         Err(e) => {
             log::error!("control server failed to bind 127.0.0.1:{port}: {e}");
@@ -87,9 +87,9 @@ fn accepted<T>(incoming: impl Iterator<Item = std::io::Result<T>>, mut wait: imp
 }
 
 /// Accept connections on `listener` under `limits`; requests arrive on the returned receiver.
-fn serve_listener(listener: TcpListener, limits: Limits, ctx: egui::Context, token: Arc<String>) -> Receiver<ControlRequest> {
+fn serve_listener(listener: TcpListener, limits: Limits, wake: ControlWake, token: Arc<String>) -> Receiver<ControlRequest> {
     let (tx, rx) = sync_channel::<ControlRequest>(limits.queue.max(1));
-    std::thread::spawn(move || accept_loop(listener, tx, ctx, limits, token));
+    std::thread::spawn(move || accept_loop(listener, tx, wake, limits, token));
     rx
 }
 
@@ -104,7 +104,7 @@ impl Drop for Slot {
 }
 
 /// Accept clients within the connection limit and give each worker the same session token.
-fn accept_loop(listener: TcpListener, tx: SyncSender<ControlRequest>, ctx: egui::Context, limits: Limits, token: Arc<String>) {
+fn accept_loop(listener: TcpListener, tx: SyncSender<ControlRequest>, wake: ControlWake, limits: Limits, token: Arc<String>) {
     let open = Arc::new(AtomicUsize::new(0));
     for mut stream in accepted(listener.incoming(), || std::thread::sleep(ACCEPT_RETRY)) {
         let _ = stream.set_write_timeout(Some(limits.write_timeout));
@@ -115,11 +115,11 @@ fn accept_loop(listener: TcpListener, tx: SyncSender<ControlRequest>, ctx: egui:
         }
         let slot = Slot(Arc::clone(&open));
         let tx = tx.clone();
-        let ctx = ctx.clone();
+        let wake = Arc::clone(&wake);
         let token = Arc::clone(&token);
         let _ = std::thread::Builder::new().spawn(move || {
             let _slot = slot;
-            serve(stream, &tx, &ctx, limits, &token);
+            serve(stream, &tx, &wake, limits, &token);
         });
     }
 }
@@ -204,12 +204,15 @@ fn is_http_request_line(text: &str) -> bool {
 
 /// Serve bounded JSON lines, authenticating each request before enqueueing it for the UI.
 /// Invalid credentials close the connection; queue and reply limits report whether a request ran.
-fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context, limits: Limits, token: &str) {
-    if stream.set_read_timeout(Some(limits.idle_timeout)).is_err() || stream.set_write_timeout(Some(limits.write_timeout)).is_err() {
+fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, wake: &ControlWake, limits: Limits, token: &str) {
+    if stream.set_nodelay(true).is_err()
+        || stream.set_read_timeout(Some(limits.idle_timeout)).is_err()
+        || stream.set_write_timeout(Some(limits.write_timeout)).is_err()
+    {
         return;
     }
     let Ok(read) = stream.try_clone() else { return };
-    let mut out = stream;
+    let mut out = BufWriter::new(stream);
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
     loop {
@@ -234,10 +237,11 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
                         let _ = writeln!(out, "{r}");
                         break;
                     }
-                    let (req, pending) = ControlRequest::new(method, params);
+                    let received = std::time::Instant::now();
+                    let (req, pending) = ControlRequest::new(method.as_str(), params);
                     let mut r = match tx.try_send(req) {
                         Ok(()) => {
-                            ctx.request_repaint();
+                            wake();
                             // On timeout the request is cancelled if the app hasn't started it, and
                             // the reply's `state` says whether it can still have run.
                             pending.wait(limits.reply_timeout)
@@ -245,10 +249,11 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
                         Err(TrySendError::Full(_)) => json!({"ok": false, "error": "busy: too many queued requests", "state": "not-run"}),
                         Err(TrySendError::Disconnected(_)) => break,
                     };
+                    log::trace!("control {method:?} finished waiting after {:?} (state: {})", received.elapsed(), r["state"]);
                     if let Some(o) = r.as_object_mut() {
                         o.insert("id".into(), id);
                     }
-                    if writeln!(out, "{r}").is_err() {
+                    if writeln!(out, "{r}").and_then(|()| out.flush()).is_err() {
                         break;
                     }
                     continue;
@@ -317,7 +322,7 @@ mod tests {
     fn serve_with(limits: Limits) -> (std::net::SocketAddr, Receiver<ControlRequest>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        (addr, serve_listener(listener, limits, egui::Context::default(), Arc::new(TEST_TOKEN.to_string())))
+        (addr, serve_listener(listener, limits, Arc::new(|| {}), Arc::new(TEST_TOKEN.to_string())))
     }
 
     /// The control server on a loopback port, with a stand-in UI that echoes each method.
@@ -412,6 +417,26 @@ mod tests {
         assert_eq!((busy["id"].as_i64(), busy["state"].as_str()), (Some(2), Some("not-run")), "{busy}");
         assert_eq!(first.join().unwrap()[0]["state"], "not-run");
         drop(rx);
+    }
+
+    #[test]
+    fn expired_queued_request_never_starts() {
+        let (addr, rx) = serve_with(short());
+        let client = std::thread::spawn(move || exchange(addr, req_line(1, "engine.execute").as_bytes()));
+        let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(client.join().unwrap()[0]["state"], "not-run");
+        assert!(!request.begin());
+    }
+
+    #[test]
+    fn expired_started_request_is_not_enqueued_again() {
+        let (addr, rx) = serve_with(short());
+        let client = std::thread::spawn(move || exchange(addr, req_line(1, "engine.execute").as_bytes()));
+        let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(request.begin());
+        assert_eq!(client.join().unwrap()[0]["state"], "may-have-run");
+        assert!(request.reply.send(json!({"ok": true})).is_err());
+        assert!(rx.try_recv().is_err());
     }
 
     /// Replies on one authenticated connection preserve the ID of each request.

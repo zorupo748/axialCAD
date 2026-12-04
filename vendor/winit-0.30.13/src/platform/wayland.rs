@@ -121,6 +121,12 @@ pub enum WaylandPointerGesture {
 ///
 /// [`Window`]: crate::window::Window
 pub trait WindowExtWayland {
+    /// Deliver one redraw event even if the compositor has not sent the previous frame callback.
+    ///
+    /// Use for work that must be dispatched by the event loop even on a throttled surface.
+    /// Returns false for an X11 window. Ordinary redraw requests still follow frame callbacks.
+    fn request_redraw_without_frame_callback(&self) -> bool;
+
     /// Returns `xdg_toplevel` of the window or [`None`] if the window is X11 window.
     fn xdg_toplevel(&self) -> Option<NonNull<c_void>>;
 
@@ -132,6 +138,18 @@ pub trait WindowExtWayland {
 }
 
 impl WindowExtWayland for Window {
+    fn request_redraw_without_frame_callback(&self) -> bool {
+        match &self.window {
+            #[cfg(x11_platform)]
+            crate::platform_impl::Window::X(_) => false,
+            #[cfg(wayland_platform)]
+            crate::platform_impl::Window::Wayland(window) => {
+                window.request_redraw_without_frame_callback();
+                true
+            },
+        }
+    }
+
     #[inline]
     fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
         #[allow(clippy::single_match)]

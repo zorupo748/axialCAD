@@ -189,6 +189,7 @@ impl Window {
 
         let window_requests = WindowRequests {
             redraw_requested: AtomicBool::new(true),
+            redraw_without_frame_callback: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         };
         let window_requests = Arc::new(window_requests);
@@ -301,6 +302,12 @@ impl Window {
             .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
         {
+            self.event_loop_awakener.ping();
+        }
+    }
+
+    pub fn request_redraw_without_frame_callback(&self) {
+        if !self.window_requests.redraw_without_frame_callback.swap(true, Ordering::AcqRel) {
             self.event_loop_awakener.ping();
         }
     }
@@ -738,6 +745,7 @@ pub struct WindowRequests {
 
     /// Redraw Requested.
     pub redraw_requested: AtomicBool,
+    pub redraw_without_frame_callback: AtomicBool,
 }
 
 impl WindowRequests {

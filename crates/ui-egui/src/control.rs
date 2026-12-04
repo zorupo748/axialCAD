@@ -32,12 +32,15 @@ use serde_json::{Value, json};
 use crate::CadApp;
 
 pub type ControlResponse = Value;
+pub type ControlWake = Arc<dyn Fn() + Send + Sync>;
 
 pub struct ControlRequest {
     pub method: String,
     pub params: Value,
     pub reply: Sender<ControlResponse>,
     state: Arc<AtomicU8>,
+    #[cfg(not(target_arch = "wasm32"))]
+    queued_at: std::time::Instant,
 }
 
 /// [`ControlRequest`] states, shared by the app and the transport waiting for the reply.
@@ -49,14 +52,27 @@ impl ControlRequest {
     pub fn new(method: impl Into<String>, params: Value) -> (Self, PendingReply) {
         let (tx, rx) = std::sync::mpsc::channel();
         let state = Arc::new(AtomicU8::new(QUEUED));
-        (Self { method: method.into(), params, reply: tx, state: state.clone() }, PendingReply { rx, state })
+        (
+            Self {
+                method: method.into(),
+                params,
+                reply: tx,
+                state: state.clone(),
+                #[cfg(not(target_arch = "wasm32"))]
+                queued_at: std::time::Instant::now(),
+            },
+            PendingReply { rx, state },
+        )
     }
 
     /// Mark the request as started. False when the transport already gave up on it
     /// ([`PendingReply::wait`] timed out): the app must then skip it, since the client was told it
     /// did not run and may send it again.
     pub fn begin(&self) -> bool {
-        self.state.compare_exchange(QUEUED, STARTED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        let started = self.state.compare_exchange(QUEUED, STARTED, Ordering::AcqRel, Ordering::Acquire).is_ok();
+        #[cfg(not(target_arch = "wasm32"))]
+        log::trace!("control {:?} left queue after {:?} (started: {started})", self.method, self.queued_at.elapsed());
+        started
     }
 }
 
@@ -83,6 +99,74 @@ impl PendingReply {
         }
         // Started: a reply that arrived just now still counts.
         self.rx.try_recv().unwrap_or_else(|_| json!({"ok": false, "error": "timeout", "state": "may-have-run"}))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct SolidJob {
+    result: Receiver<cadcraft_engine::Result<cadcraft_engine::cmd::solids::SolidCommit>>,
+    reply: Sender<ControlResponse>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start_solid(app: &mut CadApp, wake: &ControlWake, req: &ControlRequest) -> bool {
+    if !matches!(req.method.as_str(), "engine.execute" | "command") {
+        return false;
+    }
+    let Some(command) = req.params.get("command").and_then(Value::as_str).or_else(|| req.params.get("id").and_then(Value::as_str)) else {
+        return false;
+    };
+    let params = req.params.get("params").unwrap_or(&Value::Null);
+    let work = match cadcraft_engine::cmd::solids::background_work(&app.session, command, params) {
+        Ok(Some(work)) => work,
+        Ok(None) => return false,
+        Err(error) => {
+            send_solid_reply(app, &req.reply, Err(error.to_string()));
+            return true;
+        }
+    };
+    if app.control_solid.is_some() {
+        let _ = req.reply.send(json!({"ok": false, "error": "busy: a solid calculation is already running"}));
+        return true;
+    }
+    let (tx, result) = std::sync::mpsc::channel();
+    let wake = Arc::clone(wake);
+    let command = command.to_owned();
+    match std::thread::Builder::new().name("cadcraft-solid".into()).spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+            .unwrap_or_else(|_| Err(cadcraft_engine::EngineError::Internal(command, "solid calculation panicked".into())));
+        let _ = tx.send(result);
+        wake();
+    }) {
+        Ok(_) => app.control_solid = Some(SolidJob { result, reply: req.reply.clone() }),
+        Err(error) => send_solid_reply(app, &req.reply, Err(error.to_string())),
+    }
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CadApp {
+    pub(crate) fn finish_control_solid(&mut self) {
+        let Some(job) = self.control_solid.take() else { return };
+        let result = match job.result.try_recv() {
+            Ok(result) => result.and_then(|commit| commit(&mut self.session)).map_err(|error| error.to_string()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("solid calculation stopped without a result".into()),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.control_solid = Some(job);
+                return;
+            }
+        };
+        send_solid_reply(self, &job.reply, result);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn send_solid_reply(app: &mut CadApp, reply: &Sender<ControlResponse>, result: Result<Value, String>) {
+    if let Err(error) = &result {
+        app.session.echo(error.clone());
+    }
+    if let Outcome::Done(value) = wrap(result) {
+        let _ = reply.send(value);
     }
 }
 
