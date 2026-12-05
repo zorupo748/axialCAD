@@ -123,6 +123,24 @@ impl CubeFace {
         }
     }
 
+    fn face_abbreviation(self) -> String {
+        let faces = [Self::ZPositive, Self::ZNegative, Self::YNegative, Self::YPositive, Self::XPositive, Self::XNegative];
+        let mut used = Vec::new();
+        for face in faces {
+            let label = face.label();
+            let abbreviation = label
+                .char_indices()
+                .map(|(i, ch)| &label[..i + ch.len_utf8()])
+                .find(|candidate| !used.contains(&candidate.to_lowercase()))
+                .unwrap_or(&label);
+            if face == self {
+                return abbreviation.to_owned();
+            }
+            used.push(abbreviation.to_lowercase());
+        }
+        String::new()
+    }
+
     fn ring_abbreviation(self) -> String {
         let horizontal_faces = [Self::YPositive, Self::YNegative, Self::XPositive, Self::XNegative];
         let labels: Vec<String> = horizontal_faces.iter().map(|f| f.label()).collect();
@@ -512,9 +530,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
         p.add(egui::Shape::convex_polygon(face.points.to_vec(), back_fill, back_stroke));
     }
 
-    // 2. Miniature wireframe model
+    // 2. Live model preview
     if app.ui.show_viewcube_model {
-        paint_wireframe_model(app, ui, &p, l, camera);
+        paint_model(app, ui, &p, l, camera);
     }
 
     // 3. Front faces with transparency (alpha 60..90)
@@ -522,17 +540,19 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     for face in &geometry.faces {
         let facing = face.face.normal().dot(camera.view_dir());
         let shade = if facing.is_finite() { (120.0 + facing.clamp(0.0, 1.0) * 56.0).round() as u8 } else { 120 };
-        let fill = if part == Some(Part::Face(face.face)) { highlight } else { Color32::from_rgba_unmultiplied(shade, shade, shade, 75) };
+        let alpha = if app.ui.show_viewcube_model { 32 } else { 75 };
+        let fill = if part == Some(Part::Face(face.face)) { highlight } else { Color32::from_rgba_unmultiplied(shade, shade, shade, alpha) };
         p.add(egui::Shape::convex_polygon(face.points.to_vec(), fill, Stroke::new(0.7, Color32::from_rgba_unmultiplied(0x35, 0x3a, 0x42, 160))));
         let center = face.points.iter().copied().fold(Pos2::ZERO, |sum, point| sum + point.to_vec2()) / 4.0;
-        // Dimmed face labels so they don't occlude the miniature model
-        p.text(
-            center,
-            egui::Align2::CENTER_CENTER,
-            face.face.label(),
-            egui::FontId::proportional(9.5),
-            Color32::from_rgba_unmultiplied(0x22, 0x27, 0x30, 150),
-        );
+        let edge = face
+            .points
+            .iter()
+            .zip(face.points.iter().cycle().skip(1))
+            .map(|(a, b)| a.lerp(*b, 0.5))
+            .max_by(|a, b| a.distance_sq(l.center).total_cmp(&b.distance_sq(l.center)));
+        let anchor = edge.map_or(center, |point| point.lerp(center, 0.36));
+        let ink = Tokens::get().canvas_ink;
+        p.text(anchor, egui::Align2::CENTER_CENTER, face.face.face_abbreviation(), egui::FontId::proportional(8.0), ink);
     }
     for edge in geometry.edges {
         let midpoint = edge.points[0].lerp(edge.points[1], 0.5);
@@ -636,26 +656,32 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
 }
 
 const MODEL_DEBOUNCE_SECS: f64 = 0.35;
+const MODEL_PROJECTION_INTERVAL_SECS: f64 = 1.0 / 30.0;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 struct ModelCache {
+    document_uid: Option<u64>,
     store: Option<EntityStore>,
-    hidden_layers: Vec<String>,
+    layers: Vec<(String, bool, cadcraft_color::Color)>,
     hidden_objects: BTreeSet<Handle>,
     wireframe: Option<Arc<ViewCubeWireframe>>,
     rebuild_at: Option<f64>,
+    texture: Option<egui::TextureHandle>,
+    drawing: Option<Arc<Drawing>>,
+    projection: Option<(Vec3, Vec3, crate::canvas::Visual3dMode)>,
+    projected_at: f64,
 }
 
 impl ModelCache {
     /// Track the most recently observed input and return the delay until the next check.
     fn update(&mut self, doc: &Drawing, store: &EntityStore, now: f64, is_active: bool) -> Option<f64> {
-        let hidden_layers = doc.layers.iter().filter(|layer| !layer.visible()).map(|layer| &layer.name);
+        let layers = doc.layers.iter().map(|layer| (&layer.name, layer.visible(), layer.color));
         if self.store.as_ref().is_none_or(|observed| !observed.same_as(store))
-            || !hidden_layers.eq(&self.hidden_layers)
+            || !layers.eq(self.layers.iter().map(|(name, visible, color)| (name, *visible, *color)))
             || self.hidden_objects != doc.hidden_objects
         {
             self.store = Some(store.clone());
-            self.hidden_layers = doc.layers.iter().filter(|layer| !layer.visible()).map(|layer| layer.name.clone()).collect();
+            self.layers = doc.layers.iter().map(|layer| (layer.name.clone(), layer.visible(), layer.color)).collect();
             self.hidden_objects.clone_from(&doc.hidden_objects);
             self.rebuild_at = Some(now + MODEL_DEBOUNCE_SECS);
         }
@@ -669,23 +695,51 @@ impl ModelCache {
         }
 
         self.wireframe = Some(Arc::new(ViewCubeWireframe::build(doc, store)));
+        self.projection = None;
         self.rebuild_at = None;
         None
     }
 }
 
-fn paint_wireframe_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: &Layout, camera: OrbitCamera) {
+fn paint_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: &Layout, camera: OrbitCamera) {
     let Ok(st) = app.session.state() else { return };
     let Some(store) = st.doc.space(&cadcraft_doc::Space::Model) else { return };
     let cache_id = ui.id().with("viewcube_model_cache");
     let now = ui.input(|i| i.time);
     let is_active = app.session.is_command_active();
 
-    let (wireframe, wait) = ui.ctx().data_mut(|data| {
+    let mode = crate::canvas::visual_3d_mode(&app.session.settings.vscurrent);
+    let ctx = ui.ctx();
+    let projection = (camera.view_dir(), camera.up_dir(), mode);
+    let (wireframe, mut texture, redraw, wait) = ctx.data_mut(|data| {
         let cache = data.get_temp_mut_or_default::<ModelCache>(cache_id);
+        if cache.document_uid != Some(st.uid) {
+            *cache = ModelCache { document_uid: Some(st.uid), ..ModelCache::default() };
+        }
         let wait = cache.update(&st.doc, store, now, is_active);
-        (cache.wireframe.clone(), wait)
+        if wait.is_none() && cache.projection.is_none() {
+            cache.drawing = Some(st.doc.clone());
+        }
+        let redraw = cache.drawing.as_ref().filter(|_| cache.projection != Some(projection));
+        let delay =
+            if cache.projection.is_some() && redraw.is_some() { (cache.projected_at + MODEL_PROJECTION_INTERVAL_SECS - now).max(0.0) } else { 0.0 };
+        let (redraw, wait) = if delay > 0.0 { (None, Some(wait.map_or(delay, |wait| wait.min(delay)))) } else { (redraw.cloned(), wait) };
+        (cache.wireframe.clone(), cache.texture.clone(), redraw, wait)
     });
+    if let Some(drawing) = redraw {
+        let image = wireframe.as_ref().and_then(|model| model.solid_image(&drawing, camera, mode));
+        match (texture.as_mut(), image) {
+            (Some(current), Some(image)) => current.set(image, egui::TextureOptions::LINEAR),
+            (None, Some(image)) => texture = Some(ctx.load_texture("ViewCube solids", image, egui::TextureOptions::LINEAR)),
+            (_, None) => texture = None,
+        }
+        ctx.data_mut(|data| {
+            let cache = data.get_temp_mut_or_default::<ModelCache>(cache_id);
+            cache.texture = texture.clone();
+            cache.projection = Some(projection);
+            cache.projected_at = now;
+        });
+    }
     if let Some(wait) = wait {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
     }
@@ -698,7 +752,17 @@ fn paint_wireframe_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: 
     let up = camera.up_dir();
     let center = l.center;
 
-    for seg in &wireframe.segments {
+    if let Some(texture) = &texture {
+        p.image(
+            texture.id(),
+            Rect::from_center_size(center, egui::Vec2::splat(l.cube_radius * 3.0)),
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        return;
+    }
+
+    for seg in wireframe.segments.iter().chain(&wireframe.filled_outlines) {
         let pa = seg.a * radius;
         let pb = seg.b * radius;
 
@@ -1593,6 +1657,9 @@ mod tests {
             assert_eq!(CubeFace::XNegative.label(), "Izquierda");
             assert_eq!(CubeFace::ZPositive.label(), "Superior");
             assert_eq!(CubeFace::ZNegative.label(), "Inferior");
+            assert_eq!(CubeFace::ZPositive.face_abbreviation(), "S");
+            assert_eq!(CubeFace::ZNegative.face_abbreviation(), "I");
+            assert_eq!(CubeFace::XNegative.face_abbreviation(), "Iz");
 
             assert_eq!(Part::CompassN.ring_label(), Some("P".into()));
             assert_eq!(Part::CompassS.ring_label(), Some("F".into()));

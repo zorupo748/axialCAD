@@ -1540,7 +1540,7 @@ pub(crate) fn visual_3d_mode(vscurrent: &str) -> Visual3dMode {
     }
 }
 
-fn face_shade(light: Vec3, normal: Vec3, mode: Visual3dMode) -> f32 {
+pub(super) fn face_shade(light: Vec3, normal: Vec3, mode: Visual3dMode) -> f32 {
     let diff = normal.dot(light).abs() as f32;
     let (ambient, span) = match mode {
         Visual3dMode::Conceptual => (0.4, 0.6),
@@ -1551,7 +1551,7 @@ fn face_shade(light: Vec3, normal: Vec3, mode: Visual3dMode) -> f32 {
     ambient + span * diff
 }
 
-fn shade_rgb(color: [u8; 3], factor: f32, mode: Visual3dMode) -> [u8; 3] {
+pub(super) fn shade_rgb(color: [u8; 3], factor: f32, mode: Visual3dMode) -> [u8; 3] {
     let (r, g, b) = if mode == Visual3dMode::ShadesOfGray {
         let l = (0.299 * f32::from(color[0]) + 0.587 * f32::from(color[1]) + 0.114 * f32::from(color[2])).clamp(0.0, 255.0);
         (l, l, l)
