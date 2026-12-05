@@ -589,6 +589,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
         activate_part(app, part);
     }
     let mut action = None;
+    let model_cache_id = ui.id().with("viewcube_model_cache");
     resp.context_menu(|ui| {
         if ui.button("Top (Plan View)").clicked() {
             action = Some(("view.top", json!({})));
@@ -640,6 +641,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
             action = Some(("ui.toggle.viewcube", json!({"on": false})));
             ui.close();
         }
+        if app.ui.show_viewcube_model {
+            preview_transparency_menu(app, ui, model_cache_id);
+        }
         let model_label = if app.ui.show_viewcube_model { "Hide Model" } else { "Show Model" };
         if ui.button(crate::i18n::t(model_label)).clicked() {
             action = Some(("ui.toggle.viewcube_model", json!({})));
@@ -653,6 +657,31 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     let pill = ui.interact(l.pill, ui.id().with("viewcube_wcs"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
     let pill = pill.on_hover_text("Coordinate system");
     ucs_menu(app, egui::Popup::menu(&pill));
+}
+
+fn preview_transparency_menu(app: &CadApp, ui: &mut egui::Ui, cache_id: egui::Id) {
+    let Ok(state) = app.session.state() else { return };
+    let selection = app.session.selection();
+    let selected = match selection.as_slice() {
+        [handle] if state.doc.entity(*handle).is_some_and(|entity| matches!(entity.kind, cadcraft_doc::EntityKind::Solid3d(_))) => Some(*handle),
+        _ => None,
+    };
+    let active = ui.ctx().data(|data| {
+        data.get_temp::<ModelCache>(cache_id).filter(|cache| cache.document_uid == Some(state.uid)).and_then(|cache| cache.manual_transparency)
+    });
+    let make_transparent = ui.add_enabled(selected.is_some(), egui::Button::new(crate::tl!("Make selected solid translucent in ViewCube"))).clicked();
+    let reset = active.is_some() && ui.button(crate::tl!("Reset manual ViewCube transparency")).clicked();
+    if make_transparent || reset {
+        ui.ctx().data_mut(|data| {
+            let cache = data.get_temp_mut_or_default::<ModelCache>(cache_id);
+            if cache.document_uid != Some(state.uid) {
+                *cache = ModelCache { document_uid: Some(state.uid), ..ModelCache::default() };
+            }
+            cache.manual_transparency = if make_transparent { selected } else { None };
+            cache.projection = None;
+        });
+        ui.close();
+    }
 }
 
 const MODEL_DEBOUNCE_SECS: f64 = 0.35;
@@ -670,6 +699,7 @@ struct ModelCache {
     drawing: Option<Arc<Drawing>>,
     projection: Option<(Vec3, Vec3, crate::canvas::Visual3dMode)>,
     projected_at: f64,
+    manual_transparency: Option<Handle>,
 }
 
 impl ModelCache {
@@ -711,7 +741,7 @@ fn paint_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: &Layout, c
     let mode = crate::canvas::visual_3d_mode(&app.session.settings.vscurrent);
     let ctx = ui.ctx();
     let projection = (camera.view_dir(), camera.up_dir(), mode);
-    let (wireframe, mut texture, redraw, wait) = ctx.data_mut(|data| {
+    let (wireframe, mut texture, redraw, wait, manual) = ctx.data_mut(|data| {
         let cache = data.get_temp_mut_or_default::<ModelCache>(cache_id);
         if cache.document_uid != Some(st.uid) {
             *cache = ModelCache { document_uid: Some(st.uid), ..ModelCache::default() };
@@ -724,10 +754,10 @@ fn paint_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: &Layout, c
         let delay =
             if cache.projection.is_some() && redraw.is_some() { (cache.projected_at + MODEL_PROJECTION_INTERVAL_SECS - now).max(0.0) } else { 0.0 };
         let (redraw, wait) = if delay > 0.0 { (None, Some(wait.map_or(delay, |wait| wait.min(delay)))) } else { (redraw.cloned(), wait) };
-        (cache.wireframe.clone(), cache.texture.clone(), redraw, wait)
+        (cache.wireframe.clone(), cache.texture.clone(), redraw, wait, cache.manual_transparency)
     });
     if let Some(drawing) = redraw {
-        let image = wireframe.as_ref().and_then(|model| model.solid_image(&drawing, camera, mode));
+        let image = wireframe.as_ref().and_then(|model| model.solid_image(&drawing, camera, mode, manual));
         match (texture.as_mut(), image) {
             (Some(current), Some(image)) => current.set(image, egui::TextureOptions::LINEAR),
             (None, Some(image)) => texture = Some(ctx.load_texture("ViewCube solids", image, egui::TextureOptions::LINEAR)),

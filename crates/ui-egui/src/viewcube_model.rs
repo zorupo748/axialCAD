@@ -3,7 +3,9 @@
 //! The miniature reads evaluated solid faces from the drawing and rasterizes
 //! them at its own small resolution, independently of the canvas framebuffer.
 
-use cadcraft_doc::{Bounds3, Drawing, Entity, EntityKind, EntityStore, Handle, Prim};
+use std::collections::BTreeMap;
+
+use cadcraft_doc::{BooleanKind, Bounds3, Drawing, Entity, EntityKind, EntityStore, FeatureOp, Handle, Prim, Solid3d};
 use cadcraft_geom::{OrbitCamera, Segment, Vec2, Vec3};
 
 /// Maximum segments extracted for the miniature wireframe to preserve UI responsiveness.
@@ -15,6 +17,7 @@ pub const CUBE_FILL_RATIO: f64 = 0.75;
 const MAX_SOLID_FACES: usize = 4096;
 const MAX_PIXEL_TESTS: usize = 500_000;
 const PREVIEW_SIZE: usize = 72;
+const MAX_CONTAINMENT_SOLIDS: usize = 64;
 
 /// A 3D line segment in wireframe model space.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +62,7 @@ pub struct ViewCubeWireframe {
     /// Whether the model was classified as 2D (flat model centered on the XY plane at `z = 0.0`).
     pub is_2d: bool,
     filled_solids: Vec<Handle>,
+    transparent_exteriors: BTreeMap<Handle, Bounds3>,
     pub(crate) filled_outlines: Vec<WireSegment>,
 }
 
@@ -155,12 +159,19 @@ impl ViewCubeWireframe {
             }
         }
 
-        Self { segments, bounds, is_2d, filled_solids, filled_outlines }
+        let transparent_exteriors = transparent_exteriors(doc, &filled_solids);
+        Self { segments, bounds, is_2d, filled_solids, transparent_exteriors, filled_outlines }
     }
 
     /// Rasterize the evaluated faces into a small depth-tested texture.
     /// The drawing remains the source of the faces and effective colours.
-    pub(crate) fn solid_image(&self, doc: &Drawing, camera: OrbitCamera, mode: crate::canvas::Visual3dMode) -> Option<egui::ColorImage> {
+    pub(crate) fn solid_image(
+        &self,
+        doc: &Drawing,
+        camera: OrbitCamera,
+        mode: crate::canvas::Visual3dMode,
+        manual: Option<Handle>,
+    ) -> Option<egui::ColorImage> {
         use crate::canvas::{Visual3dMode, face_shade, shade_rgb};
         if self.filled_solids.is_empty() {
             return None;
@@ -180,20 +191,29 @@ impl ViewCubeWireframe {
         };
         let project = |point: Vec3| project_normalized((point - center) * scale);
 
+        let mut remaining_tests = MAX_PIXEL_TESTS;
         let mut raster = PreviewRaster::new();
+        let mut exterior =
+            (!self.transparent_exteriors.is_empty() || manual.is_some_and(|handle| self.filled_solids.contains(&handle))).then(PreviewRaster::new);
         for &handle in &self.filled_solids {
             let Some(entity) = doc.entity(handle) else { continue };
             let EntityKind::Solid3d(solid) = &entity.kind else { continue };
             let layer = doc.layer(&entity.common.layer).map_or(cadcraft_color::Color::WHITE, |layer| layer.color);
             let cadcraft_color::Rgb(r, g, b) = entity.common.color.resolve(layer, cadcraft_color::Color::WHITE);
+            let outer_bounds = self.transparent_exteriors.get(&handle).copied();
             for face in &solid.faces {
+                let target = if outer_bounds.map_or(manual == Some(handle), |bounds| on_box_boundary(bounds, face.corners)) {
+                    exterior.as_mut().unwrap_or(&mut raster)
+                } else {
+                    &mut raster
+                };
                 let corners = face.corners.map(project);
                 for indices in [[0, 1, 2], [0, 2, 3]] {
                     let points = indices.map(|i| face.corners[i]);
                     let [first, second, third] = points;
                     let normal = (second - first).cross(third - first).normalized();
                     let [r, g, b] = shade_rgb([r, g, b], face_shade(light, normal, mode), mode);
-                    raster.triangle(indices.map(|i| corners[i]), egui::Color32::from_rgb(r, g, b))?;
+                    target.triangle(indices.map(|i| corners[i]), egui::Color32::from_rgb(r, g, b), &mut remaining_tests)?;
                 }
             }
         }
@@ -201,23 +221,90 @@ impl ViewCubeWireframe {
         for segment in &self.segments {
             raster.line(project_normalized(segment.a), project_normalized(segment.b), wire_color);
         }
+        if let Some(exterior) = exterior {
+            raster.overlay_exterior(&exterior);
+        }
         Some(egui::ColorImage::new([PREVIEW_SIZE; 2], raster.pixels))
     }
+}
+
+// Recognize closed interiors from exact primitive recipes. In particular, a box
+// is convex, so checking an exact inner primitive's bounds proves containment.
+fn transparent_exteriors(doc: &Drawing, handles: &[Handle]) -> BTreeMap<Handle, Bounds3> {
+    let solids: Vec<_> = handles
+        .iter()
+        .filter_map(|&handle| match &doc.entity(handle)?.kind {
+            EntityKind::Solid3d(solid) => Some((handle, solid)),
+            _ => None,
+        })
+        .collect();
+    solids
+        .iter()
+        .filter_map(|&(handle, solid)| {
+            if let Some(bounds) = enclosed_box_cavity(solid) {
+                return Some((handle, bounds));
+            }
+            if solids.len() > MAX_CONTAINMENT_SOLIDS {
+                return None;
+            }
+            let [feature] = solid.recipe.features.as_slice() else { return None };
+            let bounds = box_bounds(&feature.op)?;
+            solids
+                .iter()
+                .any(|&(other, inner)| other != handle && primitive_extent(inner).is_some_and(|extent| strictly_contains(bounds, extent)))
+                .then_some((handle, bounds))
+        })
+        .collect()
+}
+
+fn box_bounds(op: &FeatureOp) -> Option<Bounds3> {
+    let FeatureOp::Box { origin, size } = *op else { return None };
+    (size.x > 0.0 && size.y > 0.0 && size.z > 0.0).then(|| Bounds3::new(origin, origin + size)).filter(|b| b.is_finite())
+}
+
+fn primitive_extent(solid: &Solid3d) -> Option<Bounds3> {
+    let [feature] = solid.recipe.features.as_slice() else { return None };
+    if let FeatureOp::Sphere { center, radius } = feature.op {
+        let extent = Vec3::new(radius, radius, radius);
+        return (radius > 0.0).then(|| Bounds3::new(center - extent, center + extent)).filter(|b| b.is_finite());
+    }
+    box_bounds(&feature.op)
+}
+
+fn enclosed_box_cavity(solid: &Solid3d) -> Option<Bounds3> {
+    let [stock, tool, cut] = solid.recipe.features.as_slice() else { return None };
+    let FeatureOp::Boolean { kind: BooleanKind::Difference, target_id, tool_id, .. } = cut.op else { return None };
+    if target_id != stock.id || tool_id != tool.id {
+        return None;
+    }
+    let outer = box_bounds(&stock.op)?;
+    strictly_contains(outer, box_bounds(&tool.op)?).then_some(outer)
+}
+
+fn strictly_contains(outer: Bounds3, inner: Bounds3) -> bool {
+    let size = outer.size();
+    let margin = size.x.max(size.y).max(size.z) * 1e-8;
+    let low = inner.min - outer.min;
+    let high = outer.max - inner.max;
+    [low.x, low.y, low.z, high.x, high.y, high.z].into_iter().all(|distance| distance > margin)
+}
+
+fn on_box_boundary(bounds: Bounds3, corners: [Vec3; 4]) -> bool {
+    let size = bounds.size();
+    let margin = size.x.max(size.y).max(size.z) * 1e-9;
+    [(Vec3::X, bounds.min.x, bounds.max.x), (Vec3::Y, bounds.min.y, bounds.max.y), (Vec3::Z, bounds.min.z, bounds.max.z)]
+        .into_iter()
+        .any(|(axis, low, high)| [low, high].into_iter().any(|side| corners.iter().all(|corner| (corner.dot(axis) - side).abs() <= margin)))
 }
 
 struct PreviewRaster {
     pixels: Vec<egui::Color32>,
     depth: Vec<f64>,
-    remaining_tests: usize,
 }
 
 impl PreviewRaster {
     fn new() -> Self {
-        Self {
-            pixels: vec![egui::Color32::TRANSPARENT; PREVIEW_SIZE * PREVIEW_SIZE],
-            depth: vec![f64::NEG_INFINITY; PREVIEW_SIZE * PREVIEW_SIZE],
-            remaining_tests: MAX_PIXEL_TESTS,
-        }
+        Self { pixels: vec![egui::Color32::TRANSPARENT; PREVIEW_SIZE * PREVIEW_SIZE], depth: vec![f64::NEG_INFINITY; PREVIEW_SIZE * PREVIEW_SIZE] }
     }
 
     fn line(&mut self, a: Vec3, b: Vec3, color: egui::Color32) {
@@ -239,7 +326,32 @@ impl PreviewRaster {
         }
     }
 
-    fn triangle(&mut self, [a, b, c]: [Vec3; 3], color: egui::Color32) -> Option<()> {
+    fn overlay_exterior(&mut self, exterior: &Self) {
+        for (index, &front) in exterior.depth.iter().enumerate() {
+            if front <= self.depth[index] {
+                continue;
+            }
+            let (x, y) = (index % PREVIEW_SIZE, index / PREVIEW_SIZE);
+            let edge = x == 0
+                || y == 0
+                || x + 1 == PREVIEW_SIZE
+                || y + 1 == PREVIEW_SIZE
+                || [index - 1, index + 1, index - PREVIEW_SIZE, index + PREVIEW_SIZE].into_iter().any(|i| !exterior.depth[i].is_finite());
+            let alpha = if edge { 215 } else { 96 };
+            let front = exterior.pixels[index];
+            let front = egui::Color32::from_rgba_unmultiplied(front.r(), front.g(), front.b(), alpha);
+            let back = self.pixels[index];
+            let blend = |fg, bg| u8::saturating_add(fg, (u16::from(bg) * (255 - u16::from(alpha)) / 255) as u8);
+            self.pixels[index] = egui::Color32::from_rgba_premultiplied(
+                blend(front.r(), back.r()),
+                blend(front.g(), back.g()),
+                blend(front.b(), back.b()),
+                blend(front.a(), back.a()),
+            );
+        }
+    }
+
+    fn triangle(&mut self, [a, b, c]: [Vec3; 3], color: egui::Color32, remaining_tests: &mut usize) -> Option<()> {
         let edge = |p: Vec3, q: Vec3, x: f64, y: f64| (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
         let area = edge(a, b, c.x, c.y);
         if !area.is_finite() || area.abs() < 1e-10 || ![a, b, c].iter().all(|p| p.is_finite()) {
@@ -253,7 +365,7 @@ impl PreviewRaster {
         };
         let xs = range(a.x, b.x, c.x);
         let ys = range(a.y, b.y, c.y);
-        self.remaining_tests = self.remaining_tests.checked_sub(xs.len() * ys.len())?;
+        *remaining_tests = remaining_tests.checked_sub(xs.len() * ys.len())?;
         for y in ys {
             for x in xs.clone() {
                 let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
@@ -548,7 +660,7 @@ mod tests {
         camera.set_preset("top");
         let preview = |session: &Session| {
             let doc = session.doc().unwrap();
-            ViewCubeWireframe::build(doc, &doc.model).solid_image(doc, camera, Visual3dMode::Shaded)
+            ViewCubeWireframe::build(doc, &doc.model).solid_image(doc, camera, Visual3dMode::Shaded, None)
         };
         let pixel = |image: &egui::ColorImage, x: usize, y: usize| image.pixels[y * PREVIEW_SIZE + x];
         let middle = PREVIEW_SIZE / 2;
@@ -564,8 +676,19 @@ mod tests {
         assert_eq!(pixel(&box_image, middle, middle).g(), 0);
         assert_eq!(pixel(&box_image, middle, middle).a(), 255);
 
-        let inner = session.execute("solid.sphere", &json!({"center":[30,20,2.5],"radius":1})).unwrap();
-        assert_eq!(preview(&session).unwrap(), box_image, "the outer solid must occlude the independent sphere");
+        let inner = session.execute("solid.sphere", &json!({"center":[30,20,2.5],"radius":2})).unwrap();
+        let handle = Handle::parse_hex(inner["handle"].as_str().unwrap()).unwrap();
+        session.doc_mut().unwrap().modify_entity(handle, |entity| entity.common.color = Color::True(Rgb(0, 0, 255))).unwrap();
+        let before = session.state().unwrap();
+        let geometry = before.doc.clone();
+        let editor_state = (before.selection.clone(), before.undo.len(), before.redo.len(), before.is_dirty());
+        let nested = preview(&session).unwrap();
+        assert!(pixel(&nested, middle, middle).b() > 0, "the sphere is visible behind the exterior");
+        assert_eq!(pixel(&nested, middle, middle).a(), 255);
+        assert!(pixel(&nested, middle + 12, middle).a() < 255, "the exterior is translucent");
+        let after = session.state().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&geometry, &after.doc));
+        assert_eq!((after.selection.clone(), after.undo.len(), after.redo.len(), after.is_dirty()), editor_state);
         session.execute("erase", &json!({"handles":[inner["handle"]]})).unwrap();
         let drill = session.execute("solid.cylinder", &json!({"center":[30,20,0],"radius":6,"height":5})).unwrap();
         session.execute("solid.subtract", &json!({"target":outer["handle"],"tool":drill["handle"],"delete_operands":true})).unwrap();
@@ -574,12 +697,34 @@ mod tests {
         assert_eq!(pixel(&plate, middle + 12, middle).a(), 255);
 
         let mut session = Session::new();
-        session.execute("solid.sphere", &json!({"center":[-15,0,0],"radius":5})).unwrap();
+        let stock = session.execute("solid.box", &json!({"size":[60,40,20]})).unwrap();
+        let tool = session.execute("solid.box", &json!({"origin":[15,10,5],"size":[30,20,10]})).unwrap();
+        session.execute("solid.subtract", &json!({"target":stock["handle"],"tool":tool["handle"],"delete_operands":true})).unwrap();
+        let cavity = preview(&session).unwrap();
+        assert_eq!(session.doc().unwrap().entity_count(), 1);
+        assert_eq!(pixel(&cavity, middle, middle).a(), 255, "the closed cavity has an opaque interior wall");
+        assert!(pixel(&cavity, middle + 12, middle).a() < 255, "the outer stock reveals the cavity");
+        for orientation in ["swiso", "front", "right"] {
+            let mut view = camera;
+            view.set_preset(orientation);
+            let doc = session.doc().unwrap();
+            let image = ViewCubeWireframe::build(doc, &doc.model).solid_image(doc, view, Visual3dMode::Shaded, None).unwrap();
+            assert!(image.pixels.iter().any(|pixel| pixel.a() == 96), "{orientation}");
+            assert!(image.pixels.iter().any(|pixel| pixel.a() == 255), "{orientation}");
+        }
+
+        let mut session = Session::new();
+        let sphere = session.execute("solid.sphere", &json!({"center":[-15,0,0],"radius":5})).unwrap();
         session.execute("solid.box", &json!({"origin":[10,-5,-5],"size":[10,10,10]})).unwrap();
         let separated = preview(&session).unwrap();
         assert_eq!(pixel(&separated, middle, middle).a(), 0);
         assert_eq!(pixel(&separated, middle - 13, middle).a(), 255);
         assert_eq!(pixel(&separated, middle + 13, middle).a(), 255);
+        let manual = Handle::parse_hex(sphere["handle"].as_str().unwrap()).unwrap();
+        let doc = session.doc().unwrap();
+        let image = ViewCubeWireframe::build(doc, &doc.model).solid_image(doc, camera, Visual3dMode::Shaded, Some(manual)).unwrap();
+        assert!(pixel(&image, middle - 13, middle).a() < 255, "manual selection reveals only that solid");
+        assert_eq!(pixel(&image, middle + 13, middle), pixel(&separated, middle + 13, middle));
     }
 
     #[test]
