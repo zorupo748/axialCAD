@@ -1662,12 +1662,12 @@ fn apply_boolean(s: &mut Session, params: BooleanParams, cmd: &'static str, soli
     let cache = metrics.map(|metrics| (solid.recipe.clone(), metrics));
 
     // Snapshot document before modifying to guarantee complete atomicity on any mutation failure
-    let doc_backup = s.doc()?.clone();
+    let doc_backup = s.state()?.doc.clone();
 
     let handle = match s.add_entity(EntityKind::Solid3d(solid)) {
         Ok(h) => h,
         Err(e) => {
-            *s.doc_mut()? = doc_backup;
+            s.state_mut()?.doc = doc_backup.clone();
             return Err(e);
         }
     };
@@ -1677,7 +1677,7 @@ fn apply_boolean(s: &mut Session, params: BooleanParams, cmd: &'static str, soli
         let rm_tool = s.doc_mut()?.remove_entity(params.tool);
         if rm_target.is_none() || rm_tool.is_none() {
             // Revert changes if operand deletion failed
-            *s.doc_mut()? = doc_backup;
+            s.state_mut()?.doc = doc_backup;
             return Err(bad(cmd, "failed to remove operand entities cleanly; document restored"));
         }
     }

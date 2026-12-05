@@ -294,8 +294,29 @@ fn test_solid_boolean_geometric_failure_atomicity() {
         .expect("create cylinder");
     let h_cyl = cyl_res["handle"].as_str().expect("handle").to_string();
 
-    let doc_before = session.doc().expect("doc").clone();
+    let saved = session.state().unwrap().doc.clone();
+    session.state_mut().unwrap().saved = saved;
+    let redo_box =
+        session.execute("solid.box", &json!({"origin": [200.0, 0.0, 0.0], "size": [5.0, 5.0, 5.0]})).unwrap()["handle"].as_str().unwrap().to_string();
+    session.execute("undo", &json!({})).unwrap();
+
+    let state_before = session.state().unwrap();
+    let doc_before = state_before.doc.clone();
     let entity_count_before = doc_before.entity_count();
+    let undo_before = state_before.undo.len();
+    let redo_before = state_before.redo.len();
+    let revision_before = state_before.revision;
+    let dirty_before = state_before.is_dirty();
+    assert!(!dirty_before, "K57 checks start from the saved drawing");
+    assert!(!state_before.redo.is_empty(), "K57 checks start with a redo step to preserve");
+    let assert_unchanged = |session: &Session, path: &str| {
+        let state = session.state().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&doc_before, &state.doc), "{path} replaced the drawing snapshot");
+        assert_eq!(state.undo.len(), undo_before, "{path} added an undo step");
+        assert_eq!(state.redo.len(), redo_before, "{path} changed redo");
+        assert_eq!(state.revision, revision_before, "{path} changed the drawing revision");
+        assert_eq!(state.is_dirty(), dirty_before, "{path} changed the dirty state");
+    };
 
     // Attempt coplanar subtraction - must fail with kernel's non-transversal error
     let fail_res = session.execute(
@@ -312,6 +333,19 @@ fn test_solid_boolean_geometric_failure_atomicity() {
         err_msg.contains("coplanar") || err_msg.contains("non-transversal") || err_msg.contains("faces are coincident"),
         "error message must preserve kernel explanation: {err_msg}"
     );
+    assert_unchanged(&session, "solid.subtract");
+
+    let params = json!({"target": h_box.clone(), "tool": h_cyl.clone(), "delete_operands": true});
+    let work = cadcraft_engine::cmd::solids::background_work(&session, "solid.subtract", &params).unwrap().unwrap();
+    let background_err = work().err().expect("coplanar background subtraction must fail").to_string();
+    assert_eq!(background_err, err_msg, "background work must preserve the same K57 failure");
+    assert_unchanged(&session, "background solid.subtract");
+
+    let legacy_err = session
+        .execute("subtract", &json!({"from": [h_box.clone()], "remove": [h_cyl.clone()]}))
+        .expect_err("legacy SUBTRACT must preserve the coplanar failure");
+    assert_eq!(legacy_err.to_string(), err_msg, "legacy SUBTRACT must preserve the same K57 failure");
+    assert_unchanged(&session, "legacy subtract");
 
     // Verify atomicity: document is completely unchanged
     let doc_after = session.doc().expect("doc");
@@ -320,8 +354,93 @@ fn test_solid_boolean_geometric_failure_atomicity() {
     // Operands are untouched
     let q_box = session.execute("query.solid", &json!({ "handle": h_box })).expect("query box");
     assert_eq!(q_box["status"], "ok");
+    assert_eq!(q_box["bbox"]["min"], json!([0.0, 0.0, 0.0]));
+    assert_eq!(q_box["bbox"]["max"], json!([100.0, 100.0, 50.0]));
     let q_cyl = session.execute("query.solid", &json!({ "handle": h_cyl })).expect("query cyl");
     assert_eq!(q_cyl["status"], "ok");
+    assert_eq!(q_cyl["bbox"]["min"], json!([40.0, 40.0, 0.0]));
+    let cylinder_max = q_cyl["bbox"]["max"].as_array().expect("cylinder max bounds");
+    assert_eq!(cylinder_max[0], json!(60.0));
+    assert_eq!(cylinder_max[1], json!(60.0));
+    assert!((cylinder_max[2].as_f64().expect("cylinder max z") - 25.0).abs() < 1e-10);
+
+    session.execute("redo", &json!({})).expect("redo preserved after failed subtraction");
+    let q_redo = session.execute("query.solid", &json!({ "handle": redo_box })).expect("query redone box");
+    assert_eq!(q_redo["bbox"]["min"], json!([200.0, 0.0, 0.0]));
+    assert_eq!(q_redo["bbox"]["max"], json!([205.0, 5.0, 5.0]));
+    assert!(session.state().unwrap().is_dirty(), "redo restores the unsaved drawing");
+    session.execute("undo", &json!({})).expect("undo preserved after failed subtraction");
+    assert!(!session.state().unwrap().is_dirty(), "undo restores the saved drawing");
+}
+
+#[test]
+fn legacy_subtract_rolls_back_after_intermediate_success() {
+    let mut session = Session::new();
+    let (h_box, h_first_tool) = create_test_boxes(&mut session);
+    let cyl_res = session
+        .execute(
+            "solid.cylinder",
+            &json!({
+                "center": [50.0, 50.0, 0.0],
+                "radius": 10.0,
+                "height": 25.0,
+                "axis": [0.0, 0.0, 1.0]
+            }),
+        )
+        .expect("create cylinder");
+    let h_cyl = cyl_res["handle"].as_str().expect("cylinder handle").to_string();
+    session
+        .doc_mut()
+        .unwrap()
+        .modify_entity(cadcraft_doc::Handle::parse_hex(&h_cyl).unwrap(), |entity| {
+            if let EntityKind::Solid3d(solid) = &mut entity.kind {
+                solid.recipe.features.clear();
+            }
+        })
+        .unwrap();
+
+    let saved = session.state().unwrap().doc.clone();
+    session.state_mut().unwrap().saved = saved;
+    session.execute("solid.box", &json!({"origin": [200.0, 0.0, 0.0], "size": [5.0, 5.0, 5.0]})).unwrap();
+    session.execute("undo", &json!({})).unwrap();
+
+    let state_before = session.state().unwrap();
+    let doc_before = state_before.doc.clone();
+    let entity_count_before = doc_before.entity_count();
+    let undo_before = state_before.undo.len();
+    let redo_before = state_before.redo.len();
+    let revision_before = state_before.revision;
+    assert!(!state_before.is_dirty());
+    assert!(!state_before.redo.is_empty());
+
+    let err = session
+        .execute("subtract", &json!({"from": [h_box.clone()], "remove": [h_first_tool.clone(), h_cyl.clone()]}))
+        .expect_err("second subtraction rejects the invalid tool after the first succeeds");
+    let err = err.to_string();
+    assert!(err.contains("tool solid recipe contains no features"), "unexpected second-operation failure: {err}");
+
+    let state_after = session.state().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc_before, &state_after.doc));
+    assert_eq!(state_after.doc.entity_count(), entity_count_before);
+    assert_eq!(state_after.undo.len(), undo_before);
+    assert_eq!(state_after.redo.len(), redo_before);
+    assert_eq!(state_after.revision, revision_before);
+    assert!(!state_after.is_dirty());
+    let fold_err = session
+        .execute("union", &json!({"handles": [h_box.clone(), h_first_tool.clone(), h_cyl.clone()]}))
+        .expect_err("second union rejects the invalid tool after the first succeeds")
+        .to_string();
+    assert!(fold_err.contains("tool solid recipe contains no features"), "unexpected fold failure: {fold_err}");
+    let state_after_fold = session.state().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc_before, &state_after_fold.doc));
+    assert_eq!(state_after_fold.doc.entity_count(), entity_count_before);
+    assert_eq!(state_after_fold.undo.len(), undo_before);
+    assert_eq!(state_after_fold.redo.len(), redo_before);
+    assert_eq!(state_after_fold.revision, revision_before);
+    assert!(!state_after_fold.is_dirty());
+    assert_eq!(session.execute("query.solid", &json!({"handle": h_box})).unwrap()["bbox"]["max"], json!([100.0, 100.0, 100.0]));
+    assert_eq!(session.execute("query.solid", &json!({"handle": h_first_tool})).unwrap()["bbox"]["min"], json!([50.0, -10.0, -10.0]));
+    assert_eq!(session.execute("query.solid", &json!({"handle": h_cyl})).unwrap()["bbox"]["min"], json!([40.0, 40.0, 0.0]));
 }
 
 #[test]
@@ -735,6 +854,31 @@ fn background_commit_refuses_a_changed_drawing() {
     assert!(commit(&mut session).unwrap_err().to_string().contains("drawing changed"));
     assert_eq!(session.doc().unwrap().entity_count(), 3);
     assert_eq!(session.state().unwrap().undo.len(), undo);
+}
+
+#[test]
+fn failed_background_boolean_commit_preserves_undo_redo_and_saved_state() {
+    let mut session = Session::new();
+    let (target, tool) = create_test_boxes(&mut session);
+    let saved = session.state().unwrap().doc.clone();
+    session.state_mut().unwrap().saved = saved;
+    session.execute("solid.box", &json!({"origin": [200, 0, 0], "size": [5, 5, 5]})).unwrap();
+    session.execute("undo", &json!({})).unwrap();
+    assert!(!session.state().unwrap().is_dirty());
+    assert_eq!(session.state().unwrap().redo.len(), 1);
+
+    let undo = session.state().unwrap().undo.len();
+    let redo = session.state().unwrap().redo.len();
+    session.state_mut().unwrap().space = cadcraft_doc::Space::Paper("Missing".into());
+    let params = json!({"target": target, "tool": tool, "delete_operands": true});
+    let work = cadcraft_engine::cmd::solids::background_work(&session, "solid.union", &params).unwrap().unwrap();
+    let commit = work().unwrap();
+
+    assert!(commit(&mut session).is_err(), "commit cannot add into a missing paper space");
+    let state = session.state().unwrap();
+    assert_eq!(state.undo.len(), undo, "a rolled-back failed commit adds no undo step");
+    assert_eq!(state.redo.len(), redo, "a rolled-back failed commit preserves redo");
+    assert!(!state.is_dirty(), "a rolled-back failed commit leaves the saved drawing clean");
 }
 
 #[test]

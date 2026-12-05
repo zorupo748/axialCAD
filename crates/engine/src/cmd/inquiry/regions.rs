@@ -183,7 +183,10 @@ fn fold_solids(s: &mut Session, solids: &[Handle], op: Op) -> Result<Value> {
         return Ok(json!({ "message": "Calculating solid boolean…" }));
     }
 
-    let doc_backup = s.doc()?.clone();
+    // Validate the registered command, then run its body under the outer
+    // transaction so intermediate successes do not create undo entries.
+    let run = s.programmatic_command(cmd_name)?.run;
+    let doc_backup = s.state()?.doc.clone();
     let mut current_handle = h0.hex();
 
     for tool_h in rest {
@@ -192,17 +195,17 @@ fn fold_solids(s: &mut Session, solids: &[Handle], op: Op) -> Result<Value> {
             "tool": tool_h.hex(),
             "delete_operands": true,
         });
-        match s.execute(cmd_name, &params) {
+        match run(s, &params) {
             Ok(val) => {
                 if let Some(h) = val.get("handle").and_then(Value::as_str) {
                     current_handle = h.to_string();
                 } else {
-                    *s.doc_mut()? = doc_backup;
+                    s.state_mut()?.doc = doc_backup.clone();
                     return Err(other("Solid boolean operation returned no handle."));
                 }
             }
             Err(e) => {
-                *s.doc_mut()? = doc_backup;
+                s.state_mut()?.doc = doc_backup.clone();
                 return Err(e);
             }
         }
@@ -273,14 +276,15 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
             return Ok(json!({ "message": "Calculating solid boolean…" }));
         }
 
-        let doc_backup = s.doc()?.clone();
+        let run = s.programmatic_command("solid.subtract")?.run;
+        let doc_backup = s.state()?.doc.clone();
         let mut results = Vec::new();
 
         for target in &from_sol {
             let mut curr = target.hex();
             for tool in &rem_sol {
                 if target == tool {
-                    *s.doc_mut()? = doc_backup;
+                    s.state_mut()?.doc = doc_backup.clone();
                     return Err(other("A solid can't be subtracted from itself."));
                 }
                 let params = json!({
@@ -288,17 +292,17 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
                     "tool": tool.hex(),
                     "delete_operands": true,
                 });
-                match s.execute("solid.subtract", &params) {
+                match run(s, &params) {
                     Ok(val) => {
                         if let Some(h) = val.get("handle").and_then(Value::as_str) {
                             curr = h.to_string();
                         } else {
-                            *s.doc_mut()? = doc_backup;
+                            s.state_mut()?.doc = doc_backup.clone();
                             return Err(other("Solid subtraction returned no handle."));
                         }
                     }
                     Err(e) => {
-                        *s.doc_mut()? = doc_backup;
+                        s.state_mut()?.doc = doc_backup.clone();
                         return Err(e);
                     }
                 }
