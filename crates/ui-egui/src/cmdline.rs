@@ -484,9 +484,7 @@ pub fn submit(app: &mut CadApp) {
     }
     crate::context_menu::note_input(app, &text);
     if text.is_empty() {
-        if let Err(e) = app.session.input(Input::Enter) {
-            app.session.echo(e.to_string());
-        }
+        app.confirm_desktop_command();
         return;
     }
     app.cmdline(&text);

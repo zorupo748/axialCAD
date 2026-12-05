@@ -117,7 +117,8 @@ impl PendingReply {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct SolidJob {
     result: Receiver<cadcraft_engine::Result<cadcraft_engine::cmd::solids::SolidCommit>>,
-    reply: Sender<ControlResponse>,
+    reply: Option<Sender<ControlResponse>>,
+    cancelled: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -137,38 +138,79 @@ pub(crate) fn start_solid(app: &mut CadApp, wake: &ControlWake, req: &ControlReq
             return true;
         }
     };
-    if app.control_solid.is_some() {
-        let _ = req.reply.send(json!({"ok": false, "error": "busy: a solid calculation is already running"}));
-        return true;
-    }
-    let (tx, result) = std::sync::mpsc::channel();
-    let wake = Arc::clone(wake);
-    let command = command.to_owned();
-    match std::thread::Builder::new().name("cadcraft-solid".into()).spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-            .unwrap_or_else(|_| Err(cadcraft_engine::EngineError::Internal(command, "solid calculation panicked".into())));
-        let _ = tx.send(result);
-        wake();
-    }) {
-        Ok(_) => app.control_solid = Some(SolidJob { result, reply: req.reply.clone() }),
-        Err(error) => send_solid_reply(app, &req.reply, Err(error.to_string())),
+    let reply = req.reply.clone();
+    if let Err(error) = spawn_solid(app, Arc::clone(wake), command, work, Some(reply.clone())) {
+        send_solid_reply(app, &reply, Err(error));
     }
     true
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn spawn_solid(
+    app: &mut CadApp,
+    wake: ControlWake,
+    command: &str,
+    work: cadcraft_engine::cmd::solids::SolidWork,
+    reply: Option<Sender<ControlResponse>>,
+) -> Result<(), String> {
+    if app.control_solid.is_some() {
+        return Err("busy: a solid calculation is already running".into());
+    }
+    let (tx, result) = std::sync::mpsc::channel();
+    let command = command.to_owned();
+    std::thread::Builder::new()
+        .name("cadcraft-solid".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Err(cadcraft_engine::EngineError::Internal(command, "solid calculation panicked".into())));
+            let _ = tx.send(result);
+            wake();
+        })
+        .map_err(|error| error.to_string())?;
+    app.control_solid = Some(SolidJob { result, reply, cancelled: false });
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl CadApp {
-    pub(crate) fn finish_control_solid(&mut self) {
-        let Some(job) = self.control_solid.take() else { return };
-        let result = match job.result.try_recv() {
-            Ok(result) => result.and_then(|commit| commit(&mut self.session)).map_err(|error| error.to_string()),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("solid calculation stopped without a result".into()),
+    pub(crate) fn start_desktop_solid(&mut self, ctx: &egui::Context) {
+        let Some(work) = self.session.take_desktop_solid() else { return };
+        let ctx = ctx.clone();
+        let wake = Arc::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT));
+        if let Err(error) = spawn_solid(self, wake, "solid boolean", work, None) {
+            self.session.echo(error);
+        }
+    }
+
+    pub(crate) fn finish_solid(&mut self, cancel_desktop: bool) {
+        let Some(mut job) = self.control_solid.take() else { return };
+        if job.reply.is_none() && cancel_desktop && !job.cancelled {
+            job.cancelled = true;
+            self.session.echo("*Cancel*");
+        }
+        let ready = match job.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 self.control_solid = Some(job);
                 return;
             }
         };
-        send_solid_reply(self, &job.reply, result);
+        if job.cancelled {
+            return;
+        }
+        let result = match ready {
+            Some(result) => result.and_then(|commit| commit(&mut self.session)).map_err(|error| error.to_string()),
+            None => Err("solid calculation stopped without a result".into()),
+        };
+        if let Some(reply) = job.reply {
+            send_solid_reply(self, &reply, result);
+        } else {
+            match result {
+                Ok(_) => self.session.echo("Solid boolean complete."),
+                Err(error) => self.session.echo(error),
+            }
+        }
     }
 }
 
@@ -691,6 +733,21 @@ pub fn save_screenshot(image: &egui::ColorImage, path: Option<&str>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn cancelled_desktop_job_keeps_worker_slot_and_discards_late_result() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let (send, result) = std::sync::mpsc::channel();
+        app.control_solid = Some(SolidJob { result, reply: None, cancelled: false });
+
+        app.finish_solid(true);
+        assert!(app.control_solid.as_ref().is_some_and(|job| job.cancelled));
+        assert!(send.send(Ok(Box::new(|_| panic!("a cancelled result must not apply")))).is_ok());
+        app.finish_solid(false);
+        assert!(app.control_solid.is_none());
+        assert_eq!(app.session.doc().unwrap().entity_count(), 0);
+    }
 
     #[test]
     fn render_view_fit_finds_offscreen_drawing() {

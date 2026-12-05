@@ -1,14 +1,37 @@
 # Consolidación de axialCAD
 
-Rama de integración `integration/consolidation`. Base de referencia `dee7a464348ae046e14d013f0eaf386f8716c251`. Informe en curso.
+Rama de integración `integration/consolidation`. Base de referencia `dee7a464348ae046e14d013f0eaf386f8716c251`. La verificación final superó las siete etapas de `cargo xtask ci`, con 3233 pruebas ejecutadas y nueve omitidas. La matriz final cubre 57 casos, con 35 resultados válidos, un defecto conocido, dos funciones no disponibles y 19 rechazos esperados.
+
+## Integración y responsables
+
+| Aporte | Responsable | Integración |
+| --- | --- | --- |
+| Auditoría de ramas, cualificación del kernel y revisión de K18 | Copilot CLI mediante Orca | Se conservó la matriz y se actualizaron sus oráculos con resultados de la rama integrada. |
+| Transformaciones y geometría | Codex | `feat/solid-mirror` integró también sus ancestros `feat/solid-rotate` y `feat/solid-scale` en `18d9131`. Se conservó la esfera B-Rep de main y se verificó K49. |
+| Métricas | Copilot CLI, revisión de Codex | `417e91b` integra las métricas analíticas y la procedencia. |
+| Gráficos | OpenCode mediante Orca, revisión de Codex | `5a4c930` integra tres estilos, la etiqueta y sus capturas. |
+| STL, benchmarks y regresión local | Copilot CLI mediante Orca, revisión de Codex | `e577999` restaura el arnés de `feat/b1-perf-baseline` y añade los fixtures de impresión. |
+| Historial paramétrico y ejecución asíncrona | Codex, auditoría y prueba de escritorio de Copilot CLI | Diseño de edición de receta y adaptación del trabajador para comandos de escritorio de dos operandos. |
+
+`integration/all-in-one` ya formaba parte de la base. El trabajo de `feat/solid-sphere-brep`, `feat/b4-async-brep`, `feat/kernel-qualification` y `feat/b1-perf-baseline` se revisó por separado. Se incorporaron el arnés de cualificación, el benchmark y el alcance de ejecución asíncrona descrito abajo.
 
 ## Geometría
 
 La auditoría de Copilot en Orca comprobó que `integration/all-in-one` ya es ancestro de la base. Rotación, escala, simetría, esfera B-Rep y operaciones asíncronas forman una cadena de ramas sobre una base anterior. La integración debe conservar las correcciones posteriores del motor y del MCP nativo.
 
-La matriz original de 56 casos se ejecutó sobre la base con `cargo test -j 2 -p cadcraft-brep --test kernel_qualification -- --nocapture`. K17 y K49 discreparon de los oráculos históricos. En la base, la intersección contenida devuelve el cuerpo interior y la receta de esfera sí evalúa el B-Rep. K18 reprodujo el rechazo de la sustracción con los extremos del cilindro coplanares con las tapas de la caja. K56 reprodujo el pánico de Truck al reutilizar el resultado vacío de una intersección.
+La matriz original de 56 casos se ejecutó sobre la base con `cargo test -j 2 -p cadcraft-brep --test kernel_qualification -- --nocapture`. K17 y K49 discreparon de los oráculos históricos. En la base, la intersección contenida devuelve el cuerpo interior y la receta de esfera sí evalúa el B-Rep. K18 reprodujo el rechazo de la sustracción con las tapas del cilindro coplanares con la caja. La evaluación de recetas puede construir un perfil perforado y barrerlo cuando el cilindro axial cubre todo el espesor, una tapa coincide exactamente y existe separación lateral suficiente. El caso de corte ciego coplanar se conserva en la matriz como K57. La especialización utiliza las dimensiones originales y deja los demás casos a la ruta general. K56 reprodujo el pánico de Truck al reutilizar el resultado vacío de una intersección.
 
 La prueba enfocada de identidades de la unión, intersección y diferencia con operandos vacíos pasó en el árbol de integración. La misma compilación superó las 31 pruebas unitarias de B-Rep. La matriz del árbol integrado pasó con 34 casos válidos, 1 defecto conocido, 2 no disponibles y 19 rechazos esperados. La integración geométrica quedó en `18d9131`, con las siete etapas de CI aprobadas y 3208 pruebas ejecutadas.
+
+## Ejecución asíncrona de escritorio
+
+La auditoría de la rama histórica `feat/b4-async-brep` detectó conflictos con las correcciones posteriores y eliminaciones de funciones del MCP nativo. La integración usa el trabajador actual del servidor de control en lugar de sustituirlo.
+
+La confirmación de escritorio de `UNION`, `SUBTRACT` e `INTERSECT` para un par de sólidos prepara la receta y comparte el único trabajador nativo con el canal de control. El resultado se aplica en el hilo del documento mediante la transacción existente. Escape descarta el resultado de escritorio y el puesto de trabajo permanece ocupado hasta que termina el cálculo de Truck. Una revisión de dibujo obsoleta o un comando interactivo que haya empezado durante el cálculo impide la publicación del resultado. Los estados de respuesta del servidor conservan su semántica.
+
+Este alcance cubre las confirmaciones interactivas con Enter y clic derecho. La selección previa que finaliza al iniciar el comando, las operaciones con más operandos, las transformaciones y la exportación STL quedan fuera de este paso. Los scripts, LISP, el motor headless y WASM mantienen sus rutas sincrónicas.
+
+Copilot verificó el cambio en una compilación *release* de `5a4c930` con el diff asíncrono aplicado, bajo Xvfb y llvmpipe. Con dos operandos, Escape llegó 38,854 ms después del Enter final y el dibujo conservó dos sólidos 37,96 s después. La ejecución sin cancelar tardó 18,083 s, dejó un sólido de 11 607,902380 mm³ y Undo/Redo restauró los recuentos 2/1. Las 60 consultas de control concurrentes tuvieron un p95 de 20,586 ms y cero timeouts. Se usaron eventos X11 sintéticos y una configuración aislada. Una invocación exploratoria con `--help` abrió el programa con el perfil predeterminado. El agente retiró el log, la configuración transitoria de túnel y el token generados por esa invocación. La prueba registrada se ejecutó después con rutas XDG separadas.
 
 ## Métricas
 
@@ -30,17 +53,17 @@ La etiqueta del visor ahora se deriva de la vista y del estilo activo. `Hidden` 
 Se midió un binario `cadcraft-cli` compilado con `cargo build --release -p cadcraft-cli`, con dos calentamientos y siete repeticiones. El p95 se calculó por rango más próximo. Los datos de la tabla proceden del arnés público ejecutado con el binario de referencia, cuyo SHA-256 es `93b12dee61f72657efe9e70712e1e5da040db37464d87fb1481a8a19c87abafc`. En el JSON, el campo de commit identifica el árbol que ejecutó el arnés. Los tiempos de proceso incluyen el arranque en las filas correspondientes.
 
 | Escenario | Mediana antes, ms | Mediana después, ms | p95 antes, ms | p95 después, ms |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `new_drawing_to_first_stroke` | 4,870 | 2,973 | 6,563 | 3,220 |
-| `synthetic_200k_build` | 241,460 | 131,000 | 276,420 | 142,980 |
-| `display_list_200k_zoom_extents` | 199,320 | 83,730 | 268,610 | 91,970 |
-| `select_200k_first_pick_and_index` | 219,190 | 125,930 | 331,540 | 127,600 |
-| `dxf_read_200k` | 2580,670 | 1408,460 | 2889,670 | 1441,780 |
-| `solid_extrude_25mm` | 7,011 | 5,044 | 10,019 | 6,089 |
-| `solid_cylinder_r15_h40` | 7,184 | 6,752 | 14,193 | 7,265 |
-| `solid_extrude_rotate_45deg` | 4,822 | 6,262 | 7,516 | 6,877 |
+| --- | ---: | ---: | ---: | ---: |
+| `new_drawing_to_first_stroke` | 4,870 | 3,192 | 6,563 | 3,411 |
+| `synthetic_200k_build` | 241,460 | 143,280 | 276,420 | 156,840 |
+| `display_list_200k_zoom_extents` | 199,320 | 83,870 | 268,610 | 93,870 |
+| `select_200k_first_pick_and_index` | 219,190 | 127,280 | 331,540 | 142,220 |
+| `dxf_read_200k` | 2580,670 | 1441,110 | 2889,670 | 1450,980 |
+| `solid_extrude_25mm` | 7,011 | 4,331 | 10,019 | 4,974 |
+| `solid_cylinder_r15_h40` | 7,184 | 6,241 | 14,193 | 6,640 |
+| `solid_extrude_rotate_45deg` | 4,822 | 5,815 | 7,516 | 6,889 |
 
-La tabla compara la base `dee7a46` con el punto de control geométrico `18d9131`. Los 20 escenarios medidos terminaron correctamente. La extrusión seguida de rotación aumentó 1,44 ms en la mediana (+29,9 %). Las ejecuciones fueron consecutivas y la carga del equipo difirió, por lo que las variaciones son indicativas. El benchmark no mide frames GPU, interacción con el puntero o latencia por MCP. La comparación final tras incorporar los demás bloques queda pendiente.
+La tabla compara la base `dee7a46` con `5a4c930` usando el mismo arnés. Los 20 escenarios medidos terminaron correctamente. El SHA-256 del binario de `5a4c930` es `77c5e764de0221d34a62113aec8d753a553f3d210dd9f4fc75431fd6990add33`. Los resultados de la extrusión seguida de rotación variaron entre repeticiones y puntos de control. En `18d9131`, su mediana aumentó 1,44 ms con respecto a la base emparejada. Las ejecuciones fueron secuenciales y la carga del equipo difirió, por lo que las variaciones son indicativas. El benchmark no mide frames GPU, interacción con el puntero o latencia por MCP. Tampoco incluye los cambios posteriores de K18 y la confirmación asíncrona de escritorio.
 
 Para repetir la medición con un binario de versión conocida:
 
@@ -87,3 +110,14 @@ OrcaSlicer 2.5.3 inspeccionó la caja de calibración de 40 × 30 × 5 mm y reco
 ## Historial paramétrico
 
 El [diseño del historial](parametric-history-design.md) conserva la receta neutral como fuente de verdad y describe validación, invalidación de dependencias, regeneración y publicación atómica en el documento.
+
+## Antes de integrar en main
+
+- Repetir el perfil de carga del control local sobre una compilación del SHA final y verificar los clientes remotos de referencia si están configurados. Usar una segunda instancia con su configuración y sus credenciales aisladas.
+- Completar la prueba visual en un escritorio con GPU. La validación pendiente incluye perspectiva, selección y hover, y comparación con el rasterizador CPU. Mantener `Hidden` fuera del catálogo hasta verificar su tratamiento del fondo.
+- Validar el laminado con un perfil funcional de OrcaSlicer y comprobar autointersecciones con un verificador independiente. Los resultados STL actuales cubren la topología de los fixtures sintéticos.
+- Conservar los errores explícitos del kernel para configuraciones fuera del alcance cualificado. K57 es el caso reproducible de corte ciego coplanar.
+
+## Siguiente fase
+
+Ampliar la ejecución en segundo plano a booleanas de varios operandos, transformaciones frías y exportación STL. Incorporar pruebas de revisión de documento y cancelación que cubran también cambios de documento de ida y vuelta durante un cálculo. En el motor geométrico, ampliar la matriz de casos coplanares y tangenciales con oráculos por familia de sólidos. Después, implementar la edición atómica de un nodo de receta con el contrato del diseño paramétrico.

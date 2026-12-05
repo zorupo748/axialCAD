@@ -177,6 +177,12 @@ fn fold_solids(s: &mut Session, solids: &[Handle], op: Op) -> Result<Value> {
         Op::Intersect => "solid.intersect",
     };
 
+    if let [tool] = rest
+        && s.defer_solid_pair(cmd_name, *h0, *tool)?
+    {
+        return Ok(json!({ "message": "Calculating solid boolean…" }));
+    }
+
     let doc_backup = s.doc()?.clone();
     let mut current_handle = h0.hex();
 
@@ -259,6 +265,12 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
         }
         if rem_sol.is_empty() {
             return Err(other("Select solids to subtract."));
+        }
+
+        if let ([target], [tool]) = (from_sol.as_slice(), rem_sol.as_slice())
+            && s.defer_solid_pair("solid.subtract", *target, *tool)?
+        {
+            return Ok(json!({ "message": "Calculating solid boolean…" }));
         }
 
         let doc_backup = s.doc()?.clone();

@@ -2,7 +2,7 @@
 
 **Stage: pre-alpha** · next: alpha, ~2 points (38% → 40% ready for real work) and ~125–190 Opus 5.5 hours away (the four failing core workflows of the [alpha gate](docs/roadmap.md#alpha-gate))
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-04 · **Change:** second QA phase, B-Rep solids and native local MCP · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-05 · **Change:** B-Rep and 3D viewport consolidation · **Target:** Autodesk AutoCAD 2027
 
 axialCAD targets full parity with AutoCAD (2D drafting first, then annotation, layouts and
 plotting, DWG, parametrics and 3D), plus what AutoCAD doesn't have: agent control over MCP, a
@@ -18,6 +18,8 @@ is ≈ 600–930 h away.
 The second QA phase added analytical cylinder and sphere metrics, sphere STL, exact axis-aligned box
 booleans and [native local MCP](docs/native-mcp.md). Curved boolean robustness and remote OAuth
 provisioning remain scheduled. The [QA report](docs/qa-phase-two.md) records the verified scope.
+
+The [consolidation report](docs/consolidation-report.md) records the verified solid transforms, 3D visual styles, printing fixtures and control regressions. [Editable solid history](docs/parametric-history-design.md) describes the next parametric step.
 
 ## Headline numbers
 

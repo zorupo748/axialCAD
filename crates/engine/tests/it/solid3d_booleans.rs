@@ -736,3 +736,30 @@ fn background_commit_refuses_a_changed_drawing() {
     assert_eq!(session.doc().unwrap().entity_count(), 3);
     assert_eq!(session.state().unwrap().undo.len(), undo);
 }
+
+#[test]
+fn desktop_boolean_confirmation_defers_one_atomic_undo_step() {
+    use cadcraft_engine::Input;
+
+    let mut session = Session::new();
+    let a = session.execute("solid.box", &json!({"size":[20,20,10]})).unwrap();
+    let b = session.execute("solid.box", &json!({"origin":[10,0,0],"size":[20,20,10]})).unwrap();
+    let handles = [a, b].map(|reply| cadcraft_doc::Handle::parse_hex(reply["handle"].as_str().unwrap()).unwrap());
+    session.start("union").unwrap();
+    session.input(Input::Pick(handles.to_vec())).unwrap();
+    session.desktop_confirm(false).unwrap();
+    let work = session.take_desktop_solid().expect("prepared job");
+    assert!(session.take_desktop_solid().is_none());
+    assert!(handles.iter().all(|handle| session.doc().unwrap().entity(*handle).is_some()));
+    let mut camera = session.camera();
+    camera.set_preset("swiso");
+    session.set_camera(camera);
+    let commit = std::thread::spawn(work).join().unwrap().unwrap();
+    let reply = commit(&mut session).unwrap();
+    let result = cadcraft_doc::Handle::parse_hex(reply["handle"].as_str().unwrap()).unwrap();
+    assert!(handles.iter().all(|handle| session.doc().unwrap().entity(*handle).is_none()));
+    assert!(session.doc().unwrap().entity(result).is_some());
+    session.execute("undo", &json!({})).unwrap();
+    assert!(handles.iter().all(|handle| session.doc().unwrap().entity(*handle).is_some()));
+    assert!(session.doc().unwrap().entity(result).is_none());
+}

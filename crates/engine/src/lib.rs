@@ -706,6 +706,8 @@ impl Default for MLeaderOptions {
 
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
+    defer_desktop_solid: Option<bool>,
+    desktop_solid: Option<cmd::solids::SolidWork>,
     solid_metrics: Vec<(cadcraft_doc::Recipe, cmd::solids::SolidMetrics)>,
     pub docs: Vec<DocState>,
     pub active: usize,
@@ -824,6 +826,8 @@ impl Session {
     /// A session with no open drawing (the Start tab).
     pub fn empty() -> Self {
         Session {
+            defer_desktop_solid: None,
+            desktop_solid: None,
             solid_metrics: Vec::new(),
             docs: Vec::new(),
             active: 0,
@@ -1542,6 +1546,44 @@ impl Session {
         let r = self.input_to_command(input);
         self.lisp_after_command_input();
         r
+    }
+
+    /// Confirm an interactive command from the desktop and allow expensive
+    /// solid pairs to hand work back to the host. Control and script input use
+    /// the ordinary synchronous input path.
+    pub fn desktop_confirm(&mut self, solid_worker_busy: bool) -> Result<()> {
+        self.defer_desktop_solid = (!self.in_script && !self.lisp_running()).then_some(solid_worker_busy);
+        let result = self.input(Input::Enter);
+        self.defer_desktop_solid = None;
+        result
+    }
+
+    pub fn take_desktop_solid(&mut self) -> Option<cmd::solids::SolidWork> {
+        self.desktop_solid.take()
+    }
+
+    pub(crate) fn defer_solid_pair(&mut self, command: &str, target: Handle, tool: Handle) -> Result<bool> {
+        let Some(worker_busy) = self.defer_desktop_solid else {
+            return Ok(false);
+        };
+        if worker_busy || self.desktop_solid.is_some() {
+            return Err(EngineError::Other("A solid calculation is already running".into()));
+        }
+        let revision = self.state()?.revision;
+        let params = serde_json::json!({"target":target.hex(),"tool":tool.hex(),"delete_operands":true});
+        let Some(work) = cmd::solids::background_work(self, command, &params)? else {
+            return Ok(false);
+        };
+        self.desktop_solid = Some(Box::new(move || {
+            let commit = work()?;
+            Ok(Box::new(move |session| {
+                if session.state()?.revision != revision || session.prompting() {
+                    return Err(EngineError::Other("Drawing or command changed during calculation; no result applied".into()));
+                }
+                commit(session)
+            }))
+        }));
+        Ok(true)
     }
 
     fn input_to_command(&mut self, input: Input) -> Result<()> {

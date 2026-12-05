@@ -4110,7 +4110,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let command_menu_open = egui::Popup::is_id_open(ui.ctx(), egui::Id::new("cc_command_menu"));
     let right_click_inside = inside || (command_menu_open && canvas_hit && pressed_secondary && !mods.shift && !mods.ctrl);
     if !over_ucs_icon && crate::context_menu::in_command(app, ui, right_click_inside, pressed_secondary) {
-        let _ = app.session.input(Input::Enter);
+        app.confirm_desktop_command();
     }
     // Right-click on a grip with options (polyline vertex, line end…) opens the grip menu.
     if inside && pressed_secondary && idle && !app.canvas.snap_menu && !over_ucs_icon {

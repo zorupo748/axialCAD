@@ -1,6 +1,6 @@
 # Geometry parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-28 · **Change:** minor (TRIM endpoint contacts) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-05 · **Change:** 3D B-Rep consolidation · **Target:** Autodesk AutoCAD 2027
 
 CAD users trust numbers: a trimmed endpoint, an offset, an intersection or an area is either right
 to the last displayed digit or the tool is unusable for production drawings. This document
@@ -12,7 +12,7 @@ in [ui-parity.md](ui-parity.md); dimension and hatch behaviour in [gaps.md](gaps
 from lines, arcs and circles is exact. Ellipses and splines are handled by tessellating them, so
 intersections, offsets, trims and snaps on them are approximations; polyline offsets don't
 recompute arc bulges or clean up loops; tolerances are absolute, so very large or very small
-drawings behave differently from mid-sized ones. 3D geometry doesn't exist. Remaining:
+drawings behave differently from mid-sized ones. The B-Rep kernel covers selected 3D workflows. Remaining:
 **≈ 90–140 Opus 5.5 hours** for 2D precision and the solver, plus the 3D kernel (M11, see
 [target-app-parity.md](target-app-parity.md)).
 
@@ -52,7 +52,7 @@ constraints 10%.
 | Spline editing: knot insertion, split, refine, rebuild, convert to polyline | SPLINEDIT, grips | knot insertion and splitting (`curves.rs:539-622`); refine/rebuild partial |
 | Helix | yes | **no** |
 | 3D polyline | yes | stored and drawn; no 3D operations |
-| Regions, 3D solids, surfaces, meshes (ACIS/B-rep, NURBS surfaces, subdivision) | yes | Regions exact; B-Rep 3D solids (`cadcraft-brep`: box, cylinder, extrusion, booleans `solid.union`/`subtract`/`intersect`, recipes, metrics, STL, COPYBASE 3D); simple extruded solids validated in slicers; fine-tolerance (0.05 mm) meshing of perforated solids open |
+| Regions, 3D solids, surfaces, meshes (ACIS/B-rep, NURBS surfaces, subdivision) | yes | Regions exact; B-Rep 3D solids (`cadcraft-brep`: box, cylinder, sphere, extrusion, transforms, booleans, recipes, metrics and STL). The [consolidation report](consolidation-report.md) gives test coverage and remaining limits for coplanar cuts and STL |
 
 ## Intersections (≈ 40%)
 
@@ -106,6 +106,7 @@ optimized test profile and covered hit testing alone.
 
 | Command | AutoCAD supports | axialCAD supports |
 |---|---|---|
+| 2026-12-05 | 3D consolidation | Added solid transforms, transform-aware analytical metrics, empty-operand boolean identities and exact axis-aligned coplanar through-bores. |
 | 2026-11-28 | minor | Direct TRIM accepts projected LINE endpoint contacts on round targets within tolerance, including a circle cut by two radial lines. |
 | 2026-11-28 | minor | Quick TRIM previews and erases lines without physical contacts. Documented extrusion validation, opt-in TRIM tracing and oblique hit-test timings. |
 | 2026-11-28 | minor | Direct TRIM preserves elevation when projecting polyline cutters into UCS and View. |

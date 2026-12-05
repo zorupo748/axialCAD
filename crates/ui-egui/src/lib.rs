@@ -490,6 +490,16 @@ impl CadApp {
         None
     }
 
+    pub(crate) fn confirm_desktop_command(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = self.session.desktop_confirm(self.control_solid.is_some());
+        #[cfg(target_arch = "wasm32")]
+        let result = self.session.input(cadcraft_engine::Input::Enter);
+        if let Err(error) = result {
+            self.session.echo(error.to_string());
+        }
+    }
+
     /// The theme the interface shows now (the choice resolved against the OS appearance).
     pub fn shown_theme(&self) -> egui::Theme {
         self.shown_theme.unwrap_or_else(|| self.ui.theme.resolve(None))
@@ -987,6 +997,8 @@ impl CadApp {
             ctx.set_zoom_factor(scale);
             self.shown_interface_scale = Some(scale);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.finish_solid(ctx.input(|input| input.key_pressed(egui::Key::Escape)));
         self.drain_control(ctx);
         self.finish_opening();
         self.opening.show(ctx);
@@ -1086,13 +1098,13 @@ impl CadApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorVisible(false));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.start_desktop_solid(ui.ctx());
         self.frame_ms = now_ms() - t0;
     }
 
     fn drain_control(&mut self, ctx: &egui::Context) {
         let Some((rx, wake)) = self.control_rx.take() else { return };
-        #[cfg(not(target_arch = "wasm32"))]
-        self.finish_control_solid();
         #[cfg(not(target_arch = "wasm32"))]
         let started = std::time::Instant::now();
         const MAX_REQUESTS_PER_FRAME: usize = 16;
