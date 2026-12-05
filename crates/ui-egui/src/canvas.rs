@@ -1271,7 +1271,7 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                 }
             }
             cadcraft_doc::EntityKind::Face3d(f) => {
-                let is_conceptual = app.session.settings.vscurrent.eq_ignore_ascii_case("conceptual");
+                let mode = visual_3d_mode(&app.session.settings.vscurrent);
                 let transparency = if app.session.settings.transparency_display {
                     match e.common.transparency {
                         cadcraft_doc::Transparency::Percent(p) => p.min(90),
@@ -1282,10 +1282,10 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                     0
                 };
                 let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
-                draw_face3d(painter, xf, f, stroke, is_conceptual, color, alpha);
+                draw_face3d(painter, xf, f, stroke, mode, color, alpha);
             }
             cadcraft_doc::EntityKind::Solid3d(s) => {
-                let is_conceptual = app.session.settings.vscurrent.eq_ignore_ascii_case("conceptual");
+                let mode = visual_3d_mode(&app.session.settings.vscurrent);
                 let transparency = if app.session.settings.transparency_display {
                     match e.common.transparency {
                         cadcraft_doc::Transparency::Percent(p) => p.min(90),
@@ -1297,27 +1297,26 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                 };
                 let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
                 let view_dir = app.session.camera().view_dir();
-                draw_solid3d(painter, xf, s, stroke, is_conceptual, color, alpha, view_dir);
+                draw_solid3d(painter, xf, s, stroke, mode, color, alpha, view_dir);
             }
             _ => {}
         }
     }
 }
 
-fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, stroke: Stroke, is_conceptual: bool, color: Color32, alpha: u8) {
+fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, stroke: Stroke, mode: Visual3dMode, color: Color32, alpha: u8) {
     let c = &f.corners;
     let is_triangle = c[2] == c[3];
-    if is_conceptual {
+    let show_faces = matches!(mode, Visual3dMode::Conceptual | Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+    let show_edges = matches!(mode, Visual3dMode::Wireframe | Visual3dMode::Conceptual | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+    if show_faces {
         let v1 = c[1] - c[0];
         let v2 = c[2] - c[0];
         let n = v1.cross(v2);
         let normal = if n.len() > 1e-9 { n.normalized() } else { Vec3::Z };
         let light = Vec3::new(0.5, 0.5, 0.707).normalized();
-        let diff = normal.dot(light).abs() as f32;
-        let factor = 0.4 + 0.6 * diff;
-        let r = ((f32::from(color.r()) * factor).clamp(0.0, 255.0)) as u8;
-        let g = ((f32::from(color.g()) * factor).clamp(0.0, 255.0)) as u8;
-        let b = ((f32::from(color.b()) * factor).clamp(0.0, 255.0)) as u8;
+        let factor = face_shade(light, normal, mode);
+        let [r, g, b] = shade_rgb([color.r(), color.g(), color.b()], factor, mode);
         let fill_color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
 
         let pts: Vec<Pos2> = if is_triangle {
@@ -1330,17 +1329,19 @@ fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, strok
         }
     }
 
-    let edge_count = if is_triangle { 3 } else { 4 };
-    for i in 0..edge_count {
-        if f.hidden_edges & (1 << i) == 0 {
-            let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
-            let p1 = c[i];
-            let p2 = c[next];
-            if p1 != p2 {
-                let s1 = xf.to_screen3(p1);
-                let s2 = xf.to_screen3(p2);
-                if s1.x.is_finite() && s1.y.is_finite() && s2.x.is_finite() && s2.y.is_finite() {
-                    painter.line_segment([s1, s2], stroke);
+    if show_edges {
+        let edge_count = if is_triangle { 3 } else { 4 };
+        for i in 0..edge_count {
+            if f.hidden_edges & (1 << i) == 0 {
+                let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
+                let p1 = c[i];
+                let p2 = c[next];
+                if p1 != p2 {
+                    let s1 = xf.to_screen3(p1);
+                    let s2 = xf.to_screen3(p2);
+                    if s1.x.is_finite() && s1.y.is_finite() && s2.x.is_finite() && s2.y.is_finite() {
+                        painter.line_segment([s1, s2], stroke);
+                    }
                 }
             }
         }
@@ -1465,7 +1466,7 @@ fn draw_solid3d(
     xf: &Xf,
     s: &cadcraft_doc::Solid3d,
     stroke: Stroke,
-    is_conceptual: bool,
+    mode: Visual3dMode,
     color: Color32,
     alpha: u8,
     view_dir: Vec3,
@@ -1473,9 +1474,11 @@ fn draw_solid3d(
     if s.faces.is_empty() {
         return;
     }
+    let show_faces = matches!(mode, Visual3dMode::Conceptual | Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+    let show_edges = matches!(mode, Visual3dMode::Wireframe | Visual3dMode::Conceptual | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
 
-    // Step 1: Render filled faces when in Conceptual mode (separated from edge lines)
-    if is_conceptual {
+    // Step 1: Render filled faces (separated from edge lines)
+    if show_faces {
         let light = Vec3::new(0.5, 0.5, 0.707).normalized();
         for f in &s.faces {
             let c = &f.corners;
@@ -1487,11 +1490,8 @@ fn draw_solid3d(
                 continue;
             }
             let normal = n.normalized();
-            let diff = normal.dot(light).abs() as f32;
-            let factor = 0.4 + 0.6 * diff;
-            let r = ((f32::from(color.r()) * factor).clamp(0.0, 255.0)) as u8;
-            let g = ((f32::from(color.g()) * factor).clamp(0.0, 255.0)) as u8;
-            let b = ((f32::from(color.b()) * factor).clamp(0.0, 255.0)) as u8;
+            let factor = face_shade(light, normal, mode);
+            let [r, g, b] = shade_rgb([color.r(), color.g(), color.b()], factor, mode);
             let fill_color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
 
             let pts: Vec<Pos2> = if is_triangle {
@@ -1509,21 +1509,63 @@ fn draw_solid3d(
     }
 
     // Step 2: Render classified edges
-    let edges = classify_solid_edges(s, view_dir);
-    for (p1, p2) in edges {
-        let s1 = xf.to_screen3(p1);
-        let s2 = xf.to_screen3(p2);
-        if s1.x.is_finite() && s1.y.is_finite() && s2.x.is_finite() && s2.y.is_finite() && s1.distance(s2) >= 0.5 {
-            painter.line_segment([s1, s2], stroke);
+    if show_edges {
+        let edges = classify_solid_edges(s, view_dir);
+        for (p1, p2) in edges {
+            let s1 = xf.to_screen3(p1);
+            let s2 = xf.to_screen3(p2);
+            if s1.x.is_finite() && s1.y.is_finite() && s2.x.is_finite() && s2.y.is_finite() && s1.distance(s2) >= 0.5 {
+                painter.line_segment([s1, s2], stroke);
+            }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Visual3dMode {
+    Wireframe,
+    Shaded,
+    ShadedWithEdges,
+    Conceptual,
+    ShadesOfGray,
+}
+
+pub(crate) fn visual_3d_mode(vscurrent: &str) -> Visual3dMode {
+    match vscurrent.trim().to_ascii_lowercase().as_str() {
+        "conceptual" | "c" => Visual3dMode::Conceptual,
+        "shaded" | "s" => Visual3dMode::Shaded,
+        "shaded with edges" | "shaded_with_edges" | "shadedwithedges" | "edges" | "e" => Visual3dMode::ShadedWithEdges,
+        "shades of gray" | "shades_of_gray" | "shadesofgray" | "gray" | "g" => Visual3dMode::ShadesOfGray,
+        _ => Visual3dMode::Wireframe,
+    }
+}
+
+fn face_shade(light: Vec3, normal: Vec3, mode: Visual3dMode) -> f32 {
+    let diff = normal.dot(light).abs() as f32;
+    let (ambient, span) = match mode {
+        Visual3dMode::Conceptual => (0.4, 0.6),
+        Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges => (0.25, 0.75),
+        Visual3dMode::ShadesOfGray => (0.2, 0.8),
+        Visual3dMode::Wireframe => (1.0, 0.0),
+    };
+    ambient + span * diff
+}
+
+fn shade_rgb(color: [u8; 3], factor: f32, mode: Visual3dMode) -> [u8; 3] {
+    let (r, g, b) = if mode == Visual3dMode::ShadesOfGray {
+        let l = (0.299 * f32::from(color[0]) + 0.587 * f32::from(color[1]) + 0.114 * f32::from(color[2])).clamp(0.0, 255.0);
+        (l, l, l)
+    } else {
+        (f32::from(color[0]), f32::from(color[1]), f32::from(color[2]))
+    };
+    [((r * factor).clamp(0.0, 255.0)) as u8, ((g * factor).clamp(0.0, 255.0)) as u8, ((b * factor).clamp(0.0, 255.0)) as u8]
 }
 
 pub(crate) fn build_3d_mesh(
     session: &cadcraft_engine::Session,
     origin: Vec3,
     view_dir: Vec3,
-    is_conceptual: bool,
+    mode: Visual3dMode,
     hover_handle: Option<cadcraft_doc::Handle>,
 ) -> crate::gpu::Mesh3dData {
     let mut m = crate::gpu::Mesh3dData::default();
@@ -1574,18 +1616,19 @@ pub(crate) fn build_3d_mesh(
             cadcraft_doc::EntityKind::Face3d(f) => {
                 let c = &f.corners;
                 let is_triangle = c[2] == c[3];
-                // 1. Filled faces in Conceptual mode
-                if is_conceptual {
+                let show_faces =
+                    matches!(mode, Visual3dMode::Conceptual | Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+                let show_edges =
+                    matches!(mode, Visual3dMode::Wireframe | Visual3dMode::Conceptual | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+                // 1. Filled faces (Conceptual/Shaded/Shaded with Edges/Shades of Gray)
+                if show_faces {
                     let v1 = c[1] - c[0];
                     let v2 = c[2] - c[0];
                     let n = v1.cross(v2);
                     if n.len() > 1e-9 {
                         let normal = n.normalized();
-                        let diff = normal.dot(light).abs() as f32;
-                        let factor = 0.4 + 0.6 * diff;
-                        let r = ((f32::from(color_r) * factor).clamp(0.0, 255.0)) as u8;
-                        let g = ((f32::from(color_g) * factor).clamp(0.0, 255.0)) as u8;
-                        let b = ((f32::from(color_b) * factor).clamp(0.0, 255.0)) as u8;
+                        let factor = face_shade(light, normal, mode);
+                        let [r, g, b] = shade_rgb([color_r, color_g, color_b], factor, mode);
                         let fill_col = crate::gpu::premultiplied_u8([r, g, b], alpha);
 
                         let p0 = [(c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32];
@@ -1605,17 +1648,19 @@ pub(crate) fn build_3d_mesh(
                     }
                 }
                 // 2. Edges according to hidden_edges
-                let edge_count = if is_triangle { 3 } else { 4 };
-                for i in 0..edge_count {
-                    if f.hidden_edges & (1 << i) == 0 {
-                        let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
-                        let p1 = c[i];
-                        let p2 = c[next];
-                        if p1 != p2 {
-                            let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
-                            let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
-                            crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
-                            crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                if show_edges {
+                    let edge_count = if is_triangle { 3 } else { 4 };
+                    for i in 0..edge_count {
+                        if f.hidden_edges & (1 << i) == 0 {
+                            let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
+                            let p1 = c[i];
+                            let p2 = c[next];
+                            if p1 != p2 {
+                                let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
+                                let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
+                                crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
+                                crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                            }
                         }
                     }
                 }
@@ -1624,8 +1669,12 @@ pub(crate) fn build_3d_mesh(
                 if s.faces.is_empty() {
                     continue;
                 }
-                // 1. Filled faces in Conceptual mode
-                if is_conceptual {
+                let show_faces =
+                    matches!(mode, Visual3dMode::Conceptual | Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+                let show_edges =
+                    matches!(mode, Visual3dMode::Wireframe | Visual3dMode::Conceptual | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+                // 1. Filled faces (Conceptual/Shaded/Shaded with Edges/Shades of Gray)
+                if show_faces {
                     for f in &s.faces {
                         let c = &f.corners;
                         let is_triangle = c[2] == c[3];
@@ -1636,11 +1685,8 @@ pub(crate) fn build_3d_mesh(
                             continue;
                         }
                         let normal = n.normalized();
-                        let diff = normal.dot(light).abs() as f32;
-                        let factor = 0.4 + 0.6 * diff;
-                        let r = ((f32::from(color_r) * factor).clamp(0.0, 255.0)) as u8;
-                        let g = ((f32::from(color_g) * factor).clamp(0.0, 255.0)) as u8;
-                        let b = ((f32::from(color_b) * factor).clamp(0.0, 255.0)) as u8;
+                        let factor = face_shade(light, normal, mode);
+                        let [r, g, b] = shade_rgb([color_r, color_g, color_b], factor, mode);
                         let fill_col = crate::gpu::premultiplied_u8([r, g, b], alpha);
 
                         let p0 = [(c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32];
@@ -1659,13 +1705,15 @@ pub(crate) fn build_3d_mesh(
                         }
                     }
                 }
-                // 2. Classified edges
-                let edges = classify_solid_edges(s, view_dir);
-                for (p1, p2) in edges {
-                    let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
-                    let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
-                    crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
-                    crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                // 2. Classified edges (suppressed for pure Shaded)
+                if show_edges {
+                    let edges = classify_solid_edges(s, view_dir);
+                    for (p1, p2) in edges {
+                        let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
+                        let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
+                        crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
+                        crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                    }
                 }
             }
             cadcraft_doc::EntityKind::Line(l) if l.a.z != 0.0 || l.b.z != 0.0 => {
@@ -1720,7 +1768,7 @@ pub(crate) fn build_3d_mesh(
 
 pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::Session, painter: &egui::Painter, xf: &Xf) {
     let cam = session.camera();
-    let is_conceptual = session.settings.vscurrent.eq_ignore_ascii_case("conceptual");
+    let mode = visual_3d_mode(&session.settings.vscurrent);
     let target = cam.target;
     let right = cam.right_dir();
     let up = cam.up_dir();
@@ -1735,7 +1783,7 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
         target.y.to_bits(),
         target.z.to_bits(),
         xf.scale.to_bits(),
-        is_conceptual,
+        mode as u8,
         session.settings.transparency_display,
     );
 
@@ -1749,7 +1797,7 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     let origin = target;
 
     if c.spatial3d_key != Some(key) {
-        let mesh = build_3d_mesh(session, origin, view_dir, is_conceptual, c.hover);
+        let mesh = build_3d_mesh(session, origin, view_dir, mode, c.hover);
         if let Ok(mut slot) = c.spatial3d_slot.lock() {
             *slot = Some(mesh);
         }
@@ -4580,7 +4628,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     if app.ui.show_viewcube && sheet.is_none() {
         draw_viewcube(app, ui, rect);
     }
-    viewport_label(&painter, rect);
+    viewport_label(&painter, rect, app.session.camera().view_dir(), &app.session.settings.vscurrent);
     // Typing and Escape reach the command line even when its overlay is hidden.
     crate::cmdline::keyboard(app, ui.ctx());
     // Command line overlay.
@@ -4694,7 +4742,7 @@ fn draw_tiles(app: &CadApp, ui: &egui::Ui, tiles: &[(Rect, cadcraft_engine::Mode
         if let Some(list) = &app.canvas.list {
             draw_list(&p, &xf, list, bg, app.session.settings.lwdisplay);
         }
-        viewport_label(&p, *r);
+        viewport_label(&p, *r, Vec3::new(0.0, 0.0, 1.0), "2dWireframe");
     }
     let p = ui.painter();
     for (r, tile) in tiles {
@@ -5420,10 +5468,36 @@ fn draw_candidate_ucs_triad(app: &CadApp, p: &egui::Painter, xf: &Xf, _rect: Rec
     }
 }
 
-fn viewport_label(p: &egui::Painter, rect: Rect) {
+fn view_label_name(dir: Vec3) -> &'static str {
+    let d = dir.normalized();
+    let (x, y, z) = (d.x, d.y, d.z);
+    let a = 0.35;
+    match ((x > a) as i8 - (x < -a) as i8, (y > a) as i8 - (y < -a) as i8, (z > a) as i8 - (z < -a) as i8) {
+        (0, 0, 1) => "Top",
+        (0, 0, -1) => "Bottom",
+        (0, -1, 0) => "Front",
+        (0, 1, 0) => "Back",
+        (1, 0, 0) => "Right",
+        (-1, 0, 0) => "Left",
+        (-1, -1, 1) => "SW Isometric",
+        (1, -1, 1) => "SE Isometric",
+        (1, 1, 1) => "NE Isometric",
+        (-1, 1, 1) => "NW Isometric",
+        _ => "Custom View",
+    }
+}
+
+fn viewport_label(p: &egui::Painter, rect: Rect, direction: Vec3, style: &str) {
     let t = Tokens::get();
     let at = pos2(rect.left() + 10.0, rect.top() + 8.0);
-    p.text(at, egui::Align2::LEFT_TOP, crate::tl!("+  |  Top  |  2D Wireframe"), crate::theme::small(), t.canvas_ink);
+    let view_name = view_label_name(direction);
+    let label = if view_name == "Top" && style == "2dWireframe" {
+        crate::tl!("+  |  Top  |  2D Wireframe").to_string()
+    } else {
+        let style = if style == "2dWireframe" { "2D Wireframe" } else { style };
+        format!("+  |  {}  |  {}", crate::i18n::t(view_name), crate::i18n::t(style))
+    };
+    p.text(at, egui::Align2::LEFT_TOP, label, crate::theme::small(), t.canvas_ink);
 
     let help_at = pos2(rect.left() + 10.0, rect.top() + 26.0);
     p.text(
@@ -7475,7 +7549,7 @@ mod hatch_pick_tests {
             })
             .expect("surviving semicircle");
         assert_eq!((kept.center, kept.radius, kept.start, kept.end), (center, 5.0, removed.end, removed.start));
-        let mesh = super::build_3d_mesh(&app.session, Vec3::ZERO, app.session.camera().view_dir(), false, None);
+        let mesh = super::build_3d_mesh(&app.session, Vec3::ZERO, app.session.camera().view_dir(), super::Visual3dMode::Wireframe, None);
         let (vertices, _) = mesh.lines.as_chunks::<{ crate::gpu::VERTEX3D_SIZE }>();
         let mut arc_vertices = 0;
         for vertex in vertices {
@@ -8749,7 +8823,7 @@ mod hatch_pick_tests {
         let origin = cam_swiso.target;
 
         // 1. WGPU 3D mesh route (`build_3d_mesh`) must contain 4 closed 3D segments (8 vertices * 16 bytes) with true Z
-        let mesh = super::build_3d_mesh(&app.session, origin, cam_swiso.view_dir(), false, None);
+        let mesh = super::build_3d_mesh(&app.session, origin, cam_swiso.view_dir(), super::Visual3dMode::Wireframe, None);
         assert_eq!(mesh.lines.len(), 8 * 16, "Closed 4-point 3D polyline must emit 4 line segments (8 vertices)");
         let zs: Vec<f32> = mesh.lines.as_chunks::<16>().0.iter().map(|c| f32::from_le_bytes([c[8], c[9], c[10], c[11]]) + origin.z as f32).collect();
         assert!(zs.iter().any(|&z| (z - 25.0).abs() < 1e-3), "Mesh vertices must preserve Z=25: {zs:?}");
@@ -8858,7 +8932,7 @@ mod hatch_pick_tests {
             let c = xf.rect.center();
 
             // WGPU 3D vertex buffer path (`build_3d_mesh`)
-            let mesh = super::build_3d_mesh(&app.session, origin, cam.view_dir(), false, None);
+            let mesh = super::build_3d_mesh(&app.session, origin, cam.view_dir(), super::Visual3dMode::Wireframe, None);
             // 1 segment for Line (2 verts) + 4 segments for closed 4-pt Polyline3d (8 verts) = 10 verts
             assert_eq!(mesh.lines.len(), 10 * 16, "{label}: expected 10 3D line vertices");
             let mesh_pts: Vec<Vec3> = mesh

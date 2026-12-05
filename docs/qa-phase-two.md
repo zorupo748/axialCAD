@@ -21,7 +21,7 @@ La primera fase se mantiene como línea base de rendimiento. La auditoría comun
 | QA-018 · DIMOVERRIDE | `precision`, `decimals` y `DIMDEC` resuelven al mismo campo. El alias de API se mantiene fuera de la tabla de variables DXF. |
 | QA-019 · Estados de capa | Guardar, renombrar, restaurar y borrar comparten la búsqueda por nombre. Se conserva la coincidencia exacta para dibujos antiguos con estados que solo difieren en mayúsculas y se rechaza una coincidencia ambigua. El fallo con nombre idéntico tras el cambio no se reprodujo en el motor local anterior. |
 | QA-020 · ZOOM.WINDOW | La variante JSON usaba el modo predeterminado de ZOOM. Ahora fuerza el modo ventana. La prueba enfrenta el resultado con `zoom {mode:"window"}` en un dibujo cuyas extensiones están fuera de la ventana. |
-| QA-021 · Estilos visuales | El catálogo anuncia 2D Wireframe y Conceptual. Wireframe sigue siendo un alias de 2D Wireframe. Se reconocen `shaded_with_edges` y `shades_of_gray` como estilos pendientes, con un error explícito. |
+| QA-021 · Estilos visuales | El catálogo ofrece 2D Wireframe, Conceptual, Shaded, Shaded with Edges y Shades of Gray. Wireframe sigue siendo un alias de 2D Wireframe. Los identificadores `shaded_with_edges` y `shades_of_gray` se aceptan. Hidden, Realistic, Sketchy y X-ray devuelven un error explícito. |
 | QA-022 · Vistas guardadas | El puente Python excluye `delete` explícitamente. La política nativa con permiso de escritura permite borrar por un único nombre literal. Rechaza comodines y listas. |
 | QA-023 · Visibilidad anotativa | El dibujo ya guardaba ANNOALLVISIBLE en la cabecera. La inspección serializaba un valor obsoleto del perfil. Ahora informa del estado del dibujo, que es el que lee el renderizador. |
 

@@ -10,11 +10,20 @@ La matriz original de 56 casos se ejecutó sobre la base con `cargo test -j 2 -p
 
 La prueba enfocada de identidades de la unión, intersección y diferencia con operandos vacíos pasó en el árbol de integración. La misma compilación superó las 31 pruebas unitarias de B-Rep. La matriz del árbol integrado pasó con 34 casos válidos, 1 defecto conocido, 2 no disponibles y 19 rechazos esperados. La integración geométrica quedó en `18d9131`, con las siete etapas de CI aprobadas y 3208 pruebas ejecutadas.
 
+## Métricas
+
+Copilot integró métricas analíticas de cajas, cilindros y esferas y sus cadenas de traslación, rotación, escala uniforme y simetría. Una caja de 40 × 30 × 5 mm devuelve 6000 mm³ y 3100 mm². Las pruebas verifican la invariancia bajo transformaciones rígidas, el escalado cuadrático del área y cúbico del volumen, y los límites analíticos del resultado.
+
+`query.metrics` incluye `volumeMethod` y `surfaceAreaMethod`. Los valores `analytical` identifican métricas analíticas y `mesh` identifica cálculos derivados de la teselación. Los resultados booleanos reutilizan el trabajador y la caché existentes. Se conservan `surfaceArea` y `surface_area` como alias.
+
 ## Estilos visuales
 
-OpenCode comprobó `Shaded`, `Shaded with Edges` y `Shades of Gray` en la rama de trabajo del visor. Pasaron 55 pruebas de renderizado, una prueba de alias y las comprobaciones de compilación del motor y la interfaz. Se obtuvieron capturas parciales en planta y en isométrica. Las primeras imágenes mostraban también los operandos porque `solid.subtract` los conserva por defecto. En una instancia aislada, el corte con `delete_operands: true` dejó un sólido con volumen de 11 607,902398 mm³. La captura de ese resultado falló porque el visor dejó de presentar frames. La revisión de cavidades, perspectiva, selección y paridad GPU/CPU queda pendiente.
+OpenCode comprobó `Shaded`, `Shaded with Edges` y `Shades of Gray` en la rama de trabajo del visor. Pasaron 55 pruebas de renderizado, una prueba de alias y las comprobaciones de compilación del motor y la interfaz. Se capturaron cinco estilos en planta y dos orientaciones isométricas sobre la placa perforada, con wgpu GL y Mesa llvmpipe bajo Xvfb. La instancia aislada devolvió un único sólido de 11 607,902398 mm³. La revisión de la imagen con aristas muestra el agujero pasante, la oclusión de sus paredes y los contornos sin diagonales de triangulación visibles. Perspectiva, selección y paridad GPU/CPU quedan pendientes.
 
-La etiqueta fija del visor se identificó como un problema separado y se corrigió en el worktree de gráficos. `Hidden` requiere verificar la oclusión con el fondo real del visor.
+La etiqueta del visor ahora se deriva de la vista y del estilo activo. `Hidden` requiere verificar la oclusión con el fondo real del visor.
+
+[Shaded](images/consolidation-shaded.png) · [Shaded with Edges](images/consolidation-shaded-edges.png) · [Shades of Gray](images/consolidation-gray.png)
+
 
 ## Rendimiento de referencia
 
@@ -38,6 +47,30 @@ Para repetir la medición con un binario de versión conocida:
 ```sh
 cargo xtask bench --cli /ruta/a/cadcraft-cli --warmup 2 --reps 7 --out /ruta/a/resultado.json
 ```
+
+## Regresión de control local QA-001 a QA-006
+
+Copilot ejecutó 50 pruebas nativas sobre `18d9131` y la prueba de carga en una instancia *release* aislada bajo Xvfb y Mesa llvmpipe. Los percentiles corresponden al control TCP autenticado en loopback con renderizado por software.
+
+| Operación | Muestras | p95, ms |
+| --- | ---: | ---: |
+| Lecturas `view.get` | 1000 | 30,901 |
+| Escrituras de puntos | 100 | 31,314 |
+| Lectura y escritura alternadas | 100 | 33,601 |
+| Ráfaga autenticada con cuatro clientes | 200 | 65,119 |
+| Lectura tras abrir una conexión autenticada | 40 | 38,074 |
+| Cambios de cámara durante la sustracción | 139 | 24,505 |
+| Métricas en caché | 10 | 35,324 |
+
+La prueba terminó sin timeouts ni cierres inesperados. La booleana tardó 8,976 s. También pasaron el oráculo de volumen, la restauración con Undo/Redo, la cancelación en cola y la comprobación de efecto único tras descartar la respuesta de una escritura. Las pruebas nativas cubrieron 13 casos del servidor de control, 17 del gateway MCP, 16 del motor de booleanas y 4 del cliente CLI.
+
+Con una instancia aislada y autenticada en el puerto indicado:
+
+```sh
+AXIAL_QA_PORT=17992 cargo test --release -p cadcraft --test control_load -- --ignored --nocapture
+```
+
+La prueba de carga no ejercitó el túnel remoto, el puente Python ni el movimiento físico del puntero. Los resultados no constituyen una medida del escritorio con GPU acelerada.
 
 ## Impresión 3D
 

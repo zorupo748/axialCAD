@@ -10,7 +10,10 @@ fn view_window_uses_corners_and_reports_supported_visual_styles() {
     let general = session.execute("zoom", &json!({"mode": "window", "p1": points["p1"], "p2": points["p2"]})).unwrap();
     assert_eq!(specific, general);
     assert_eq!(session.execute("view.get", &json!({})).unwrap()["height"], 20.0);
-    for style in ["shaded_with_edges", "shades_of_gray"] {
+    for (alias, canonical) in [("shaded", "Shaded"), ("shaded_with_edges", "Shaded with Edges"), ("shades_of_gray", "Shades of Gray")] {
+        assert_eq!(session.execute("vscurrent", &json!({"style":alias})).unwrap()["style"], canonical);
+    }
+    for style in ["hidden", "realistic", "sketchy", "xray"] {
         assert!(session.execute("vscurrent", &json!({"style":style})).unwrap_err().to_string().contains("not supported yet"));
     }
 }

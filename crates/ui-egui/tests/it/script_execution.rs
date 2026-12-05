@@ -814,10 +814,13 @@ fn test_vscurrent_interactive_and_programmatic() {
     assert!(res.is_ok());
     assert_eq!(session.settings.vscurrent, "Conceptual");
 
-    // 2. Programmatic unsupported style returns error
-    let res = session.execute("vscurrent", &serde_json::json!({ "style": "shaded" }));
-    assert!(res.is_err());
+    let shaded = session.execute("vscurrent", &serde_json::json!({ "style": "shaded" })).unwrap();
+    assert_eq!(shaded["style"], "Shaded");
+
+    // 2. Programmatic unsupported style returns error.
+    let res = session.execute("vscurrent", &serde_json::json!({ "style": "hidden" }));
     assert!(res.unwrap_err().to_string().contains("not supported yet"));
+    assert_eq!(session.settings.vscurrent, "Shaded");
 
     // 3. Programmatic unknown style
     let res = session.execute("vscurrent", &serde_json::json!({ "style": "unknown_style" }));

@@ -173,7 +173,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("vscurrent", "Visual Style", run_vscurrent)
             .menu(&["View", "Visual Styles"])
             .alias(&["vs"])
-            .params("{style: 2dwireframe|conceptual} (wireframe is an alias of 2dwireframe)")
+            .params("{style: 2dwireframe|conceptual|shaded|shaded with edges|shades of gray} (wireframe is an alias of 2dwireframe)")
             .noundo()
             .transparent()
             .interactive(|_| Ok(Box::new(VscurrentM))),
@@ -826,8 +826,10 @@ pub(crate) fn normalize_visual_style(style: &str) -> Option<(&'static str, bool)
     match s.as_str() {
         "2dwireframe" | "2d" | "2" | "wireframe" | "w" => Some(("2dWireframe", true)),
         "conceptual" | "c" => Some(("Conceptual", true)),
-        "realistic" | "r" | "hidden" | "h" | "shaded" | "s" | "shaded with edges" | "shaded_with_edges" | "edges" | "e" | "shades of gray"
-        | "shades_of_gray" | "gray" | "g" | "sketchy" | "k" | "xray" | "x-ray" | "x" => Some(("", false)),
+        "shaded" | "s" => Some(("Shaded", true)),
+        "shaded with edges" | "shaded_with_edges" | "shadedwithedges" | "edges" | "e" => Some(("Shaded with Edges", true)),
+        "shades of gray" | "shades_of_gray" | "shadesofgray" | "gray" | "g" => Some(("Shades of Gray", true)),
+        "realistic" | "r" | "hidden" | "h" | "sketchy" | "k" | "xray" | "x-ray" | "x" => Some(("", false)),
         _ => None,
     }
 }
@@ -845,16 +847,16 @@ fn run_vscurrent(s: &mut Session, p: &Value) -> Result<Value> {
             let name = raw.trim().trim_start_matches('_');
             Err(bad(
                 "vscurrent",
-                format!("Visual style '{name}' is not supported yet: axialCAD renderer currently supports 2dWireframe and Conceptual."),
+                format!(
+                    "Visual style '{name}' is not supported yet: axialCAD renderer currently supports 2dWireframe, Conceptual, Shaded, Shaded with Edges, and Shades of Gray."
+                ),
             ))
         }
         None => {
             let name = raw.trim().trim_start_matches('_');
             Err(bad(
                 "vscurrent",
-                format!(
-                    "Unknown visual style '{name}'. Enter an option [2dWireframe/Wireframe/Hidden/Realistic/Conceptual/Shaded/shaded with Edges/shades of Gray/Sketchy/X-ray]."
-                ),
+                format!("Unknown visual style '{name}'. Enter an option [2dWireframe/Wireframe/Conceptual/Shaded/Shaded with Edges/Shades of Gray]."),
             ))
         }
     }
@@ -870,18 +872,8 @@ impl Interactive for VscurrentM {
 
     fn prompt(&self, s: &Session) -> Prompt {
         let mut p = Prompt::new("Enter an option", Accept { enter: true, text: true, ..Accept::default() });
-        p.keywords = vec![
-            "2dWireframe".into(),
-            "Wireframe".into(),
-            "Hidden".into(),
-            "Realistic".into(),
-            "Conceptual".into(),
-            "Shaded".into(),
-            "shaded with Edges".into(),
-            "shades of Gray".into(),
-            "Sketchy".into(),
-            "X-ray".into(),
-        ];
+        p.keywords =
+            vec!["2dWireframe".into(), "Wireframe".into(), "Conceptual".into(), "Shaded".into(), "Shaded with Edges".into(), "Shades of Gray".into()];
         p.default = Some(s.settings.vscurrent.clone());
         p
     }
@@ -910,7 +902,7 @@ impl Interactive for VscurrentM {
                     Some((_, false)) => {
                         let name = trimmed.trim_start_matches('_');
                         Err(EngineError::Other(format!(
-                            "Visual style '{name}' is not supported yet: axialCAD renderer currently supports 2dWireframe and Conceptual."
+                            "Visual style '{name}' is not supported yet: axialCAD renderer currently supports 2dWireframe, Conceptual, Shaded, Shaded with Edges, and Shades of Gray."
                         )))
                     }
                     None => Err(EngineError::Other("Invalid option keyword.".into())),
@@ -926,6 +918,23 @@ enum PlanStage {
     #[default]
     Option,
     UcsName,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_visual_style;
+
+    #[test]
+    fn visual_style_aliases_cover_supported_3d_modes() {
+        assert_eq!(normalize_visual_style("wireframe"), Some(("2dWireframe", true)));
+        assert_eq!(normalize_visual_style("conceptual"), Some(("Conceptual", true)));
+        assert_eq!(normalize_visual_style("Hidden"), Some(("", false)));
+        assert_eq!(normalize_visual_style("SHADED"), Some(("Shaded", true)));
+        assert_eq!(normalize_visual_style("shaded with edges"), Some(("Shaded with Edges", true)));
+        assert_eq!(normalize_visual_style("shades of gray"), Some(("Shades of Gray", true)));
+        assert_eq!(normalize_visual_style("realistic"), Some(("", false)));
+        assert_eq!(normalize_visual_style("bogus"), None);
+    }
 }
 
 #[derive(Default)]
