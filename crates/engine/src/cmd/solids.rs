@@ -44,6 +44,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(ExtrudeM::new("DMEXTRUDE")))),
         CommandSpec::new("solid.extrude", "Extrude Profile", run_extrude).params("{profile: string|u64, height?: f64, direction?: [dx,dy,dz]}"),
         CommandSpec::new("solid.translate", "Translate Solid", run_translate).params("{handle: string|u64, delta: [dx,dy,dz]}"),
+        CommandSpec::new("solid.rotate", "Rotate Solid", run_rotate_solid)
+            .params("{handle: string|u64, origin?: [x,y,z], axis?: [x,y,z], angle: f64 (degrees)}"),
+        CommandSpec::new("solid.scale", "Scale Solid", run_scale_solid)
+            .params("{handle: string|u64, origin?: [x,y,z], factor: f64 (positive uniform)}"),
+        CommandSpec::new("solid.mirror", "Mirror Solid", run_mirror_solid).params(
+            "{handle: string|u64, origin?: [x,y,z] (default [0,0,0]), normal: [nx,ny,nz]} | {handle: string|u64, p1: [x,y,z], p2: [x,y,z], p3: [x,y,z]} (edits in place; optional copy?: bool)",
+        ),
         CommandSpec::new("solid.union", "Union Solids", run_union)
             .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64], delete_operands?: bool}"),
         CommandSpec::new("solid.subtract", "Subtract Solids", run_subtract)
@@ -584,30 +591,399 @@ fn run_translate(s: &mut Session, p: &Value) -> Result<Value> {
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.translate", "`handle` is required"))?;
     let delta = p.get("delta").and_then(parse_vec3).ok_or_else(|| bad("solid.translate", "`delta` [dx, dy, dz] is required"))?;
 
-    let ent = s.doc()?.entity(handle).ok_or_else(|| bad("solid.translate", "solid not found"))?;
-    let EntityKind::Solid3d(solid) = &ent.kind else {
-        return Err(bad("solid.translate", "entity is not a 3D solid"));
+    let mut candidate = {
+        let doc = s.doc()?;
+        let ent = doc.entity(handle).ok_or_else(|| bad("solid.translate", format!("entity {} not found", handle.hex())))?;
+        if doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+            return Err(bad("solid.translate", format!("entity {} is on a locked layer", handle.hex())));
+        }
+        let EntityKind::Solid3d(solid) = &ent.kind else {
+            return Err(bad("solid.translate", format!("entity {} is not a 3D solid", handle.hex())));
+        };
+        solid.clone()
     };
-    let mut translated = solid.clone();
-    translated.translate(delta);
-    if translated.faces.is_empty() || translated.status != Solid3dStatus::Evaluated {
-        let evaluated = BrepSolid::evaluate_recipe(&translated.recipe).map_err(|e| bad("solid.translate", e.to_string()))?;
-        translated.bbox = evaluated.bounding_box();
-        translated.faces = evaluated.to_face3d_mesh(0.05).map_err(|e| bad("solid.translate", e.to_string()))?;
-        translated.status = Solid3dStatus::Evaluated;
+
+    if !candidate.try_translate(delta) {
+        return Err(bad("solid.translate", "invalid translation parameters, coordinate overflow, or precision collapse"));
     }
-    if let Some(metrics) = primitive_metrics(&translated.recipe) {
-        translated.bbox = metrics.bbox;
+    if candidate.faces.is_empty() || candidate.status != Solid3dStatus::Evaluated {
+        validate_and_sync_solid(&mut candidate, "solid.translate")?;
     }
-    let new_bbox = translated.bbox;
-    if !new_bbox.min.is_finite() || !new_bbox.max.is_finite() || translated.faces.iter().any(|f| f.corners.iter().any(|p| !p.is_finite())) {
-        return Err(bad("solid.translate", "translation produces coordinates outside the finite range"));
+    if let Some(metrics) = primitive_metrics(&candidate.recipe) {
+        candidate.bbox = metrics.bbox;
     }
-    s.doc_mut()?.modify_entity(handle, |e| e.kind = EntityKind::Solid3d(translated))?;
+    let new_bbox = candidate.bbox;
+    s.doc_mut()?.modify_entity(handle, |e| {
+        e.kind = EntityKind::Solid3d(candidate.clone());
+    })?;
 
     Ok(json!({
         "status": "ok",
         "handle": handle.hex(),
+        "bbox": bbox_to_json(&new_bbox)
+    }))
+}
+
+/// Validate a candidate `Solid3d` after a rigid transform, re-evaluating B-Rep geometry and
+/// unifying its mesh faces and bounding box atomically.
+fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result<()> {
+    if !candidate.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
+    }
+
+    if candidate.uses_brep_evaluation() {
+        let eval = BrepSolid::evaluate_recipe(&candidate.recipe).map_err(|e| bad(cmd, format!("re-evaluation failed after transform: {e}")))?;
+        let eval_bbox = eval.bounding_box();
+        let eval_span = eval_bbox.size();
+        if !eval_bbox.is_finite() || !eval_span.is_finite() || eval_span.x <= 0.0 || eval_span.y <= 0.0 || eval_span.z <= 0.0 {
+            return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
+        }
+        let mesh = eval.triangulate(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
+        mesh.validate_closed_manifold().map_err(|e| bad(cmd, format!("transformed solid failed closedness validation: {e}")))?;
+        let faces = mesh.to_face3d_mesh();
+        if faces.is_empty() {
+            return Err(bad(cmd, "transformed solid produced an empty mesh"));
+        }
+        let mut face_bbox = Bounds3::EMPTY;
+        for f in &faces {
+            for c in &f.corners {
+                if !c.is_finite() {
+                    return Err(bad(cmd, "transformed solid mesh contains non-finite coordinates"));
+                }
+                face_bbox.add_point(*c);
+            }
+        }
+        let face_span = face_bbox.size();
+        if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 0.0 || face_span.y <= 0.0 || face_span.z <= 0.0 {
+            return Err(bad(cmd, "transformed solid mesh has invalid or degenerate bounds"));
+        }
+        candidate.bbox = face_bbox;
+        candidate.faces = faces;
+        candidate.status = Solid3dStatus::Evaluated;
+        return Ok(());
+    }
+
+    if candidate.is_mesh_only_sphere() {
+        let Some((center, radius)) = candidate.evaluated_sphere_params() else {
+            return Err(bad(cmd, "transformed sphere parameters overflowed or lost precision"));
+        };
+        if !cadcraft_doc::solid3d::faces_are_outward_sphere(&candidate.faces, center, radius) {
+            candidate.faces = cadcraft_doc::solid3d::sphere_faces(center, radius, 16, 32);
+        }
+        if candidate.faces.is_empty() {
+            return Err(bad(cmd, "sphere solid has no mesh faces"));
+        }
+        let mut face_bbox = Bounds3::EMPTY;
+        for f in &candidate.faces {
+            for c in &f.corners {
+                if !c.is_finite() {
+                    return Err(bad(cmd, "transformed sphere contains non-finite coordinates"));
+                }
+                face_bbox.add_point(*c);
+            }
+        }
+        let face_span = face_bbox.size();
+        if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 0.0 || face_span.y <= 0.0 || face_span.z <= 0.0 {
+            return Err(bad(cmd, "transformed sphere has invalid or degenerate bounds"));
+        }
+        candidate.bbox = face_bbox;
+        candidate.status = Solid3dStatus::Evaluated;
+        return Ok(());
+    }
+
+    Err(bad(cmd, "solid has an unsupported or invalid recipe"))
+}
+
+/// Rotate a `Solid3d` around `(origin, axis)` by `angle_rad` radians (right-hand rule),
+/// re-evaluating B-Rep geometry, bounding box, and visible mesh faces atomically before writing back.
+pub(super) fn rotate_solid_3d(solid: &mut Solid3d, origin: Vec3, axis: Vec3, angle_rad: f64, cmd: &'static str) -> Result<()> {
+    if !solid.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
+    }
+    if !origin.is_finite() || !axis.is_finite() || !angle_rad.is_finite() {
+        return Err(bad(cmd, "rotation origin, axis, and angle must be finite"));
+    }
+    let axis_len = axis.len();
+    if !axis_len.is_finite() || axis_len <= 1e-12 {
+        return Err(bad(cmd, "rotation axis must be non-zero"));
+    }
+
+    let mut candidate = solid.clone();
+    if !candidate.rotate(origin, axis, angle_rad) {
+        return Err(bad(cmd, "invalid rotation parameters or coordinate overflow"));
+    }
+    validate_and_sync_solid(&mut candidate, cmd)?;
+    *solid = candidate;
+    Ok(())
+}
+
+/// Uniformly scale a `Solid3d` about `origin` by a strictly positive finite `factor`,
+/// re-evaluating B-Rep geometry, bounding box, and visible mesh faces atomically before writing back.
+pub(super) fn scale_solid_3d(solid: &mut Solid3d, origin: Vec3, factor: f64, cmd: &'static str) -> Result<()> {
+    if !solid.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
+    }
+    if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
+        return Err(bad(cmd, "scale origin must be finite and factor must be strictly positive and finite"));
+    }
+
+    let mut candidate = solid.clone();
+    if !candidate.scale(origin, factor) {
+        return Err(bad(cmd, "invalid scale parameters, coordinate overflow, or precision collapse"));
+    }
+    validate_and_sync_solid(&mut candidate, cmd)?;
+    *solid = candidate;
+    Ok(())
+}
+
+/// Mirror (reflect) a `Solid3d` across the 3D plane `(origin, normal)`, re-evaluating B-Rep
+/// geometry, outward orientation, bounding box, and visible mesh faces atomically before writing
+/// back.
+pub(super) fn mirror_solid_3d(solid: &mut Solid3d, origin: Vec3, normal: Vec3, cmd: &'static str) -> Result<()> {
+    if !solid.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
+    }
+    if !origin.is_finite() {
+        return Err(bad(cmd, "mirror plane origin must be finite"));
+    }
+    let Some(unit_normal) = cadcraft_doc::solid3d::normalize_mirror_normal(normal) else {
+        return Err(bad(cmd, "mirror plane normal must be finite and non-zero"));
+    };
+
+    let mut candidate = solid.clone();
+    if !candidate.mirror(origin, unit_normal) {
+        return Err(bad(cmd, "invalid mirror parameters, coordinate overflow, or precision collapse"));
+    }
+    validate_and_sync_solid(&mut candidate, cmd)?;
+    *solid = candidate;
+    Ok(())
+}
+
+/// Apply a positive uniform 2D similarity matrix (orthogonal equal-length linear columns with
+/// `det = +s² > 0`, plus translation) to a `Solid3d` via the same validated atomic path as
+/// `ROTATE`/`SCALE` (used by `MOCORO` and `ALIGN`). Non-uniform scale, shear, and mirror/reflection
+/// leave the solid untouched without corrupting it.
+pub(super) fn apply_similarity_2d_transform_solid(solid: &mut Solid3d, m: &cadcraft_geom::Mat3, cmd: &'static str) -> Result<()> {
+    let c0 = m.apply_vec(cadcraft_geom::Vec2::X);
+    let c1 = m.apply_vec(cadcraft_geom::Vec2::Y);
+    let t = m.apply(cadcraft_geom::Vec2::ZERO);
+    if !c0.is_finite() || !c1.is_finite() || !t.is_finite() {
+        return Err(bad(cmd, "transform matrix contains non-finite values"));
+    }
+    let s0 = c0.x.hypot(c0.y);
+    let s1 = c1.x.hypot(c1.y);
+    if !s0.is_finite() || !s1.is_finite() {
+        return Err(bad(cmd, "transform matrix scale overflowed"));
+    }
+    if s0 <= 0.0 || s1 <= 0.0 {
+        return Ok(());
+    }
+    let u0 = c0 * (1.0 / s0);
+    let u1 = c1 * (1.0 / s1);
+    let unit_det = u0.x * u1.y - u0.y * u1.x;
+    let similarity = (s0 - s1).abs() <= 1e-9 * s0.max(s1) && u0.dot(u1).abs() <= 1e-9 && (unit_det - 1.0).abs() <= 1e-9;
+    if !similarity {
+        return Ok(());
+    }
+    if !solid.has_valid_recipe_references() {
+        return Err(bad(cmd, "solid has an empty or invalid recipe"));
+    }
+
+    let angle = u0.y.atan2(u0.x);
+    let mut candidate = solid.clone();
+    if (s0 - 1.0).abs() > 1e-15 && !candidate.scale(Vec3::ZERO, s0) {
+        return Err(bad(cmd, "invalid scale parameters, coordinate overflow, or precision collapse"));
+    }
+    if angle.abs() > 1e-15 && !candidate.rotate(Vec3::ZERO, Vec3::Z, angle) {
+        return Err(bad(cmd, "invalid rotation parameters or coordinate overflow"));
+    }
+    if (t.x != 0.0 || t.y != 0.0) && !candidate.try_translate(Vec3::new(t.x, t.y, 0.0)) {
+        return Err(bad(cmd, "translation overflow, precision collapse, or invalid solid recipe"));
+    }
+    validate_and_sync_solid(&mut candidate, cmd)?;
+    *solid = candidate;
+    Ok(())
+}
+
+fn run_rotate_solid(s: &mut Session, p: &Value) -> Result<Value> {
+    let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.rotate", "`handle` is required"))?;
+    let origin = match p.get("origin") {
+        Some(v) => parse_vec3(v).ok_or_else(|| bad("solid.rotate", "`origin` must be [x, y, z] with finite numbers"))?,
+        None => Vec3::ZERO,
+    };
+    let axis = match p.get("axis") {
+        Some(v) => parse_vec3(v).ok_or_else(|| bad("solid.rotate", "`axis` must be [x, y, z] with finite numbers"))?,
+        None => Vec3::Z,
+    };
+    let angle_deg = p
+        .get("angle")
+        .and_then(Value::as_f64)
+        .filter(|a| a.is_finite())
+        .ok_or_else(|| bad("solid.rotate", "`angle` (finite degrees) is required"))?;
+
+    let mut candidate = {
+        let doc = s.doc()?;
+        let ent = doc.entity(handle).ok_or_else(|| bad("solid.rotate", format!("entity {} not found", handle.hex())))?;
+        if doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+            return Err(bad("solid.rotate", "entity is on a locked layer"));
+        }
+        let EntityKind::Solid3d(solid) = &ent.kind else {
+            return Err(bad("solid.rotate", format!("entity {} is not a 3D Solid", handle.hex())));
+        };
+        solid.clone()
+    };
+
+    rotate_solid_3d(&mut candidate, origin, axis, angle_deg.to_radians(), "solid.rotate")?;
+    let new_bbox = candidate.bbox;
+
+    s.doc_mut()?.modify_entity(handle, |e| {
+        if let EntityKind::Solid3d(solid) = &mut e.kind {
+            *solid = candidate.clone();
+        }
+    })?;
+
+    Ok(json!({
+        "status": "ok",
+        "handle": handle.hex(),
+        "bbox": bbox_to_json(&new_bbox)
+    }))
+}
+
+fn parse_vec3_exact(v: &Value) -> Option<Vec3> {
+    if let Some(arr) = v.as_array() {
+        if arr.len() == 3 {
+            let x = arr.first()?.as_f64()?;
+            let y = arr.get(1)?.as_f64()?;
+            let z = arr.get(2)?.as_f64()?;
+            if x.is_finite() && y.is_finite() && z.is_finite() {
+                return Some(Vec3::new(x, y, z));
+            }
+        }
+        return None;
+    }
+    parse_vec3(v)
+}
+
+fn run_scale_solid(s: &mut Session, p: &Value) -> Result<Value> {
+    let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.scale", "`handle` is required"))?;
+    let origin = match p.get("origin") {
+        Some(v) => parse_vec3_exact(v).ok_or_else(|| bad("solid.scale", "`origin` must be [x, y, z] with 3 finite numbers"))?,
+        None => Vec3::ZERO,
+    };
+    let factor = p
+        .get("factor")
+        .and_then(Value::as_f64)
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .ok_or_else(|| bad("solid.scale", "`factor` (strictly positive finite number) is required"))?;
+
+    let mut candidate = {
+        let doc = s.doc()?;
+        let ent = doc.entity(handle).ok_or_else(|| bad("solid.scale", format!("entity {} not found", handle.hex())))?;
+        if doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+            return Err(bad("solid.scale", "entity is on a locked layer"));
+        }
+        let EntityKind::Solid3d(solid) = &ent.kind else {
+            return Err(bad("solid.scale", format!("entity {} is not a 3D Solid", handle.hex())));
+        };
+        solid.clone()
+    };
+
+    scale_solid_3d(&mut candidate, origin, factor, "solid.scale")?;
+    let new_bbox = candidate.bbox;
+
+    s.doc_mut()?.modify_entity(handle, |e| {
+        if let EntityKind::Solid3d(solid) = &mut e.kind {
+            *solid = candidate.clone();
+        }
+    })?;
+
+    Ok(json!({
+        "status": "ok",
+        "handle": handle.hex(),
+        "bbox": bbox_to_json(&new_bbox)
+    }))
+}
+
+fn parse_mirror_plane_params(p: &Value, cmd: &'static str) -> Result<(Vec3, Vec3)> {
+    let has_origin_normal = p.get("origin").is_some() || p.get("normal").is_some();
+    let has_three_points = p.get("p1").is_some() || p.get("p2").is_some() || p.get("p3").is_some();
+    if has_origin_normal && has_three_points {
+        return Err(bad(cmd, "specify either `{origin?, normal}` or `{p1, p2, p3}`, not both"));
+    }
+    if has_three_points {
+        let p1 = p.get("p1").and_then(parse_vec3_exact).ok_or_else(|| bad(cmd, "`p1` must be [x, y, z] with 3 finite numbers"))?;
+        let p2 = p.get("p2").and_then(parse_vec3_exact).ok_or_else(|| bad(cmd, "`p2` must be [x, y, z] with 3 finite numbers"))?;
+        let p3 = p.get("p3").and_then(parse_vec3_exact).ok_or_else(|| bad(cmd, "`p3` must be [x, y, z] with 3 finite numbers"))?;
+        let d1 = p2 - p1;
+        let d2 = p3 - p1;
+        let Some(u1) = cadcraft_doc::solid3d::normalize_mirror_normal(d1) else {
+            return Err(bad(cmd, "`p1` and `p2` must be distinct finite points"));
+        };
+        let Some(u2) = cadcraft_doc::solid3d::normalize_mirror_normal(d2) else {
+            return Err(bad(cmd, "`p1` and `p3` must be distinct finite points"));
+        };
+        let cross = u1.cross(u2);
+        if !cross.is_finite() || cross.len() <= 1e-12 {
+            return Err(bad(cmd, "three mirror plane points `p1`, `p2`, `p3` must be non-collinear"));
+        }
+        let unit = cadcraft_doc::solid3d::normalize_mirror_normal(cross)
+            .ok_or_else(|| bad(cmd, "three mirror plane points `p1`, `p2`, `p3` must be non-collinear"))?;
+        return Ok((p1, unit));
+    }
+
+    let origin = match p.get("origin") {
+        Some(v) => parse_vec3_exact(v).ok_or_else(|| bad(cmd, "`origin` must be [x, y, z] with 3 finite numbers"))?,
+        None => Vec3::ZERO,
+    };
+    let raw_normal = p.get("normal").and_then(parse_vec3_exact).ok_or_else(|| bad(cmd, "`normal` must be [nx, ny, nz] with 3 finite numbers"))?;
+    let unit = cadcraft_doc::solid3d::normalize_mirror_normal(raw_normal).ok_or_else(|| bad(cmd, "`normal` must be a finite non-zero 3D vector"))?;
+    Ok((origin, unit))
+}
+
+fn run_mirror_solid(s: &mut Session, p: &Value) -> Result<Value> {
+    let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("solid.mirror", "`handle` is required"))?;
+    let (origin, normal) = parse_mirror_plane_params(p, "solid.mirror")?;
+    let copy = match p.get("copy") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("solid.mirror", "`copy` must be a boolean"))?,
+    };
+
+    let (mut candidate, source_entity) = {
+        let doc = s.doc()?;
+        let ent = doc.entity(handle).ok_or_else(|| bad("solid.mirror", format!("entity {} not found", handle.hex())))?;
+        if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+            return Err(bad("solid.mirror", "entity is on a locked layer"));
+        }
+        let EntityKind::Solid3d(solid) = &ent.kind else {
+            return Err(bad("solid.mirror", format!("entity {} is not a 3D Solid", handle.hex())));
+        };
+        (solid.clone(), (**ent).clone())
+    };
+
+    mirror_solid_3d(&mut candidate, origin, normal, "solid.mirror")?;
+    let new_bbox = candidate.bbox;
+
+    let out_handle = if copy {
+        let sp = s.doc()?.space_of(handle).ok_or_else(|| bad("solid.mirror", format!("entity {} has no space", handle.hex())))?;
+        let d = s.doc_mut()?;
+        let nh = d.new_handle();
+        let ne = cadcraft_doc::Entity { handle: nh, kind: EntityKind::Solid3d(candidate), ..source_entity };
+        if let Some(st) = d.space_mut(&sp) {
+            st.push(ne);
+        }
+        nh
+    } else {
+        s.doc_mut()?.modify_entity(handle, |e| {
+            if let EntityKind::Solid3d(solid) = &mut e.kind {
+                *solid = candidate.clone();
+            }
+        })?;
+        handle
+    };
+
+    Ok(json!({
+        "status": "ok",
+        "handle": out_handle.hex(),
         "bbox": bbox_to_json(&new_bbox)
     }))
 }
@@ -650,7 +1026,12 @@ pub(crate) struct SolidMetrics {
 
 impl SolidMetrics {
     fn new(solid: &BrepSolid, mesh: &TriangleMesh) -> Self {
-        Self { volume: mesh.signed_volume().abs(), surface_area: None, bbox: mesh.bounding_box(), boundaries: solid.boundaries_count() }
+        Self {
+            volume: mesh.signed_volume().abs(),
+            surface_area: Some(mesh.surface_area()),
+            bbox: mesh.bounding_box(),
+            boundaries: solid.boundaries_count(),
+        }
     }
 
     fn reply(self, handle: Handle) -> Value {
@@ -659,6 +1040,7 @@ impl SolidMetrics {
             "handle": handle.hex(),
             "volume": self.volume,
             "surfaceArea": self.surface_area,
+            "surface_area": self.surface_area,
             "bbox": bbox_to_json(&self.bbox),
             "boundaries": self.boundaries,
         })
@@ -1145,6 +1527,27 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
                     .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
                 FeatureOp::Translation { target_id: mapped_target, delta: *delta }
             }
+            FeatureOp::Rotation { target_id, origin, axis, angle } => {
+                let mapped_target = target_map
+                    .get(target_id)
+                    .copied()
+                    .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Rotation { target_id: mapped_target, origin: *origin, axis: *axis, angle: *angle }
+            }
+            FeatureOp::Scale { target_id, origin, factor } => {
+                let mapped_target = target_map
+                    .get(target_id)
+                    .copied()
+                    .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Scale { target_id: mapped_target, origin: *origin, factor: *factor }
+            }
+            FeatureOp::Mirror { target_id, origin, normal } => {
+                let mapped_target = target_map
+                    .get(target_id)
+                    .copied()
+                    .ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Mirror { target_id: mapped_target, origin: *origin, normal: *normal }
+            }
             FeatureOp::Boolean { kind, target_id, tool_id, oversized } => {
                 let mapped_target = target_map
                     .get(target_id)
@@ -1178,6 +1581,21 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
                 let mapped_target =
                     tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
                 FeatureOp::Translation { target_id: mapped_target, delta: *delta }
+            }
+            FeatureOp::Rotation { target_id, origin, axis, angle } => {
+                let mapped_target =
+                    tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Rotation { target_id: mapped_target, origin: *origin, axis: *axis, angle: *angle }
+            }
+            FeatureOp::Scale { target_id, origin, factor } => {
+                let mapped_target =
+                    tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Scale { target_id: mapped_target, origin: *origin, factor: *factor }
+            }
+            FeatureOp::Mirror { target_id, origin, normal } => {
+                let mapped_target =
+                    tool_map.get(target_id).copied().ok_or_else(|| bad(cmd, format!("invalid recipe: reference target_id {target_id} not found")))?;
+                FeatureOp::Mirror { target_id: mapped_target, origin: *origin, normal: *normal }
             }
             FeatureOp::Boolean { kind, target_id, tool_id, oversized } => {
                 let mapped_target =

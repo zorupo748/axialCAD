@@ -1501,7 +1501,12 @@ impl EntityKind {
                 h.origin = m.apply(h.origin);
             }
             EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(t3),
-            EntityKind::Face3d(f) => f.corners.iter_mut().for_each(t3),
+            EntityKind::Face3d(f) => {
+                f.corners.iter_mut().for_each(t3);
+                if mirror {
+                    crate::solid3d::reverse_face3d_winding(f);
+                }
+            }
             EntityKind::Region(r) => {
                 for v in r.loops.iter_mut().flat_map(|l| l.vertices.iter_mut()) {
                     v.p = m.apply(v.p);
@@ -1539,10 +1544,31 @@ impl EntityKind {
                 let a = if mirror { t.rotation() } else { t.rotation() + rot };
                 t.dir = Vec2::from_angle(cadcraft_geom::norm_angle(a)).to3(0.0);
             }
-            EntityKind::Solid3d(s) => {
-                let delta = m.apply(Vec2::ZERO);
-                if delta.x != 0.0 || delta.y != 0.0 {
-                    s.translate(Vec3::new(delta.x, delta.y, 0.0));
+            EntityKind::Solid3d(sol) => {
+                // Only apply true positive uniform 2D similarity transforms (orthogonal equal-length
+                // columns with det = +s² > 0, plus translation); non-uniform scale, shear, and
+                // reflection/mirror are not silently emulated on B-Rep solids.
+                let c0 = m.apply_vec(Vec2::X);
+                let c1 = m.apply_vec(Vec2::Y);
+                let t = m.apply(Vec2::ZERO);
+                if c0.is_finite() && c1.is_finite() && t.is_finite() {
+                    let s0 = c0.x.hypot(c0.y);
+                    let s1 = c1.x.hypot(c1.y);
+                    if s0.is_finite() && s1.is_finite() && s0 > 0.0 && s1 > 0.0 {
+                        let u0 = c0 * (1.0 / s0);
+                        let u1 = c1 * (1.0 / s1);
+                        let unit_det = u0.x * u1.y - u0.y * u1.x;
+                        let similarity = (s0 - s1).abs() <= 1e-9 * s0.max(s1) && u0.dot(u1).abs() <= 1e-9 && (unit_det - 1.0).abs() <= 1e-9;
+                        if similarity {
+                            let angle = u0.y.atan2(u0.x);
+                            let mut candidate = sol.clone();
+                            let scale_ok = if (s0 - 1.0).abs() > 1e-15 { candidate.scale(Vec3::ZERO, s0) } else { true };
+                            let rot_ok = if scale_ok && angle.abs() > 1e-15 { candidate.rotate(Vec3::ZERO, Vec3::Z, angle) } else { scale_ok };
+                            if rot_ok && candidate.try_translate(Vec3::new(t.x, t.y, 0.0)) {
+                                *sol = candidate;
+                            }
+                        }
+                    }
                 }
             }
             EntityKind::Unknown(_) => {}

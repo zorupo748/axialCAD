@@ -71,17 +71,17 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("rotate", "Rotate", run_rotate)
             .menu(&["Modify", "Rotate"])
             .alias(&["ro"])
-            .params("{handles?, base: [x,y], angle (degrees), copy?: bool}")
+            .params("{handles?, base: [x,y] (WCS XY), angle (degrees around WCS Z), copy?: bool; interactive ROTATE uses active UCS plane/normal}")
             .interactive(|_| Ok(Box::new(SelectThen::new(Op::Rotate)))),
         CommandSpec::new("scale", "Scale", run_scale)
             .menu(&["Modify", "Scale"])
             .alias(&["sc"])
-            .params("{handles?, base: [x,y], factor, copy?: bool}")
+            .params("{handles?, base: [x,y] | [x,y,z], factor (positive uniform), copy?: bool}")
             .interactive(|_| Ok(Box::new(SelectThen::new(Op::Scale)))),
         CommandSpec::new("mirror", "Mirror", run_mirror)
             .menu(&["Modify", "Mirror"])
             .alias(&["mi"])
-            .params("{handles?, p1, p2, erase?: bool}")
+            .params("{handles?, p1: [x,y] | [x,y,z], p2: [x,y] | [x,y,z], erase?: bool} (vertical WCS mirror plane through p1.xy->p2.xy; use solid.mirror for oblique 3D planes)")
             .interactive(|_| Ok(Box::new(SelectThen::new(Op::Mirror)))),
         CommandSpec::new("stretch", "Stretch", run_stretch)
             .menu(&["Modify", "Stretch"])
@@ -137,11 +137,324 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
-    edit_entities(s, hs, copy, |kind| kind.transform(m))
+    let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
+    {
+        let doc = s.doc()?;
+        let has_solid = selection_has_solid(doc, hs, copy);
+        for &h in hs {
+            let Some(ent) = doc.entity(h) else { continue };
+            if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+                continue;
+            }
+            if let EntityKind::Solid3d(solid) = &ent.kind {
+                let mut candidate = solid.clone();
+                super::solids::apply_similarity_2d_transform_solid(&mut candidate, m, "transform")?;
+                prepared.insert(h, EntityKind::Solid3d(candidate));
+            } else {
+                let mut candidate = ent.kind.clone();
+                candidate.transform(m);
+                if has_solid && !crate::finite::is_finite(&candidate) {
+                    return Err(bad(
+                        "transform",
+                        format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex()),
+                    ));
+                }
+                prepared.insert(h, candidate);
+            }
+        }
+    }
+
+    let d = s.doc_mut()?;
+    let mut out = Vec::new();
+    for &h in hs {
+        let Some(sp) = d.space_of(h) else { continue };
+        let Some(next_kind) = prepared.get(&h) else { continue };
+        if copy {
+            let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+            let nh = d.new_handle();
+            let ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
+            if let Some(st) = d.space_mut(&sp) {
+                st.push(ne);
+                out.push(nh);
+            }
+        } else {
+            let next_kind = next_kind.clone();
+            d.modify_entity(h, |e| e.kind = next_kind.clone())?;
+            out.push(h);
+        }
+    }
+    Ok(out)
 }
 
 pub(super) fn translate_entities_3d(s: &mut Session, hs: &[Handle], delta: Vec3, copy: bool) -> Result<Vec<Handle>> {
     edit_entities(s, hs, copy, |kind| kind.translate_3d(delta))
+}
+
+fn is_wcs_z_axis(axis: Vec3) -> bool {
+    let len = axis.len();
+    len.is_finite() && len > 1e-12 && (axis * (1.0 / len)).near(Vec3::Z, 1e-9)
+}
+
+fn selection_has_solid(doc: &cadcraft_doc::Drawing, hs: &[Handle], copy: bool) -> bool {
+    hs.iter().any(|&h| {
+        doc.entity(h)
+            .is_some_and(|ent| (copy || !doc.layer(&ent.common.layer).is_some_and(|l| l.locked)) && matches!(ent.kind, EntityKind::Solid3d(_)))
+    })
+}
+
+fn has_mixed_solid_and_planar(doc: &cadcraft_doc::Drawing, hs: &[Handle], copy: bool) -> bool {
+    let mut has_solid = false;
+    let mut has_non_solid = false;
+    for &h in hs {
+        let Some(ent) = doc.entity(h) else { continue };
+        if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+            continue;
+        }
+        if matches!(ent.kind, EntityKind::Solid3d(_)) {
+            has_solid = true;
+        } else {
+            has_non_solid = true;
+        }
+        if has_solid && has_non_solid {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, axis: Vec3, angle_rad: f64, copy: bool) -> Result<Vec<Handle>> {
+    if !pivot.is_finite() || !axis.is_finite() || !angle_rad.is_finite() || axis.len() <= 1e-12 {
+        return Err(bad("rotate", "pivot, axis, and angle must be finite with a non-zero axis"));
+    }
+    let mut rotated_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
+    {
+        let doc = s.doc()?;
+        if !is_wcs_z_axis(axis) && has_mixed_solid_and_planar(doc, hs, copy) {
+            return Err(bad("rotate", "cannot mix 3D solids and planar entities when rotating around a non-WCS-Z UCS axis"));
+        }
+        for &h in hs {
+            let Some(ent) = doc.entity(h) else { continue };
+            if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+                continue;
+            }
+            if let EntityKind::Solid3d(solid) = &ent.kind {
+                let mut candidate = solid.clone();
+                super::solids::rotate_solid_3d(&mut candidate, pivot, axis, angle_rad, "rotate")?;
+                rotated_solids.insert(h, candidate);
+            }
+        }
+    }
+
+    let m = Mat3::rotate_about(pivot.xy(), angle_rad);
+    let d = s.doc_mut()?;
+    let mut out = Vec::new();
+    for &h in hs {
+        let Some(sp) = d.space_of(h) else { continue };
+        if copy {
+            let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+            let nh = d.new_handle();
+            let mut ne = Entity { handle: nh, ..e };
+            if let Some(rotated) = rotated_solids.get(&h) {
+                ne.kind = EntityKind::Solid3d(rotated.clone());
+            } else {
+                ne.kind.transform(&m);
+            }
+            if let Some(st) = d.space_mut(&sp) {
+                st.push(ne);
+                out.push(nh);
+            }
+        } else {
+            let locked = d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
+            if locked {
+                continue;
+            }
+            if let Some(rotated) = rotated_solids.get(&h) {
+                let rotated = rotated.clone();
+                d.modify_entity(h, |e| e.kind = EntityKind::Solid3d(rotated.clone()))?;
+            } else {
+                d.modify_entity(h, |e| e.kind.transform(&m))?;
+            }
+            out.push(h);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, factor: f64, copy: bool) -> Result<Vec<Handle>> {
+    if !base3.is_finite() || !factor.is_finite() || factor <= 0.0 {
+        return Err(bad("scale", "base point must be finite and factor must be strictly positive and finite"));
+    }
+    let m = Mat3::scale_about(base3.xy(), factor);
+    let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
+    {
+        let doc = s.doc()?;
+        for &h in hs {
+            let Some(ent) = doc.entity(h) else { continue };
+            if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+                continue;
+            }
+            if let EntityKind::Solid3d(solid) = &ent.kind {
+                let mut candidate = solid.clone();
+                super::solids::scale_solid_3d(&mut candidate, base3, factor, "scale")?;
+                prepared.insert(h, EntityKind::Solid3d(candidate));
+            } else {
+                let mut candidate = ent.kind.clone();
+                candidate.transform(&m);
+                if !crate::finite::is_finite(&candidate) {
+                    return Err(bad(
+                        "scale",
+                        format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex()),
+                    ));
+                }
+                prepared.insert(h, candidate);
+            }
+        }
+    }
+
+    let d = s.doc_mut()?;
+    let mut out = Vec::new();
+    for &h in hs {
+        let Some(sp) = d.space_of(h) else { continue };
+        let Some(next_kind) = prepared.get(&h) else { continue };
+        if copy {
+            let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+            let nh = d.new_handle();
+            let ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
+            if let Some(st) = d.space_mut(&sp) {
+                st.push(ne);
+                out.push(nh);
+            }
+        } else {
+            let next_kind = next_kind.clone();
+            d.modify_entity(h, |e| e.kind = next_kind.clone())?;
+            out.push(h);
+        }
+    }
+    Ok(out)
+}
+
+/// Compute the WCS unit normal `(-dy, dx, 0) / hypot(dx, dy)` of the vertical mirror plane passing
+/// through the XY mirror line `a -> b`. Returns `None` if either point is non-finite, `b - a`
+/// overflows, or the two points coincide within `1e-12`.
+fn mirror_line_vertical_normal(a: Vec2, b: Vec2) -> Option<Vec3> {
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let d = b - a;
+    if !d.is_finite() {
+        return None;
+    }
+    let len = d.x.hypot(d.y);
+    if !len.is_finite() || len <= 1e-12 {
+        return None;
+    }
+    cadcraft_doc::solid3d::normalize_mirror_normal(Vec3::new(-d.y, d.x, 0.0))
+}
+
+/// Build the exact 2D planar reflection `Mat3` from the same validated origin `a` and unit normal
+/// `(nx, ny)` used for 3D solids (`H = I - 2 n n^T`, `t = 2 * dot(a, n) * n`), ensuring mixed
+/// selections never diverge for short mirror lines (`1e-12 < |b - a| <= 1e-9`) or very long lines.
+fn mirror_mat3_from_plane(origin: Vec2, unit_normal: Vec3) -> Mat3 {
+    let (nx, ny) = (unit_normal.x, unit_normal.y);
+    let two_d = 2.0 * (origin.x * nx + origin.y * ny);
+    Mat3 { a: 1.0 - 2.0 * nx * nx, b: -2.0 * nx * ny, c: -2.0 * nx * ny, d: 1.0 - 2.0 * ny * ny, e: two_d * nx, f: two_d * ny }
+}
+
+/// Mirror `hs` across the vertical WCS plane passing through `(a.x, a.y, 0)` with unit normal
+/// `normal` (perpendicular to `a -> b`), preparing and validating every solid and planar candidate
+/// atomically before mutating the drawing.
+pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec2, normal: Vec3, copy: bool) -> Result<Vec<Handle>> {
+    if !a.is_finite() || !b.is_finite() {
+        return Err(bad("mirror", "mirror line points must be finite"));
+    }
+    let Some(unit_normal) = cadcraft_doc::solid3d::normalize_mirror_normal(normal) else {
+        return Err(bad("mirror", "mirror line points coincide or overflow"));
+    };
+    let origin = Vec3::new(a.x, a.y, 0.0);
+    let m = mirror_mat3_from_plane(a, unit_normal);
+    let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
+    {
+        let doc = s.doc()?;
+        for &h in hs {
+            let Some(ent) = doc.entity(h) else { continue };
+            if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
+                continue;
+            }
+            if let EntityKind::Solid3d(solid) = &ent.kind {
+                let mut candidate = solid.clone();
+                super::solids::mirror_solid_3d(&mut candidate, origin, unit_normal, "mirror")?;
+                prepared.insert(h, EntityKind::Solid3d(candidate));
+            } else {
+                let mut candidate = ent.kind.clone();
+                candidate.transform(&m);
+                if !crate::finite::is_finite(&candidate) {
+                    return Err(bad(
+                        "mirror",
+                        format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex()),
+                    ));
+                }
+                prepared.insert(h, candidate);
+            }
+        }
+    }
+
+    let d = s.doc_mut()?;
+    let mut out = Vec::new();
+    for &h in hs {
+        let Some(sp) = d.space_of(h) else { continue };
+        let Some(next_kind) = prepared.get(&h) else { continue };
+        if copy {
+            let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+            let nh = d.new_handle();
+            let ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
+            if let Some(st) = d.space_mut(&sp) {
+                st.push(ne);
+                out.push(nh);
+            }
+        } else {
+            let next_kind = next_kind.clone();
+            d.modify_entity(h, |e| e.kind = next_kind.clone())?;
+            out.push(h);
+        }
+    }
+    Ok(out)
+}
+
+/// Strictly parse a 2D `[x, y]` (default `z = 0.0`) or 3D `[x, y, z]` point parameter,
+/// rejecting malformed third coordinates (such as `[4, 2, "bad"]`) instead of silently coercing them.
+fn point3_opt_z_req(cmd: &str, p: &Value, key: &str) -> Result<Vec3> {
+    let err = || bad(cmd, format!("`{key}` ([x, y] or [x, y, z] with finite numbers) is required"));
+    let Some(v) = p.get(key) else {
+        return Err(err());
+    };
+    if let Some(a) = v.as_array() {
+        if a.len() != 2 && a.len() != 3 {
+            return Err(err());
+        }
+        let x = a.first().and_then(Value::as_f64).ok_or_else(err)?;
+        let y = a.get(1).and_then(Value::as_f64).ok_or_else(err)?;
+        let z = match a.get(2) {
+            Some(zv) => zv.as_f64().ok_or_else(err)?,
+            None => 0.0,
+        };
+        let pt = Vec3::new(x, y, z);
+        return if pt.is_finite() { Ok(pt) } else { Err(err()) };
+    }
+    if let Some(s) = v.as_str() {
+        let pt = crate::prompt::parse_point3(s, Vec3::ZERO).ok_or_else(err)?;
+        return if pt.is_finite() { Ok(pt) } else { Err(err()) };
+    }
+    if let Some(obj) = v.as_object() {
+        let x = obj.get("x").and_then(Value::as_f64).ok_or_else(err)?;
+        let y = obj.get("y").and_then(Value::as_f64).ok_or_else(err)?;
+        let z = match obj.get("z") {
+            Some(zv) => zv.as_f64().ok_or_else(err)?,
+            None => 0.0,
+        };
+        let pt = Vec3::new(x, y, z);
+        return if pt.is_finite() { Ok(pt) } else { Err(err()) };
+    }
+    Err(err())
 }
 
 fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut EntityKind)) -> Result<Vec<Handle>> {
@@ -220,30 +533,30 @@ fn run_rotate(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let base = point_req("rotate", p, "base")?;
     let a = f64_req("rotate", p, "angle")?.to_radians();
-    let r = transform_entities(s, &hs, &Mat3::rotate_about(base, a), bool_or(p, "copy", false))?;
+    let r = rotate_entities_3d(s, &hs, Vec3::new(base.x, base.y, 0.0), Vec3::Z, a, bool_or(p, "copy", false))?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
 fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let base = point_req("scale", p, "base")?;
+    let base3 = point3_opt_z_req("scale", p, "base")?;
     let f = f64_req("scale", p, "factor")?;
-    if f <= 0.0 {
+    if !f.is_finite() || f <= 0.0 {
         return Err(bad("scale", "factor must be positive"));
     }
-    let r = transform_entities(s, &hs, &Mat3::scale_about(base, f), bool_or(p, "copy", false))?;
+    let r = scale_entities_3d(s, &hs, base3, f, bool_or(p, "copy", false))?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
 fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let a = point_req("mirror", p, "p1")?;
-    let b = point_req("mirror", p, "p2")?;
-    if a.near(b, 1e-12) {
-        return Err(bad("mirror", "mirror line points coincide"));
-    }
+    let a = point3_opt_z_req("mirror", p, "p1")?.xy();
+    let b = point3_opt_z_req("mirror", p, "p2")?.xy();
+    let Some(normal) = mirror_line_vertical_normal(a, b) else {
+        return Err(bad("mirror", "mirror line points coincide or overflow"));
+    };
     let erase_src = bool_or(p, "erase", false);
-    let r = transform_entities(s, &hs, &Mat3::mirror(a, b), !erase_src)?;
+    let r = mirror_entities_3d(s, &hs, a, b, normal, !erase_src)?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
@@ -2396,7 +2709,8 @@ impl SelectThen {
     /// SCALE Reference: reference length (typed, or two points), then new length (typed, or a
     /// point measured from the base point). The scale factor is new length / reference length.
     fn scale_reference(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        let Some(base) = self.pts.first().copied().map(Vec3::xy) else { return Ok(Step::Done) };
+        let Some(base3) = self.pts.first().copied() else { return Ok(Step::Done) };
+        let base = base3.xy();
         let i = match i {
             Input::Point(p) => Input::Point3(p.to3(0.0)),
             other => other,
@@ -2418,10 +2732,10 @@ impl SelectThen {
                 self.ref_len = Some(require_length(Some(a.xy().dist(p.xy())))?);
                 Ok(Step::Continue)
             }
-            (Some(r), _, Input::Point3(p)) => self.scale_by(s, base, base.dist(p.xy()) / r),
+            (Some(r), _, Input::Point3(p)) => self.scale_by(s, base3, base.dist(p.xy()) / r),
             (Some(r), _, Input::Text(t)) => {
                 let n = require_length(number(&t))?;
-                self.scale_by(s, base, n / r)
+                self.scale_by(s, base3, n / r)
             }
             (_, _, Input::Enter) => Ok(Step::Done),
             _ => Ok(Step::Continue),
@@ -2432,15 +2746,20 @@ impl SelectThen {
     /// point measured from the base point, or two points after `Points`). The objects turn by the
     /// new angle minus the reference angle.
     fn rotate_reference(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        let Some(base) = self.pts.first().copied().map(Vec3::xy) else { return Ok(Step::Done) };
+        let Some(base3) = self.pts.first().copied() else { return Ok(Step::Done) };
+        let ucs = s.ucs();
+        let use_ucs_plane = s.doc().is_ok_and(|d| selection_has_solid(d, &self.objs, self.copy_mode));
+        let proj = |p: Vec3| if use_ucs_plane { ucs.to_local(p).xy() } else { p.xy() };
+        let base_local = proj(base3);
         let i = match i {
             Input::Point(p) => Input::Point3(p.to3(0.0)),
             other => other,
         };
         let au = s.angle_settings();
         let angle = |t: &str| au.direction(t).filter(|a| a.is_finite()).ok_or_else(|| EngineError::Other("Requires an angle or point.".into()));
-        let two_points = |a: Vec2, p: Vec2| {
-            if a.near(p, 1e-12) { Err(EngineError::Other("The two points must differ.".into())) } else { Ok(a.angle_to(p)) }
+        let two_points = |a: Vec3, p: Vec3| {
+            let (al, pl) = (proj(a), proj(p));
+            if al.near(pl, 1e-12) { Err(EngineError::Other("The two points must differ.".into())) } else { Ok(al.angle_to(pl)) }
         };
         let Some(r) = self.ref_angle else {
             match (self.ref_from, i) {
@@ -2448,7 +2767,7 @@ impl SelectThen {
                 (None, Input::Text(t)) => self.ref_angle = Some(angle(&t)?),
                 (None, Input::Enter) => self.ref_angle = Some(0.0),
                 (Some(a), Input::Point3(p)) => {
-                    self.ref_angle = Some(two_points(a.xy(), p.xy())?);
+                    self.ref_angle = Some(two_points(a, p)?);
                     self.ref_from = None;
                 }
                 _ => {}
@@ -2460,17 +2779,18 @@ impl SelectThen {
                 self.ref_points = true;
                 return Ok(Step::Continue);
             }
-            (false, _, Input::Point3(p)) => base.angle_to(p.xy()),
+            (false, _, Input::Point3(p)) => base_local.angle_to(proj(p)),
             (false, _, Input::Text(t)) => angle(&t)?,
             (false, _, Input::Enter) => 0.0,
             (true, None, Input::Point3(p)) => {
                 self.ref_from = Some(p);
                 return Ok(Step::Continue);
             }
-            (true, Some(a), Input::Point3(p)) => two_points(a.xy(), p.xy())?,
+            (true, Some(a), Input::Point3(p)) => two_points(a, p)?,
             _ => return Ok(Step::Continue),
         };
-        transform_entities(s, &self.objs, &Mat3::rotate_about(base, new - r), self.copy_mode)?;
+        let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
+        rotate_entities_3d(s, &self.objs, base3, axis, new - r, self.copy_mode)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -2493,9 +2813,17 @@ impl SelectThen {
     /// once the reference angle is known, else the line from the first point.
     fn rotate_reference_preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let (Some(base), Ok(d)) = (self.pts.first().copied(), s.doc()) else { return Vec::new() };
+        let ucs = s.ucs();
+        if !is_wcs_z_axis(ucs.z_axis) && has_mixed_solid_and_planar(d, &self.objs, self.copy_mode) {
+            return Vec::new();
+        }
+        let use_ucs_plane = selection_has_solid(d, &self.objs, self.copy_mode);
         match (self.ref_angle, self.ref_points, self.ref_from) {
             (Some(r), false, _) => {
-                let m = Mat3::rotate_about(base.xy(), base.xy().angle_to(c) - r);
+                let cursor3 = s.preview_point3(c, base);
+                let delta_angle =
+                    if use_ucs_plane { ucs.to_local(base).xy().angle_to(ucs.to_local(cursor3).xy()) - r } else { base.xy().angle_to(c) - r };
+                let m = Mat3::rotate_about(base.xy(), delta_angle);
                 let mut out: Vec<EntityKind> = self
                     .objs
                     .iter()
@@ -2503,11 +2831,15 @@ impl SelectThen {
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
                         let mut k = e.kind.clone();
-                        k.transform(&m);
+                        if let EntityKind::Solid3d(sol) = &mut k {
+                            let _ = sol.rotate(base, ucs.z_axis, delta_angle);
+                        } else {
+                            k.transform(&m);
+                        }
                         k
                     })
                     .collect();
-                out.push(line3(base, s.preview_point3(c, base)));
+                out.push(line3(base, cursor3));
                 out
             }
             (_, _, Some(a)) => vec![line3(a, s.preview_point3(c, a))],
@@ -2515,11 +2847,11 @@ impl SelectThen {
         }
     }
 
-    fn scale_by(&mut self, s: &mut Session, base: Vec2, f: f64) -> Result<Step> {
+    fn scale_by(&mut self, s: &mut Session, base3: Vec3, f: f64) -> Result<Step> {
         let f = require_length(Some(f))?;
-        // The next SCALE offers this factor.
+        scale_entities_3d(s, &self.objs, base3, f, self.copy_mode)?;
+        // The next SCALE offers this factor only once the edit succeeds.
         s.last_used.scale_factor = f;
-        transform_entities(s, &self.objs, &Mat3::scale_about(base, f), self.copy_mode)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -2644,7 +2976,10 @@ impl Interactive for SelectThen {
             let yes = matches!(&i, Input::Keyword(k) if k == "Yes") || matches!(&i, Input::Text(t) if t.trim().to_ascii_lowercase().starts_with('y'));
             let Some(&a) = self.pts.first() else { return Ok(Step::Done) };
             let Some(&b) = self.pts.get(1) else { return Ok(Step::Done) };
-            transform_entities(s, &self.objs, &Mat3::mirror(a.xy(), b.xy()), !yes)?;
+            let Some(normal) = mirror_line_vertical_normal(a.xy(), b.xy()) else {
+                return Err(EngineError::Other("Mirror line points must differ.".into()));
+            };
+            mirror_entities_3d(s, &self.objs, a.xy(), b.xy(), normal, !yes)?;
             s.set_selection(Vec::new());
             return Ok(Step::Done);
         }
@@ -2705,7 +3040,11 @@ impl Interactive for SelectThen {
                 Ok(Step::Done)
             }
             (Op::Rotate, 1, inp @ (Input::Point3(_) | Input::Text(_) | Input::Enter)) => {
+                let base3 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
+                let ucs = s.ucs();
+                let use_ucs_plane = s.doc().is_ok_and(|d| selection_has_solid(d, &self.objs, self.copy_mode));
                 let a = match inp {
+                    Input::Point3(p) if use_ucs_plane => ucs.to_local(base3).xy().angle_to(ucs.to_local(p).xy()),
                     Input::Point3(p) => base.angle_to(p.xy()),
                     Input::Text(t) => s
                         .angle_settings()
@@ -2715,27 +3054,27 @@ impl Interactive for SelectThen {
                     _ => s.last_used.rotate_angle,
                 };
                 s.last_used.rotate_angle = a;
-                transform_entities(s, &self.objs, &Mat3::rotate_about(base, a), self.copy_mode)?;
+                let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
+                rotate_entities_3d(s, &self.objs, base3, axis, a, self.copy_mode)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
             (Op::Scale, 1, inp @ (Input::Point3(_) | Input::Text(_) | Input::Enter)) => {
+                let base3 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
                 let f = match inp {
-                    Input::Point3(p) => base.dist(p.xy()),
+                    Input::Point3(p) => require_length(Some(base.dist(p.xy())))?,
                     Input::Text(t) => {
                         number(&t).filter(|f| f.is_finite() && *f > 0.0).ok_or_else(|| EngineError::Other("Requires a positive number.".into()))?
                     }
-                    _ => s.last_used.scale_factor,
+                    _ => require_length(Some(s.last_used.scale_factor))?,
                 };
-                if f > 1e-12 && f.is_finite() {
-                    s.last_used.scale_factor = f;
-                    transform_entities(s, &self.objs, &Mat3::scale_about(base, f), self.copy_mode)?;
-                }
+                scale_entities_3d(s, &self.objs, base3, f, self.copy_mode)?;
+                s.last_used.scale_factor = f;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
             (Op::Mirror, 1, Input::Point3(p)) => {
-                if p.xy().near(base, 1e-12) {
+                if mirror_line_vertical_normal(base, p.xy()).is_none() {
                     return Err(EngineError::Other("Mirror line points must differ.".into()));
                 }
                 self.pts.push(p);
@@ -2754,37 +3093,91 @@ impl Interactive for SelectThen {
             return Vec::new();
         }
         let Some(base3) = self.pts.first().copied() else { return Vec::new() };
+        let Ok(d) = s.doc() else { return Vec::new() };
+        let cursor3 = s.preview_point3(c, base3);
+        let ucs = s.ucs();
+        if self.op == Op::Rotate && !is_wcs_z_axis(ucs.z_axis) && has_mixed_solid_and_planar(d, &self.objs, self.copy_mode) {
+            return Vec::new();
+        }
+        let use_ucs_plane = self.op == Op::Rotate && selection_has_solid(d, &self.objs, self.copy_mode);
+        let rotate_angle = (self.op == Op::Rotate)
+            .then(|| if use_ucs_plane { ucs.to_local(base3).xy().angle_to(ucs.to_local(cursor3).xy()) } else { base3.xy().angle_to(c) });
         let base = base3.xy();
+        let scale_factor = if self.op == Op::Scale {
+            if !self.reference {
+                match positive_length(Some(base.dist(c))) {
+                    Some(f) => Some(f),
+                    None => return Vec::new(),
+                }
+            } else {
+                match self.ref_len.and_then(|r| positive_length(Some(base.dist(c) / r))) {
+                    Some(f) => Some(f),
+                    None if self.ref_len.is_some() => return Vec::new(),
+                    None => return self.ref_from.map(|a| vec![line3(a, s.preview_point3(c, a))]).unwrap_or_default(),
+                }
+            }
+        } else {
+            None
+        };
+        let mirror_spec = if self.op == Op::Mirror {
+            let p2 = if self.ask_erase {
+                match self.pts.get(1) {
+                    Some(p) => p.xy(),
+                    None => return Vec::new(),
+                }
+            } else {
+                c
+            };
+            let Some(normal) = mirror_line_vertical_normal(base, p2) else {
+                return Vec::new();
+            };
+            Some((p2, normal))
+        } else {
+            None
+        };
         let m = match self.op {
             Op::Move | Op::Copy => Mat3::translate(c - base),
-            Op::Rotate => Mat3::rotate_about(base, base.angle_to(c)),
-            Op::Scale if !self.reference => Mat3::scale_about(base, base.dist(c).max(1e-9)),
-            Op::Scale => match self.ref_len.and_then(|r| positive_length(Some(base.dist(c) / r))) {
-                Some(f) => Mat3::scale_about(base, f),
-                None if self.ref_len.is_some() => return Vec::new(),
-                None => return self.ref_from.map(|a| vec![line3(a, s.preview_point3(c, a))]).unwrap_or_default(),
+            Op::Rotate => Mat3::rotate_about(base, rotate_angle.unwrap_or(0.0)),
+            Op::Scale => Mat3::scale_about(base, scale_factor.unwrap_or(1.0)),
+            Op::Mirror => match mirror_spec {
+                Some((_, normal)) => mirror_mat3_from_plane(base, normal),
+                None => return Vec::new(),
             },
-            Op::Mirror if !self.ask_erase => Mat3::mirror(base, c),
             _ => return Vec::new(),
         };
-        let Ok(d) = s.doc() else { return Vec::new() };
         let spatial_move = if self.op == Op::Move { s.preview_spatial_end_override(c, base3).map(|p| p - base3) } else { None };
-        let mut out: Vec<EntityKind> = self
-            .objs
-            .iter()
-            .take(500)
-            .filter_map(|h| d.entity(*h))
-            .map(|e| {
-                let mut k = e.kind.clone();
-                if let Some(delta) = spatial_move {
-                    k.translate_3d(delta);
-                } else {
-                    k.transform(&m);
+        // MIRROR defaults to keeping the source ("Erase source objects? <No>"), so locked layers
+        // are copied and should appear in preview unless an edit-in-place operation excludes them.
+        let include_locked = self.copy_mode || self.op == Op::Mirror;
+        let mut out: Vec<EntityKind> = Vec::new();
+        for e in
+            self.objs.iter().take(500).filter_map(|h| d.entity(*h)).filter(|e| include_locked || !d.layer(&e.common.layer).is_some_and(|l| l.locked))
+        {
+            let mut k = e.kind.clone();
+            if let Some(delta) = spatial_move {
+                k.translate_3d(delta);
+            } else if let (Some(angle), EntityKind::Solid3d(sol)) = (rotate_angle, &mut k) {
+                if !sol.rotate(base3, ucs.z_axis, angle) {
+                    return Vec::new();
                 }
-                k
-            })
-            .collect();
-        out.push(line3(base3, s.preview_point3(c, base3)));
+            } else if let (Some(factor), EntityKind::Solid3d(sol)) = (scale_factor, &mut k) {
+                if !sol.scale(base3, factor) {
+                    return Vec::new();
+                }
+            } else if let (Some((_, normal)), EntityKind::Solid3d(sol)) = (mirror_spec, &mut k) {
+                if !sol.mirror(Vec3::new(base.x, base.y, 0.0), normal) {
+                    return Vec::new();
+                }
+            } else {
+                k.transform(&m);
+                if !crate::finite::is_finite(&k) {
+                    return Vec::new();
+                }
+            }
+            out.push(k);
+        }
+        let rubber_end = if self.op == Op::Mirror && self.ask_erase { self.pts.get(1).copied().unwrap_or(cursor3) } else { cursor3 };
+        out.push(line3(base3, rubber_end));
         out
     }
     fn drag(&self, s: &Session, c: Vec2) -> Option<crate::prompt::Drag> {
@@ -2813,9 +3206,16 @@ impl Interactive for SelectThen {
         let matrix = match self.op {
             Op::Move | Op::Copy => Mat3::translate(c - base),
             Op::Rotate => Mat3::rotate_about(base, base.angle_to(c)),
-            Op::Scale if !self.reference => Mat3::scale_about(base, base.dist(c).max(1e-9)),
+            Op::Scale if !self.reference => Mat3::scale_about(base, positive_length(Some(base.dist(c)))?),
             Op::Scale => Mat3::scale_about(base, self.ref_len.and_then(|r| positive_length(Some(base.dist(c) / r)))?),
-            Op::Mirror if !self.ask_erase => Mat3::mirror(base, c),
+            Op::Mirror if !self.ask_erase => {
+                let normal = mirror_line_vertical_normal(base, c)?;
+                let m = mirror_mat3_from_plane(base, normal);
+                if !m.e.is_finite() || !m.f.is_finite() {
+                    return None;
+                }
+                m
+            }
             _ => return None,
         };
         let mut extra = vec![line3(base3, s.preview_point3(c, base3))];

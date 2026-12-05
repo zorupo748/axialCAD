@@ -9,14 +9,14 @@
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, EntityKind, Handle};
-use cadcraft_geom::{Mat3, Vec2};
+use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::other;
 use crate::cmd::curves::KW;
 use crate::cmd::helpers::line;
 use crate::cmd::machines::{SelOutcome, SelectPhase, number};
-use crate::cmd::modify::transform_entities;
+use crate::cmd::modify::{scale_entities_3d, transform_entities};
 use crate::cmd::{bad, point_req, point_value, targets};
 use crate::prompt::Drag;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -91,7 +91,11 @@ fn apply(s: &mut Session, objs: &[Handle], base: &mut Vec2, op: Op) -> Result<Ve
         s.echo(locked_message(locked));
     }
     if locked < live {
-        transform_entities(s, objs, &m, false)?;
+        if let Op::Scale(f) = op {
+            scale_entities_3d(s, objs, Vec3::new(b.x, b.y, 0.0), f, false)?;
+        } else {
+            transform_entities(s, objs, &m, false)?;
+        }
         if let Op::Move(p) = op {
             *base = p;
         }
