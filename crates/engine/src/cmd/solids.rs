@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::bad;
 use super::machines::{SelOutcome, SelectPhase};
+use super::solid_metrics::{Primitive, Transform, analytical_metrics};
 use super::{CommandSpec, Result, Session};
 use crate::units::{InsUnitInfo, insunits_info, insunits_name, parse_insunits_choice};
 use crate::{Accept, Input, Interactive, Prompt, Step};
@@ -1022,6 +1023,23 @@ pub(crate) struct SolidMetrics {
     surface_area: Option<f64>,
     bbox: Bounds3,
     boundaries: usize,
+    volume_method: MetricsMethod,
+    surface_area_method: MetricsMethod,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MetricsMethod {
+    Analytical,
+    Mesh,
+}
+
+impl MetricsMethod {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Analytical => "analytical",
+            Self::Mesh => "mesh",
+        }
+    }
 }
 
 impl SolidMetrics {
@@ -1031,6 +1049,8 @@ impl SolidMetrics {
             surface_area: Some(mesh.surface_area()),
             bbox: mesh.bounding_box(),
             boundaries: solid.boundaries_count(),
+            volume_method: MetricsMethod::Mesh,
+            surface_area_method: MetricsMethod::Mesh,
         }
     }
 
@@ -1043,6 +1063,8 @@ impl SolidMetrics {
             "surface_area": self.surface_area,
             "bbox": bbox_to_json(&self.bbox),
             "boundaries": self.boundaries,
+            "volumeMethod": self.volume_method.as_str(),
+            "surfaceAreaMethod": self.surface_area_method.as_str(),
         })
     }
 }
@@ -1079,45 +1101,37 @@ fn remember_metrics(s: &mut Session, recipe: Recipe, metrics: SolidMetrics) {
     }
 }
 
-/// Recognize a primitive followed only by translations. A compound recipe keeps
+/// Recognize a primitive followed only by supported analytical transforms. A compound recipe keeps
 /// the kernel's mesh-based metrics, even if it happens to contain primitives.
 fn primitive_metrics(recipe: &Recipe) -> Option<SolidMetrics> {
     let (primitive, transforms) = recipe.features.split_first()?;
     let mut previous = primitive.id;
-    let mut delta = Vec3::ZERO;
+    let mut chain = Vec::new();
     for feature in transforms {
-        let FeatureOp::Translation { target_id, delta: step } = feature.op else { return None };
-        if target_id != previous {
-            return None;
-        }
+        let transform = match feature.op {
+            FeatureOp::Translation { target_id, delta } if target_id == previous => Transform::Translation { delta },
+            FeatureOp::Rotation { target_id, origin, axis, angle } if target_id == previous => Transform::Rotation { origin, axis, angle },
+            FeatureOp::Scale { target_id, origin, factor } if target_id == previous => Transform::Scale { origin, factor },
+            FeatureOp::Mirror { target_id, origin, normal } if target_id == previous => Transform::Mirror { origin, normal },
+            _ => return None,
+        };
+        chain.push(transform);
         previous = feature.id;
-        delta = delta + step;
     }
-    let pi = std::f64::consts::PI;
-    let (volume, surface_area, bbox) = match primitive.op {
-        FeatureOp::Cylinder { center, radius, height, axis } if radius > 1e-9 && height > 1e-9 && axis.len() > 1e-9 => {
-            let axis = axis.normalized();
-            let start = center + delta;
-            let end = start + axis * height;
-            let radial = |component: f64| radius * (1.0 - component * component).max(0.0).sqrt();
-            let r = Vec3::new(radial(axis.x), radial(axis.y), radial(axis.z));
-            let low = Vec3::new(start.x.min(end.x), start.y.min(end.y), start.z.min(end.z));
-            let high = Vec3::new(start.x.max(end.x), start.y.max(end.y), start.z.max(end.z));
-            (pi * radius * radius * height, 2.0 * pi * radius * (height + radius), Bounds3::new(low - r, high + r))
-        }
-        FeatureOp::Sphere { center, radius } if radius > 0.0 => {
-            let center = center + delta;
-            let r = Vec3::new(radius, radius, radius);
-            let area = 4.0 * pi * radius * radius;
-            (area * radius / 3.0, area, Bounds3::new(center - r, center + r))
-        }
+    let primitive = match primitive.op {
+        FeatureOp::Box { origin, size } => Primitive::Box { origin, size },
+        FeatureOp::Cylinder { center, radius, height, axis } => Primitive::Cylinder { center, radius, height, axis },
+        FeatureOp::Sphere { center, radius } => Primitive::Sphere { center, radius },
         _ => return None,
     };
-    (volume.is_finite() && surface_area.is_finite() && bbox.min.is_finite() && bbox.max.is_finite()).then_some(SolidMetrics {
-        volume,
-        surface_area: Some(surface_area),
-        bbox,
+    let metrics = analytical_metrics(primitive, &chain)?;
+    Some(SolidMetrics {
+        volume: metrics.volume,
+        surface_area: Some(metrics.surface_area),
+        bbox: metrics.bounds,
         boundaries: 1,
+        volume_method: MetricsMethod::Analytical,
+        surface_area_method: MetricsMethod::Analytical,
     })
 }
 
