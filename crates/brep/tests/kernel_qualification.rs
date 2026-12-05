@@ -298,22 +298,27 @@ fn boolean_and_transforms(m: &mut Matrix) -> SolidResult {
     let inside = BrepSolid::box_dimensions(v(2.0, 2.0, 2.0), v(3.0, 4.0, 5.0))?;
     // The strictly contained result should be the inner cuboid (volume 60).
     m.solid("K17", a.intersect(&inside), Geometry::cuboid(v(2.0, 2.0, 2.0), v(3.0, 4.0, 5.0)));
-    m.expect_error("K18", cut(0.0, 50.0), Category::Defect, BrepError::NonTransversalIntersection(
-        "boolean difference failed: tool and target have coplanar or non-transversal faces. Ensure cutting tools extend through boundaries (through-cut tool oversizing).".into()));
-    for (id, bottom, height) in
-        [("K57-bottom-cap", 0.0, 25.0), ("K58-top-cap", 25.0, 25.0), ("K59-both-caps", 0.0, 50.0), ("K60-neither-cap", -5.0, 60.0)]
-    {
-        match cut(bottom, height) {
-            Ok(solid) => eprintln!(
-                "{id} clean: shells={} empty={} bbox={:?} volume={:?}",
-                solid.boundaries_count(),
-                solid.is_empty(),
-                solid.bounding_box(),
-                solid.volume(),
-            ),
-            Err(err) => eprintln!("{id} error: {err:?}"),
-        }
-    }
+    m.solid(
+        "K18",
+        recipe([
+            box_op(O, STOCK),
+            FeatureOp::Cylinder { center: v(50.0, 50.0, 0.0), radius: 10.0, height: 50.0, axis: Z },
+            boolean_op(BooleanKind::Difference, 1, 2),
+        ])
+        .evaluate(),
+        Geometry::drilled(50.0, true),
+    );
+
+    // A blind cut with an exactly coincident cap still takes the general kernel route.
+    m.expect_error(
+        "K57",
+        cut(0.0, 25.0),
+        Category::Defect,
+        BrepError::NonTransversalIntersection(
+            "boolean difference failed: tool and target have coplanar or non-transversal faces. Ensure cutting tools extend through boundaries (through-cut tool oversizing)."
+                .into(),
+        ),
+    );
     let tangent = BrepSolid::box_dimensions(v(10.0, 9.0, 8.0), v(2.0, 3.0, 4.0))?;
     empty_intersection(m, "K19", a.intersect(&tangent));
     let remote = BrepSolid::box_dimensions(v(200.0, 200.0, 200.0), v(2.0, 3.0, 4.0))?;
@@ -607,7 +612,7 @@ fn kernel_qualification() -> Result<(), Box<dyn std::error::Error>> {
     let implemented = a + b + d;
     let total = implemented + c;
     eprintln!("qualification total={total} (a)={a} (b)={b} (c)={c} (d)={d} implemented={}/{implemented} matrix={}/{total}", a + d, a + d);
-    assert_eq!(matrix.counts, [34, 1, 2, 19]);
+    assert_eq!(matrix.counts, [35, 1, 2, 19]);
     assert!(matrix.failures.is_empty(), "{}", matrix.failures.join("\n"));
     Ok(())
 }

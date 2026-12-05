@@ -116,6 +116,56 @@ impl BrepSolid {
         }
     }
 
+    /// Rebuild an axis-aligned box with an exact circular hole when a cylindrical
+    /// cutter covers its full thickness and meets at least one cap exactly.
+    pub(crate) fn coplanar_through_bore(&self, center: Vec3, radius: f64, height: f64, direction: Vec3) -> Option<Result<Self, BrepError>> {
+        let bounds = self.box_bounds?;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let (u, v, axis) = match (direction.x != 0.0, direction.y != 0.0, direction.z != 0.0) {
+            (true, false, false) => (y, z, x),
+            (false, true, false) => (z, x, y),
+            (false, false, true) => (x, y, z),
+            _ => return None,
+        };
+        let start = center.dot(axis);
+        let end = start + direction.dot(axis).signum() * height;
+        let lo = bounds.min.dot(axis);
+        let hi = bounds.max.dot(axis);
+        let (tool_lo, tool_hi) = (start.min(end), start.max(end));
+        if tool_lo > lo || tool_hi < hi || (tool_lo != lo && tool_hi != hi) {
+            return None;
+        }
+        let interior = |basis: Vec3| {
+            let lower = bounds.min.dot(basis);
+            let upper = bounds.max.dot(basis);
+            let at = center.dot(basis);
+            let guard = truck_modeling::TOLERANCE.max(64.0 * f64::EPSILON * lower.abs().max(upper.abs()));
+            at - lower - radius > guard && upper - at - radius > guard
+        };
+        if !interior(u) || !interior(v) {
+            return None;
+        }
+
+        let du = u * bounds.size().dot(u);
+        let dv = v * bounds.size().dot(v);
+        let hole_center = center + axis * (lo - start);
+        let point = |p: Vec3| Point3::new(p.x, p.y, p.z);
+        let vector = |p: Vec3| Vector3::new(p.x, p.y, p.z);
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let origin = bounds.min;
+            let [a, b, c, d] = [origin, origin + du, origin + du + dv, origin + dv].map(|p| builder::vertex(point(p)));
+            let outer = Wire::from_iter([builder::line(&a, &b), builder::line(&b, &c), builder::line(&c, &d), builder::line(&d, &a)]);
+            let edge_point = builder::vertex(point(hole_center + u * radius));
+            let hole = builder::rsweep(&edge_point, point(hole_center), vector(axis), Rad(std::f64::consts::TAU), 4);
+            let section: Face = builder::try_attach_plane(&[outer, hole.inverse()])
+                .map_err(|error| BrepError::InvalidGeometry(format!("invalid through-bore section: {error:?}")))?;
+            Ok(Self { inner: builder::tsweep(&section, vector(axis * (hi - lo))), box_bounds: None })
+        }));
+        Some(built.map_err(|_| BrepError::KernelPanic("panic while constructing the exact through bore".into())).and_then(|result| result))
+    }
+
     /// Construct a sphere with six rational surface patches.
     pub fn sphere(center: Vec3, radius: f64) -> Result<Self, BrepError> {
         if !center.is_finite()

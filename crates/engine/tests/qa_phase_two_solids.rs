@@ -72,3 +72,25 @@ fn coplanar_staggered_union_and_enclosed_cut_preserve_topology() {
         assert_eq!(stl["topology"]["non_manifold_edges"], 0);
     }
 }
+
+#[test]
+fn coplanar_through_bore_command_has_one_undo_step_and_printable_stl() {
+    let mut session = Session::new();
+    let stock = session.execute("solid.box", &json!({"size":[60,40,5]})).unwrap();
+    let tool = session.execute("solid.cylinder", &json!({"center":[30,20,0],"radius":5,"height":5})).unwrap();
+    let part = session.execute("solid.subtract", &json!({"target":stock["handle"],"tool":tool["handle"],"delete_operands":true})).unwrap();
+    let metrics = session.execute("query.metrics", &json!({"handle":part["handle"]})).unwrap();
+    let volume = 12000.0 - 125.0 * std::f64::consts::PI;
+    assert!((metrics["volume"].as_f64().unwrap() - volume).abs() < 3.0);
+    assert_eq!(session.doc().unwrap().entity_count(), 1);
+    session.execute("undo", &json!({})).unwrap();
+    assert_eq!(session.doc().unwrap().entity_count(), 2);
+    session.execute("redo", &json!({})).unwrap();
+    assert_eq!(session.doc().unwrap().entity_count(), 1);
+    let stl_path = std::env::temp_dir().join(format!("axialcad-qa-coplanar-bore-{}.stl", std::process::id()));
+    let output = session.execute("export.stl", &json!({"handles":[part["handle"]], "unit":"mm", "path":stl_path})).unwrap();
+    std::fs::remove_file(stl_path).unwrap();
+    assert_eq!(output["topology"]["open_edges"], 0);
+    assert_eq!(output["topology"]["non_manifold_edges"], 0);
+    assert_eq!(output["topology"]["consistent_orientation"], true);
+}

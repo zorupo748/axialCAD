@@ -280,14 +280,14 @@ fn test_solid_boolean_geometric_failure_atomicity() {
         .expect("create box");
     let h_box = box_res["handle"].as_str().expect("handle").to_string();
 
-    // Create a cylinder sharing top (Z=50) and bottom (Z=0) coplanar faces
+    // A blind cut from the box's bottom has one coplanar cap and takes the general kernel route.
     let cyl_res = session
         .execute(
             "solid.cylinder",
             &json!({
                 "center": [50.0, 50.0, 0.0],
                 "radius": 10.0,
-                "height": 50.0,
+                "height": 25.0,
                 "axis": [0.0, 0.0, 1.0]
             }),
         )
@@ -302,7 +302,8 @@ fn test_solid_boolean_geometric_failure_atomicity() {
         "solid.subtract",
         &json!({
             "target": h_box.clone(),
-            "tool": h_cyl.clone()
+            "tool": h_cyl.clone(),
+            "delete_operands": true
         }),
     );
     assert!(fail_res.is_err(), "coplanar subtraction must fail");

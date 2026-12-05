@@ -18,12 +18,17 @@ pub trait EvaluateRecipe {
 impl EvaluateRecipe for Recipe {
     fn evaluate(&self) -> Result<BrepSolid, BrepError> {
         let mut solids: HashMap<u64, BrepSolid> = HashMap::new();
+        let mut cylinders = HashMap::new();
         let mut last_id = None;
 
         for feature in &self.features {
+            cylinders.remove(&feature.id);
             let solid = match &feature.op {
                 FeatureOp::Box { origin, size } => BrepSolid::box_dimensions(*origin, *size)?,
-                FeatureOp::Cylinder { center, radius, height, axis } => BrepSolid::cylinder(*center, *radius, *height, *axis)?,
+                FeatureOp::Cylinder { center, radius, height, axis } => {
+                    cylinders.insert(feature.id, (*center, *radius, *height, *axis));
+                    BrepSolid::cylinder(*center, *radius, *height, *axis)?
+                }
                 FeatureOp::Sphere { center, radius } => BrepSolid::sphere(*center, *radius)?,
                 FeatureOp::Extrusion { profile, direction } => BrepSolid::extrude(profile, *direction)?,
                 FeatureOp::Boolean { kind, target_id, tool_id, .. } => {
@@ -34,7 +39,13 @@ impl EvaluateRecipe for Recipe {
                         solids.get(tool_id).ok_or_else(|| BrepError::InvalidGeometry(format!("boolean tool feature id {tool_id} not found")))?;
                     match kind {
                         BooleanKind::Union => target.union(tool)?,
-                        BooleanKind::Difference => target.subtract(tool, SubtractOptions::default())?,
+                        BooleanKind::Difference => match cylinders
+                            .get(tool_id)
+                            .and_then(|&(center, radius, height, axis)| target.coplanar_through_bore(center, radius, height, axis))
+                        {
+                            Some(result) => result?,
+                            None => target.subtract(tool, SubtractOptions::default())?,
+                        },
                         BooleanKind::Intersection => target.intersect(tool)?,
                     }
                 }

@@ -1357,3 +1357,29 @@ fn empty_boolean_operands_obey_set_identities() -> Result<(), BrepError> {
     }
     Ok(())
 }
+
+#[test]
+fn coplanar_through_bore_recipe_is_closed_and_matches_volume() -> Result<(), BrepError> {
+    let stock = Vec3::new(60.0, 40.0, 5.0);
+    let box_solid = BrepSolid::box_dimensions(Vec3::ZERO, stock)?;
+    for x in [5.0 - 1e-8, 5.0, 5.0 + 1e-8] {
+        assert!(box_solid.coplanar_through_bore(Vec3::new(x, 20.0, 0.0), 5.0, 5.0, Vec3::new(0.0, 0.0, 1.0)).is_none());
+    }
+    for (z, height, axis) in [(0.0, 5.0, Vec3::new(0.0, 0.0, 1.0)), (5.0, 6.0, Vec3::new(0.0, 0.0, -1.0)), (0.0, 6.0, Vec3::new(0.0, 0.0, 1.0))] {
+        let mut recipe = Recipe::new();
+        recipe.add_feature(1, FeatureOp::Box { origin: Vec3::ZERO, size: stock });
+        recipe.add_feature(2, FeatureOp::Cylinder { center: Vec3::new(30.0, 20.0, z), radius: 5.0, height, axis });
+        recipe.add_feature(3, FeatureOp::Boolean { kind: BooleanKind::Difference, target_id: 1, tool_id: 2, oversized: false });
+        let result = recipe.evaluate()?;
+        let mesh = result.triangulate(0.02)?;
+        mesh.validate_closed_manifold()?;
+        let expected = 12_000.0 - 125.0 * std::f64::consts::PI;
+        assert!((mesh.signed_volume() - expected).abs() < 3.0, "volume {}", mesh.signed_volume());
+        // The circular wall area equals the area removed from the two caps for h = r.
+        assert!((mesh.surface_area() - 5800.0).abs() < 3.0, "area {}", mesh.surface_area());
+        let bounds = mesh.bounding_box();
+        assert!((bounds.min - Vec3::ZERO).len() < 1e-8);
+        assert!((bounds.max - stock).len() < 1e-8);
+    }
+    Ok(())
+}
