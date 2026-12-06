@@ -1,3 +1,4 @@
+use cadcraft_doc::{EntityKind, FeatureOp, Handle};
 use cadcraft_engine::Session;
 use serde_json::json;
 
@@ -128,5 +129,95 @@ fn assert_bounds_close(metrics: &serde_json::Value, min: [f64; 3], max: [f64; 3]
     }
     for (actual, expected) in metrics["bbox"]["max"].as_array().unwrap().iter().zip(max) {
         assert!((actual.as_f64().unwrap() - expected).abs() < 1e-9, "{metrics}");
+    }
+}
+
+#[test]
+fn primitive_positions_reject_invalid_values_without_changing_the_drawing_or_history() {
+    let mut session = Session::new();
+    let first = session.execute("solid.box", &json!({"size": [2, 4, 6]})).unwrap();
+    let selected = Handle::parse_hex(first["handle"].as_str().unwrap()).unwrap();
+    session.execute("solid.box", &json!({"origin": [10, 0, 0], "size": [2, 4, 6]})).unwrap();
+    session.undo().unwrap();
+    assert!(session.doc().unwrap().entity(selected).is_some());
+    session.set_selection(vec![selected]);
+    let before = session.state().unwrap().clone();
+    assert_eq!(before.selection, vec![selected]);
+    assert!(!before.undo.is_empty() && !before.redo.is_empty());
+
+    for (command, field, params) in [("solid.box", "origin", json!({"size": [2, 4, 6]})), ("solid.sphere", "center", json!({"radius": 2}))] {
+        for invalid in [json!(null), json!([1, 2]), json!(["10 mm", 2, 3]), json!({"x": 1, "z": 3})] {
+            let mut params = params.clone();
+            params[field] = invalid;
+            let error = session.execute(command, &params).unwrap_err();
+            assert!(
+                matches!(error, cadcraft_engine::EngineError::BadParams { ref cmd, ref msg } if cmd == command && msg.contains(field)),
+                "{error}"
+            );
+
+            let after = session.state().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&before.doc, &after.doc));
+            assert_eq!(before.revision, after.revision);
+            assert_eq!(before.selection, after.selection);
+            for (previous, current) in [(&before.undo, &after.undo), (&before.redo, &after.redo)] {
+                assert_eq!(previous.len(), current.len());
+                for (previous, current) in previous.iter().zip(current) {
+                    assert!(std::sync::Arc::ptr_eq(&previous.doc, &current.doc));
+                    assert_eq!(previous.label, current.label);
+                    assert_eq!(previous.selection, current.selection);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn primitive_positions_accept_omission_arrays_and_coordinate_objects() {
+    for position in [None, Some(json!([10, -20, 30])), Some(json!({"x": 10, "y": -20, "z": 30}))] {
+        let mut session = Session::new();
+        let [x, y, z] = if position.is_some() { [10.0, -20.0, 30.0] } else { [0.0, 0.0, 0.0] };
+        let mut box_params = json!({"size": [2, 4, 6]});
+        let mut sphere_params = json!({"radius": 2});
+        if let Some(position) = position {
+            box_params["origin"] = position.clone();
+            sphere_params["center"] = position;
+        }
+
+        let box3d = session.execute("solid.box", &box_params).unwrap();
+        assert_eq!(box3d["bbox"], json!({"min": [x, y, z], "max": [x + 2.0, y + 4.0, z + 6.0]}));
+        let sphere = session.execute("solid.sphere", &sphere_params).unwrap();
+        assert_eq!(sphere["bbox"], json!({"min": [x - 2.0, y - 2.0, z - 2.0], "max": [x + 2.0, y + 2.0, z + 2.0]}));
+    }
+}
+
+#[test]
+fn legacy_sphere_commands_preserve_center_defaults() {
+    for command in ["sphere", "sph"] {
+        for (params, [x, y, z]) in [
+            (json!({"radius": 2}), [0.0, 0.0, 0.0]),
+            (json!({"radius": 2, "center": [10, -20, 30]}), [10.0, -20.0, 30.0]),
+            (json!({"radius": 2, "center": null}), [0.0, 0.0, 0.0]),
+        ] {
+            let mut session = Session::new();
+            let aliases = session.execute("aliasedit", &json!({})).unwrap();
+            assert_eq!(aliases["aliases"], json!({}));
+
+            let before_count = session.doc().unwrap().entity_count();
+            let reply = session.execute(command, &params).unwrap();
+            assert_eq!(reply["bbox"], json!({"min": [x - 2.0, y - 2.0, z - 2.0], "max": [x + 2.0, y + 2.0, z + 2.0]}));
+
+            let handle = Handle::parse_hex(reply["handle"].as_str().unwrap()).unwrap();
+            let doc = session.doc().unwrap();
+            assert_eq!(doc.entity_count(), before_count + 1);
+            let EntityKind::Solid3d(solid) = &doc.entity(handle).unwrap().kind else {
+                panic!("{command} did not create a solid");
+            };
+            assert_eq!(solid.recipe.features.len(), 1);
+            let FeatureOp::Sphere { center, radius } = solid.recipe.features[0].op else {
+                panic!("{command} did not create a sphere");
+            };
+            assert_eq!([center.x, center.y, center.z], [x, y, z]);
+            assert_eq!(radius, 2.0);
+        }
     }
 }
