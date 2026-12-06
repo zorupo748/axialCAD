@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["sph"])
             .params("{center?: [x,y,z], radius: f64}")
             .interactive(|_| Ok(Box::new(SphereM::default()))),
-        CommandSpec::new("solid.sphere", "Sphere", run_sphere).params("{center?: [x,y,z], radius: f64}"),
+        CommandSpec::new("solid.sphere", "Sphere", run_solid_sphere).params("{center?: [x,y,z], radius: f64}"),
         CommandSpec::new("extrude", "Extrude", run_extrude_multi)
             .menu(&["Draw", "Modeling", "Solids", "Extrude"])
             .alias(&["ext"])
@@ -104,7 +104,10 @@ fn bbox_to_json(b: &Bounds3) -> Value {
 }
 
 fn run_box(s: &mut Session, p: &Value) -> Result<Value> {
-    let origin = p.get("origin").and_then(parse_vec3).unwrap_or(Vec3::ZERO);
+    let origin = match p.get("origin") {
+        Some(value) => parse_vec3(value).ok_or_else(|| bad("solid.box", "`origin` must be a finite 3D vector"))?,
+        None => Vec3::ZERO,
+    };
     let size = p
         .get("size")
         .and_then(parse_vec3)
@@ -182,6 +185,18 @@ fn run_cylinder(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_sphere(s: &mut Session, p: &Value) -> Result<Value> {
     let center = p.get("center").and_then(parse_vec3).unwrap_or(Vec3::ZERO);
+    sphere_at(s, p, center)
+}
+
+fn run_solid_sphere(s: &mut Session, p: &Value) -> Result<Value> {
+    let center = match p.get("center") {
+        Some(value) => parse_vec3(value).ok_or_else(|| bad("solid.sphere", "`center` must be a finite 3D vector"))?,
+        None => Vec3::ZERO,
+    };
+    sphere_at(s, p, center)
+}
+
+fn sphere_at(s: &mut Session, p: &Value, center: Vec3) -> Result<Value> {
     let radius = p
         .get("radius")
         .and_then(Value::as_f64)
