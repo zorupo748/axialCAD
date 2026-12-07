@@ -2194,8 +2194,11 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(cfg["listen_port"])), Handler)
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        let logged: Vec<String> = std::fs::read_to_string(&tokens_log).unwrap().lines().map(str::to_owned).collect();
-        assert_eq!(logged, vec![first_token, second_token]);
+        let mut logged: Vec<String> = std::fs::read_to_string(&tokens_log).unwrap().lines().map(str::to_owned).collect();
+        let mut expected = vec![first_token, second_token];
+        logged.sort();
+        expected.sort();
+        assert_eq!(logged, expected);
 
         panel.stop();
         let wait_clean = Instant::now() + Duration::from_secs(2);

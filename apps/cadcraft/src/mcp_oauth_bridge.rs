@@ -886,19 +886,24 @@ fn spawn_health_probe(
 pub(crate) fn probe_ready(port: u16, expected_issuer: &str, expected_nonce: &str) -> ProbeHealth {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&address, HEALTH_TIMEOUT) else {
+        eprintln!("DBG connect failed");
         return ProbeHealth::NotReady;
     };
     if stream.set_read_timeout(Some(HEALTH_TIMEOUT)).is_err() || stream.set_write_timeout(Some(HEALTH_TIMEOUT)).is_err() {
+        eprintln!("DBG set timeout failed");
         return ProbeHealth::NotReady;
     }
     if write!(stream, "GET {WELL_KNOWN_PATH} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").is_err() {
+        eprintln!("DBG write failed");
         return ProbeHealth::NotReady;
     }
     let mut response = Vec::new();
     if std::io::BufReader::new(stream).take(MAX_RESPONSE_BYTES).read_to_end(&mut response).is_err() {
+        eprintln!("DBG read failed");
         return ProbeHealth::NotReady;
     }
     let Some(split) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
+        eprintln!("DBG no header split");
         return ProbeHealth::NotReady;
     };
     let (raw_head, raw_body) = response.split_at(split);
@@ -1327,7 +1332,14 @@ while sys.stdin.buffer.read(1) != b"":
             for idx in 0..3 {
                 let (mut stream, _) = srv.accept().unwrap();
                 let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf);
+                let mut request = Vec::new();
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut buf).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buf[..read]);
+                }
                 let body = r#"{"issuer":"https://fedora.tail451a97.ts.net/"}"#;
                 let resp = match idx {
                     0 => format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
