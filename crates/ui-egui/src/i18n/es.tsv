@@ -1455,3 +1455,31 @@
 	Choose folder	Elegir carpeta
 	Choose STL export folder	Elegir carpeta de exportación STL
 	Choose a folder to enable MCP STL export.	Elige una carpeta para habilitar la exportación STL por MCP.
+	Remote access · OAuth bridge (127.0.0.1)	Acceso remoto · Puente OAuth (127.0.0.1)
+	Enable local OAuth bridge	Habilitar puente OAuth local
+	Starts only after you enable it. Forwards external OAuth requests to the active local MCP endpoint using a fresh session pairing key.	Solo se inicia después de habilitarlo. Reenvía las solicitudes OAuth externas al endpoint MCP local activo con una clave de emparejamiento de sesión nueva.
+	Bridge port	Puerto del puente
+	Public OAuth URL	URL pública OAuth
+	Allowed GitHub user	Usuario de GitHub autorizado
+	GitHub OAuth client ID	Client ID de GitHub OAuth
+	GitHub OAuth client secret	Client Secret de GitHub OAuth
+	Save OAuth secret	Guardar secreto OAuth
+	Start OAuth bridge	Iniciar puente OAuth
+	Stop OAuth bridge	Detener puente OAuth
+	Clear saved OAuth secret	Borrar secreto OAuth guardado
+	GitHub OAuth secret is stored in Secret Service.	Secreto de GitHub OAuth guardado en Secret Service.
+	Secret Service is unavailable. The OAuth secret is kept for this session only and will not be saved to a file.	Secret Service no está disponible. El secreto OAuth se conserva solo en esta sesión y no se guardará en ningún archivo.
+	OAuth bridge is turned off.	El puente OAuth está desactivado.
+	OAuth bridge stopped.	Puente OAuth detenido.
+	Start the local MCP server before starting the OAuth bridge.	Inicia el servidor MCP local antes de arrancar el puente OAuth.
+	Enter the GitHub OAuth client ID.	Introduce el Client ID de GitHub OAuth.
+	Enter a valid HTTPS public URL for the OAuth bridge.	Introduce una URL pública HTTPS válida para el puente OAuth.
+	Enter a valid GitHub login for OAuth access.	Introduce un usuario de GitHub válido para el acceso OAuth.
+	Enter the GitHub OAuth client secret or save it in Secret Service.	Introduce el Client Secret de GitHub OAuth o guárdalo en Secret Service.
+	Loading saved OAuth secret from Secret Service…	Cargando secreto OAuth guardado desde Secret Service…
+	No saved GitHub OAuth secret was found in Secret Service.	No se encontró ningún secreto de GitHub OAuth guardado en Secret Service.
+	GitHub OAuth secret saved in Secret Service.	Secreto de GitHub OAuth guardado en Secret Service.
+	Saved GitHub OAuth secret removed.	Secreto de GitHub OAuth guardado eliminado.
+	The OAuth secret operation ended unexpectedly.	La operación con el secreto OAuth terminó de forma inesperada.
+	Removing the saved OAuth secret ended unexpectedly.	La eliminación del secreto OAuth guardado terminó de forma inesperada.
+	Secret Service is unavailable. Retry after unlocking it, or enter the OAuth secret for this session.	Secret Service no está disponible. Reintenta tras desbloquearlo o introduce el secreto OAuth para esta sesión.

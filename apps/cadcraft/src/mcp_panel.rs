@@ -37,6 +37,7 @@ struct PendingCredentialJob {
     kind: CredentialJob,
     service_gen: u64,
     remote_gen: u64,
+    oauth_gen: u64,
     rx: Receiver<CredentialResult>,
 }
 
@@ -62,12 +63,28 @@ pub(crate) struct Panel {
     remember_remote_key: bool,
     tunnel: Option<crate::mcp_tunnel::TunnelProcess>,
     tunnel_status: String,
+    oauth_bridge_enabled: bool,
+    oauth_bridge_port: u16,
+    oauth_public_url: String,
+    oauth_allowed_user: String,
+    oauth_client_id: String,
+    oauth_client_secret: String,
+    remember_oauth_secret: bool,
+    oauth_bridge: Option<crate::mcp_oauth_bridge::OAuthBridgeProcess>,
+    oauth_bridge_status: String,
+    oauth_recovery: bool,
     service_generation: u64,
     remote_generation: u64,
+    oauth_generation: u64,
     credential_job: Option<PendingCredentialJob>,
     clear_pairing_pending: bool,
+    clear_oauth_secret_pending: bool,
     pairing_recovery: bool,
     credential_runner: CredentialRunner,
+    #[cfg(test)]
+    oauth_python_override: Option<PathBuf>,
+    #[cfg(test)]
+    oauth_script_override: Option<String>,
     gateway: Option<NativeGateway>,
     permission: Arc<AtomicBool>,
     backend: LocalBackend,
@@ -82,6 +99,9 @@ enum CredentialJob {
     Clear,
     LoadTunnel,
     StoreTunnel,
+    LoadOAuthBridge,
+    StoreOAuthBridge,
+    ClearOAuthBridge,
 }
 
 impl Panel {
@@ -133,12 +153,43 @@ impl Panel {
             remember_remote_key: flag("remember_remote_key"),
             tunnel: None,
             tunnel_status: "Remote access is not configured.".into(),
+            oauth_bridge_enabled: flag("oauth_bridge_enabled"),
+            oauth_bridge_port: config
+                .get("oauth_bridge_port")
+                .and_then(Value::as_u64)
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p != 0)
+                .unwrap_or(crate::mcp_oauth_bridge::DEFAULT_BRIDGE_PORT),
+            oauth_public_url: config
+                .get("oauth_public_url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(crate::mcp_oauth_bridge::DEFAULT_PUBLIC_URL)
+                .to_owned(),
+            oauth_allowed_user: config
+                .get("oauth_allowed_user")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(crate::mcp_oauth_bridge::DEFAULT_ALLOWED_USER)
+                .to_owned(),
+            oauth_client_id: config.get("oauth_client_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            oauth_client_secret: String::new(),
+            remember_oauth_secret: flag("remember_oauth_secret"),
+            oauth_bridge: None,
+            oauth_bridge_status: "OAuth bridge is turned off.".into(),
+            oauth_recovery: false,
             service_generation: 1,
             remote_generation: 1,
+            oauth_generation: 1,
             credential_job: None,
             clear_pairing_pending: false,
+            clear_oauth_secret_pending: false,
             pairing_recovery: false,
             credential_runner,
+            #[cfg(test)]
+            oauth_python_override: None,
+            #[cfg(test)]
+            oauth_script_override: None,
             gateway: None,
             permission,
             backend,
@@ -154,23 +205,29 @@ impl Panel {
         panel
     }
 
+    fn settings_json(&self) -> Value {
+        json!({
+            "enabled":self.enabled,
+            "autostart":self.autostart,
+            "edit":self.edit,
+            "destructive":self.destructive,
+            "export_directory":self.export_directory,
+            "port":self.port,
+            "remember":self.remember,
+            "remote_enabled":self.remote_enabled,
+            "tunnel_id":self.tunnel_id,
+            "remember_remote_key":self.remember_remote_key,
+            "oauth_bridge_enabled":self.oauth_bridge_enabled,
+            "oauth_bridge_port":self.oauth_bridge_port,
+            "oauth_public_url":self.oauth_public_url,
+            "oauth_allowed_user":self.oauth_allowed_user,
+            "oauth_client_id":self.oauth_client_id,
+            "remember_oauth_secret":self.remember_oauth_secret
+        })
+    }
+
     pub(crate) fn save(&self, storage: &mut dyn eframe::Storage) {
-        storage.set_string(
-            SETTINGS,
-            json!({
-                "enabled":self.enabled,
-                "autostart":self.autostart,
-                "edit":self.edit,
-                "destructive":self.destructive,
-                "export_directory":self.export_directory,
-                "port":self.port,
-                "remember":self.remember,
-                "remote_enabled":self.remote_enabled,
-                "tunnel_id":self.tunnel_id,
-                "remember_remote_key":self.remember_remote_key
-            })
-            .to_string(),
-        );
+        storage.set_string(SETTINGS, self.settings_json().to_string());
     }
 
     fn is_running(&self) -> bool {
@@ -189,8 +246,39 @@ impl Panel {
             self.start();
         } else {
             self.remote_enabled = false;
+            self.oauth_bridge_enabled = false;
             self.pairing_recovery = false;
+            self.oauth_recovery = false;
             self.stop();
+        }
+    }
+
+    pub(crate) fn set_oauth_bridge_enabled(&mut self, enabled: bool) {
+        self.oauth_bridge_enabled = enabled;
+        self.oauth_recovery = false;
+        if enabled {
+            self.enabled = true;
+            if !self.is_running() {
+                self.start();
+            } else {
+                self.start_oauth_bridge();
+            }
+        } else {
+            self.stop_oauth_bridge();
+            self.oauth_bridge_status = "OAuth bridge is turned off.".into();
+        }
+    }
+
+    pub(crate) fn clear_oauth_secret(&mut self) {
+        self.stop_oauth_bridge();
+        self.oauth_client_secret.clear();
+        self.remember_oauth_secret = false;
+        self.oauth_recovery = false;
+        self.oauth_generation = self.oauth_generation.wrapping_add(1);
+        if self.credential_job.is_none() {
+            let _ = self.start_credential_job(CredentialJob::ClearOAuthBridge, Action::Clear);
+        } else {
+            self.clear_oauth_secret_pending = true;
         }
     }
 
@@ -264,6 +352,9 @@ impl Panel {
                 if self.remote_enabled {
                     self.start_remote();
                 }
+                if self.oauth_bridge_enabled {
+                    self.start_oauth_bridge();
+                }
             }
             Err(error) => {
                 self.gateway = None;
@@ -278,6 +369,7 @@ impl Panel {
     pub(crate) fn stop(&mut self) {
         self.service_generation = self.service_generation.wrapping_add(1);
         self.stop_remote();
+        self.stop_oauth_bridge();
         self.permission.store(false, Ordering::Release);
         self.gateway = None;
         self.check = None;
@@ -286,28 +378,41 @@ impl Panel {
         }
     }
 
+    fn set_credential_status(&mut self, kind: CredentialJob, message: impl Into<String>) {
+        let message = message.into();
+        match kind {
+            CredentialJob::LoadTunnel | CredentialJob::StoreTunnel => self.tunnel_status = message,
+            CredentialJob::LoadOAuthBridge | CredentialJob::StoreOAuthBridge | CredentialJob::ClearOAuthBridge => {
+                self.oauth_bridge_status = message;
+            }
+            CredentialJob::Load | CredentialJob::Store | CredentialJob::Clear => self.notice = message,
+        }
+    }
+
     fn start_credential_job(&mut self, kind: CredentialJob, action: Action) -> bool {
         if self.credential_job.is_some() {
-            let msg = "Another credential operation is already in progress.";
-            if matches!(kind, CredentialJob::LoadTunnel | CredentialJob::StoreTunnel) {
-                self.tunnel_status = msg.into();
-            } else {
-                self.notice = msg.into();
-            }
+            self.set_credential_status(kind, "Another credential operation is already in progress.");
             return false;
         }
         if !self.secret_service || self.profile.is_empty() {
-            if matches!(kind, CredentialJob::LoadTunnel | CredentialJob::StoreTunnel) {
-                self.tunnel_status = "Secret Service is unavailable. Enter a runtime key for this session.".into();
-            } else {
-                self.notice = "Secret Service is unavailable. Retry after unlocking it, or use a temporary pairing.".into();
-            }
+            let unavailable = match kind {
+                CredentialJob::LoadTunnel | CredentialJob::StoreTunnel => "Secret Service is unavailable. Enter a runtime key for this session.",
+                CredentialJob::LoadOAuthBridge | CredentialJob::StoreOAuthBridge | CredentialJob::ClearOAuthBridge => {
+                    "Secret Service is unavailable. Retry after unlocking it, or enter the OAuth secret for this session."
+                }
+                CredentialJob::Load | CredentialJob::Store | CredentialJob::Clear => {
+                    "Secret Service is unavailable. Retry after unlocking it, or use a temporary pairing."
+                }
+            };
+            self.set_credential_status(kind, unavailable);
             return false;
         }
-        let profile = if matches!(kind, CredentialJob::LoadTunnel | CredentialJob::StoreTunnel) {
-            format!("{}:openai-tunnel-runtime", self.profile)
-        } else {
-            self.profile.clone()
+        let profile = match kind {
+            CredentialJob::LoadTunnel | CredentialJob::StoreTunnel => format!("{}:openai-tunnel-runtime", self.profile),
+            CredentialJob::LoadOAuthBridge | CredentialJob::StoreOAuthBridge | CredentialJob::ClearOAuthBridge => {
+                format!("{}:oauth-bridge-github", self.profile)
+            }
+            CredentialJob::Load | CredentialJob::Store | CredentialJob::Clear => self.profile.clone(),
         };
         let wake = Arc::clone(&self.backend.wake);
         let runner = Arc::clone(&self.credential_runner);
@@ -317,17 +422,17 @@ impl Panel {
             wake();
         }) {
             Ok(_) => {
-                self.credential_job =
-                    Some(PendingCredentialJob { kind, service_gen: self.service_generation, remote_gen: self.remote_generation, rx });
+                self.credential_job = Some(PendingCredentialJob {
+                    kind,
+                    service_gen: self.service_generation,
+                    remote_gen: self.remote_generation,
+                    oauth_gen: self.oauth_generation,
+                    rx,
+                });
                 true
             }
             Err(error) => {
-                let message = error.to_string();
-                if matches!(kind, CredentialJob::LoadTunnel | CredentialJob::StoreTunnel) {
-                    self.tunnel_status = message;
-                } else {
-                    self.notice = message;
-                }
+                self.set_credential_status(kind, error.to_string());
                 false
             }
         }
@@ -346,9 +451,11 @@ impl Panel {
                     let kind = job.kind;
                     let service_gen = job.service_gen;
                     let remote_gen = job.remote_gen;
+                    let oauth_gen = job.oauth_gen;
                     self.credential_job = None;
                     let service_current = service_gen == self.service_generation;
                     let remote_current = service_current && remote_gen == self.remote_generation;
+                    let oauth_current = oauth_gen == self.oauth_generation;
                     match (kind, result) {
                         (CredentialJob::Load, Ok(Some(token))) if service_current && self.enabled && self.remember && !self.is_running() => {
                             self.bind(Some(token));
@@ -398,21 +505,60 @@ impl Panel {
                         (CredentialJob::StoreTunnel, Err(error)) if remote_current && self.enabled && self.remote_enabled => {
                             self.tunnel_status = error;
                         }
+                        (CredentialJob::LoadOAuthBridge, Ok(Some(secret)))
+                            if service_current && oauth_current && self.enabled && self.oauth_bridge_enabled && self.is_running() =>
+                        {
+                            self.oauth_client_secret = secret;
+                            self.oauth_recovery = false;
+                            self.start_oauth_bridge_with_secret();
+                        }
+                        (CredentialJob::LoadOAuthBridge, Ok(None))
+                            if service_current && oauth_current && self.enabled && self.oauth_bridge_enabled =>
+                        {
+                            self.oauth_recovery = true;
+                            self.oauth_bridge_status = "No saved GitHub OAuth secret was found in Secret Service.".into();
+                        }
+                        (CredentialJob::LoadOAuthBridge, Err(error))
+                            if service_current && oauth_current && self.enabled && self.oauth_bridge_enabled =>
+                        {
+                            self.oauth_recovery = true;
+                            self.oauth_bridge_status = error;
+                        }
+                        (CredentialJob::StoreOAuthBridge, Ok(_)) if oauth_current => {
+                            self.remember_oauth_secret = true;
+                            self.oauth_recovery = false;
+                            self.oauth_bridge_status = "GitHub OAuth secret saved in Secret Service.".into();
+                            persist = true;
+                            if service_current && self.enabled && self.oauth_bridge_enabled && self.is_running() && self.oauth_bridge.is_none() {
+                                self.start_oauth_bridge_with_secret();
+                            }
+                        }
+                        (CredentialJob::StoreOAuthBridge, Err(error)) if oauth_current => {
+                            self.oauth_bridge_status = error;
+                        }
+                        (CredentialJob::ClearOAuthBridge, Ok(_)) => {
+                            self.remember_oauth_secret = false;
+                            self.oauth_recovery = false;
+                            self.oauth_bridge_status = "Saved GitHub OAuth secret removed.".into();
+                            persist = true;
+                        }
+                        (CredentialJob::ClearOAuthBridge, Err(error)) => {
+                            self.oauth_bridge_status = error;
+                        }
                         _ => {}
                     }
-                    if self.clear_pairing_pending && self.credential_job.is_none() {
-                        self.clear_pairing_pending = false;
-                        let _ = self.start_credential_job(CredentialJob::Clear, Action::Clear);
-                    }
+                    self.run_pending_clear_jobs();
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     let kind = job.kind;
                     let service_gen = job.service_gen;
                     let remote_gen = job.remote_gen;
+                    let oauth_gen = job.oauth_gen;
                     self.credential_job = None;
                     let service_current = service_gen == self.service_generation;
                     let remote_current = service_current && remote_gen == self.remote_generation;
+                    let oauth_current = oauth_gen == self.oauth_generation;
                     match kind {
                         CredentialJob::Load if service_current && self.enabled && self.remember && !self.is_running() => {
                             self.pairing_recovery = true;
@@ -427,12 +573,19 @@ impl Panel {
                         CredentialJob::LoadTunnel | CredentialJob::StoreTunnel if remote_current && self.enabled && self.remote_enabled => {
                             self.tunnel_status = "The OpenAI runtime key operation ended unexpectedly.".into();
                         }
+                        CredentialJob::LoadOAuthBridge if service_current && oauth_current && self.enabled && self.oauth_bridge_enabled => {
+                            self.oauth_recovery = true;
+                            self.oauth_bridge_status = "The OAuth secret operation ended unexpectedly.".into();
+                        }
+                        CredentialJob::StoreOAuthBridge if oauth_current => {
+                            self.oauth_bridge_status = "The OAuth secret operation ended unexpectedly.".into();
+                        }
+                        CredentialJob::ClearOAuthBridge => {
+                            self.oauth_bridge_status = "Removing the saved OAuth secret ended unexpectedly.".into();
+                        }
                         _ => {}
                     }
-                    if self.clear_pairing_pending && self.credential_job.is_none() {
-                        self.clear_pairing_pending = false;
-                        let _ = self.start_credential_job(CredentialJob::Clear, Action::Clear);
-                    }
+                    self.run_pending_clear_jobs();
                 }
             }
         }
@@ -463,6 +616,39 @@ impl Panel {
             }
         }
 
+        if self.oauth_bridge.is_some() && !self.is_running() {
+            self.stop_oauth_bridge();
+            self.oauth_bridge_status = "The local MCP server is not running.".into();
+        }
+        if let Some(bridge) = &mut self.oauth_bridge {
+            let polled = bridge.poll_at(now);
+            let bridge_wake = match polled.state {
+                crate::mcp_oauth_bridge::State::Starting => {
+                    self.oauth_bridge_status = format!("OAuth bridge is starting on 127.0.0.1:{}…", self.oauth_bridge_port);
+                    polled.next_wake
+                }
+                crate::mcp_oauth_bridge::State::LocalReady => {
+                    self.oauth_bridge_status = format!(
+                        "OAuth bridge is listening on 127.0.0.1:{} for this session. Local OAuth metadata matched; external AI access is not verified.",
+                        self.oauth_bridge_port
+                    );
+                    polled.next_wake
+                }
+                crate::mcp_oauth_bridge::State::Delayed(message)
+                | crate::mcp_oauth_bridge::State::Unhealthy(message)
+                | crate::mcp_oauth_bridge::State::PortConflict(message) => {
+                    self.oauth_bridge_status = message;
+                    polled.next_wake
+                }
+                crate::mcp_oauth_bridge::State::Stopped(error) => {
+                    self.oauth_bridge = None;
+                    self.oauth_bridge_status = error;
+                    None
+                }
+            };
+            next_wake = combine_wake(next_wake, bridge_wake);
+        }
+
         if let Some(pending) = &self.check {
             match pending.rx.try_recv() {
                 Ok(result) => {
@@ -491,6 +677,19 @@ impl Panel {
             storage.flush();
         }
         next_wake
+    }
+
+    fn run_pending_clear_jobs(&mut self) {
+        if self.credential_job.is_some() {
+            return;
+        }
+        if self.clear_pairing_pending {
+            self.clear_pairing_pending = false;
+            let _ = self.start_credential_job(CredentialJob::Clear, Action::Clear);
+        } else if self.clear_oauth_secret_pending {
+            self.clear_oauth_secret_pending = false;
+            let _ = self.start_credential_job(CredentialJob::ClearOAuthBridge, Action::Clear);
+        }
     }
 
     fn start_remote(&mut self) {
@@ -549,6 +748,92 @@ impl Panel {
         }
     }
 
+    fn start_oauth_bridge(&mut self) {
+        if !self.oauth_bridge_enabled || self.oauth_bridge.is_some() {
+            return;
+        }
+        if !self.is_running() {
+            self.oauth_bridge_status = "Start the local MCP server before starting the OAuth bridge.".into();
+            self.start();
+            return;
+        }
+        if self.oauth_client_id.trim().is_empty() {
+            self.oauth_bridge_status = "Enter the GitHub OAuth client ID.".into();
+            return;
+        }
+        if !crate::mcp_oauth_bridge::valid_public_url(&self.oauth_public_url) {
+            self.oauth_bridge_status = "Enter a valid HTTPS public URL for the OAuth bridge.".into();
+            return;
+        }
+        if !crate::mcp_oauth_bridge::valid_allowed_user(&self.oauth_allowed_user) {
+            self.oauth_bridge_status = "Enter a valid GitHub login for OAuth access.".into();
+            return;
+        }
+        if !self.oauth_client_secret.is_empty() {
+            self.start_oauth_bridge_with_secret();
+        } else if self.remember_oauth_secret {
+            if self.start_credential_job(CredentialJob::LoadOAuthBridge, Action::Lookup) {
+                self.oauth_bridge_status = "Loading saved OAuth secret from Secret Service…".into();
+            } else {
+                self.oauth_recovery = true;
+            }
+        } else {
+            self.oauth_bridge_status = "Enter the GitHub OAuth client secret or save it in Secret Service.".into();
+        }
+    }
+
+    fn start_oauth_bridge_with_secret(&mut self) {
+        if self.oauth_bridge.is_some() || !self.oauth_bridge_enabled {
+            return;
+        }
+        let Some(gateway) = self.gateway.as_ref().filter(|gateway| gateway.is_running()) else {
+            self.oauth_bridge_status = "The local MCP server is not running.".into();
+            return;
+        };
+        let config = crate::mcp_oauth_bridge::BridgeConfig {
+            mcp_port: gateway.port(),
+            pairing_token: gateway.token().to_string(),
+            listen_port: self.oauth_bridge_port,
+            public_url: self.oauth_public_url.trim().to_owned(),
+            allowed_user: self.oauth_allowed_user.trim().to_owned(),
+            client_id: self.oauth_client_id.trim().to_owned(),
+            client_secret: self.oauth_client_secret.clone(),
+        };
+        self.oauth_generation = self.oauth_generation.wrapping_add(1);
+        let result = {
+            #[cfg(test)]
+            {
+                if let (Some(py), Some(script)) = (&self.oauth_python_override, &self.oauth_script_override) {
+                    crate::mcp_oauth_bridge::OAuthBridgeProcess::start_with(config, py, script, None, Arc::clone(&self.backend.wake))
+                } else {
+                    crate::mcp_oauth_bridge::OAuthBridgeProcess::start(config, Arc::clone(&self.backend.wake))
+                }
+            }
+            #[cfg(not(test))]
+            {
+                crate::mcp_oauth_bridge::OAuthBridgeProcess::start(config, Arc::clone(&self.backend.wake))
+            }
+        };
+        match result {
+            Ok(bridge) => {
+                self.oauth_bridge = Some(bridge);
+                self.oauth_recovery = false;
+                self.oauth_bridge_status = format!("OAuth bridge is starting on 127.0.0.1:{}…", self.oauth_bridge_port);
+            }
+            Err(error) => {
+                self.oauth_bridge_status = error;
+            }
+        }
+    }
+
+    fn stop_oauth_bridge(&mut self) {
+        self.oauth_generation = self.oauth_generation.wrapping_add(1);
+        self.oauth_bridge = None;
+        if self.oauth_bridge_enabled {
+            self.oauth_bridge_status = "OAuth bridge stopped.".into();
+        }
+    }
+
     fn verify(&mut self) {
         let Some(gateway) = self.gateway.as_ref().filter(|gateway| gateway.is_running()) else { return };
         if self.check.is_some() {
@@ -572,18 +857,7 @@ impl Panel {
         if app.ui.dialog.as_deref() != Some("mcp") {
             return;
         }
-        let before = (
-            self.enabled,
-            self.autostart,
-            self.edit,
-            self.destructive,
-            self.export_directory.clone(),
-            self.port,
-            self.remember,
-            self.remote_enabled,
-            self.tunnel_id.clone(),
-            self.remember_remote_key,
-        );
+        let before = self.settings_json();
         let mut open = true;
         egui::Window::new("MCP").open(&mut open).default_width(430.0).show(ctx, |ui| {
             let mut enabled = self.enabled;
@@ -729,6 +1003,74 @@ impl Panel {
                     ui.label(tl!("OpenAI workspace access controls govern who can use that tunnel. axialCAD stays on loopback; the old OAuth bridge is not changed."));
                 }
             });
+            ui.collapsing(tl!("Remote access · OAuth bridge (127.0.0.1)"), |ui| {
+                let mut oauth_enabled = self.oauth_bridge_enabled;
+                if ui.checkbox(&mut oauth_enabled, tl!("Enable local OAuth bridge")).changed() {
+                    self.set_oauth_bridge_enabled(oauth_enabled);
+                }
+                ui.label(tl!("Starts only after you enable it. Forwards external OAuth requests to the active local MCP endpoint using a fresh session pairing key."));
+                let bridge_running = self.oauth_bridge.is_some();
+                ui.horizontal(|ui| {
+                    ui.label(tl!("Bridge port"));
+                    ui.add_enabled(!bridge_running, egui::DragValue::new(&mut self.oauth_bridge_port).range(1..=u16::MAX));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tl!("Public OAuth URL"));
+                    if ui.add_enabled(!bridge_running, egui::TextEdit::singleline(&mut self.oauth_public_url)).changed() {
+                        self.oauth_generation = self.oauth_generation.wrapping_add(1);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tl!("Allowed GitHub user"));
+                    if ui.add_enabled(!bridge_running, egui::TextEdit::singleline(&mut self.oauth_allowed_user)).changed() {
+                        self.oauth_generation = self.oauth_generation.wrapping_add(1);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tl!("GitHub OAuth client ID"));
+                    if ui.add_enabled(!bridge_running, egui::TextEdit::singleline(&mut self.oauth_client_id)).changed() {
+                        self.oauth_generation = self.oauth_generation.wrapping_add(1);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tl!("GitHub OAuth client secret"));
+                    ui.add(egui::TextEdit::singleline(&mut self.oauth_client_secret).password(true));
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.secret_service && !self.oauth_client_secret.is_empty() && self.credential_job.is_none(),
+                            egui::Button::new(tl!("Save OAuth secret")),
+                        )
+                        .clicked()
+                    {
+                        let _ = self.start_credential_job(CredentialJob::StoreOAuthBridge, Action::Store(self.oauth_client_secret.clone()));
+                    }
+                    let start_oauth_label = if self.oauth_recovery { tl!("Retry") } else { tl!("Start OAuth bridge") };
+                    if ui
+                        .add_enabled(self.oauth_bridge_enabled && !bridge_running && self.credential_job.is_none(), egui::Button::new(start_oauth_label))
+                        .clicked()
+                    {
+                        self.oauth_recovery = false;
+                        self.start_oauth_bridge();
+                    }
+                    if ui.add_enabled(bridge_running, egui::Button::new(tl!("Stop OAuth bridge"))).clicked() {
+                        self.stop_oauth_bridge();
+                    }
+                    if ui
+                        .add_enabled(self.remember_oauth_secret || !self.oauth_client_secret.is_empty(), egui::Button::new(tl!("Clear saved OAuth secret")))
+                        .clicked()
+                    {
+                        self.clear_oauth_secret();
+                    }
+                });
+                if self.remember_oauth_secret {
+                    ui.label(tl!("GitHub OAuth secret is stored in Secret Service."));
+                } else if !self.secret_service {
+                    ui.label(tl!("Secret Service is unavailable. The OAuth secret is kept for this session only and will not be saved to a file."));
+                }
+                ui.label(i18n::t(&self.oauth_bridge_status));
+            });
             if !self.notice.is_empty() {
                 ui.label(i18n::t(&self.notice));
             }
@@ -755,24 +1097,20 @@ impl Panel {
         if !open {
             app.ui.dialog = None;
         }
-        if before
-            != (
-                self.enabled,
-                self.autostart,
-                self.edit,
-                self.destructive,
-                self.export_directory.clone(),
-                self.port,
-                self.remember,
-                self.remote_enabled,
-                self.tunnel_id.clone(),
-                self.remember_remote_key,
-            )
+        if before != self.settings_json()
             && let Some(storage) = storage
         {
             self.save(storage);
             storage.flush();
         }
+    }
+}
+
+fn combine_wake(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
     }
 }
 
@@ -1577,6 +1915,7 @@ mod tests {
             kind: CredentialJob::LoadTunnel,
             service_gen: panel_c.service_generation,
             remote_gen: panel_c.remote_generation,
+            oauth_gen: panel_c.oauth_generation,
             rx: rx_lt,
         });
         panel_c.set_remote_enabled(false);
@@ -1591,6 +1930,7 @@ mod tests {
             kind: CredentialJob::StoreTunnel,
             service_gen: panel_c.service_generation,
             remote_gen: panel_c.remote_generation,
+            oauth_gen: panel_c.oauth_generation,
             rx: rx_st,
         });
         panel_c.set_enabled(false);
@@ -1721,6 +2061,203 @@ mod tests {
         }
         assert!(panel.check.is_none());
         assert!(panel.notice.contains("Local check succeeded"));
+        panel.stop();
+    }
+
+    #[test]
+    fn oauth_bridge_is_off_by_default_and_does_not_start_without_explicit_opt_in() {
+        let storage = Storage(Some(json!({"enabled":true, "autostart":true, "port":0}).to_string()));
+        let (mut panel, _rx, _wake_rx) = test_panel(Some(&storage), false, noop_runner());
+        assert!(!panel.oauth_bridge_enabled);
+        assert!(panel.is_running());
+        assert!(panel.oauth_bridge.is_none());
+        assert!(!panel.edit);
+        assert!(!panel.destructive);
+        panel.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oauth_bridge_autostarts_with_saved_secret_and_restarts_when_local_pairing_rotates() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = std::env::temp_dir().join(format!("axialcad-panel-oauth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        let site = root.join("lib/python3.15/site-packages");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&site, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(root.join("pyvenv.cfg"), b"home = /usr/bin\n").unwrap();
+        std::fs::set_permissions(root.join("pyvenv.cfg"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let py_link = bin.join("python");
+        let sys_py = ["/usr/bin/python3", "/usr/bin/python"].into_iter().map(PathBuf::from).find(|p| p.is_file()).unwrap();
+        symlink(sys_py, &py_link).unwrap();
+
+        let port_probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let bridge_port = port_probe.local_addr().unwrap().port();
+        drop(port_probe);
+
+        let fake_secret = "oauth-synthetic-client-secret-value";
+        let storage = Storage(Some(
+            json!({
+                "enabled":true,
+                "autostart":false,
+                "port":0,
+                "oauth_bridge_enabled":true,
+                "oauth_bridge_port":bridge_port,
+                "oauth_public_url":"https://fedora.tail451a97.ts.net",
+                "oauth_allowed_user":"zorupo748",
+                "oauth_client_id":"synthetic-client-id",
+                "remember_oauth_secret":true
+            })
+            .to_string(),
+        ));
+        let runner: CredentialRunner = Arc::new(|action, profile| {
+            assert!(profile.ends_with(":oauth-bridge-github"));
+            match action {
+                Action::Lookup => Ok(Some("oauth-synthetic-client-secret-value".into())),
+                _ => Ok(None),
+            }
+        });
+        let (mut panel, _rx, wake_rx) = test_panel(Some(&storage), true, runner);
+        panel.oauth_python_override = Some(py_link);
+        let tokens_log = root.join("seen_tokens.log");
+        let synthetic_script = format!(
+            r#"
+import http.server, json, sys, threading
+cfg = json.loads(sys.stdin.buffer.readline(16385).decode("utf-8"))
+with open({log_path:?}, "a") as f:
+    f.write(cfg["pairing_token"] + "\n")
+def sentinel():
+    while sys.stdin.buffer.read(1) != b"":
+        pass
+    import os
+    os._exit(0)
+threading.Thread(target=sentinel, daemon=True).start()
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({{"issuer": cfg["public_url"]}}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("x-axialcad-bridge-instance", cfg["instance_nonce"])
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+http.server.ThreadingHTTPServer(("127.0.0.1", int(cfg["listen_port"])), Handler).serve_forever()
+"#,
+            log_path = tokens_log.to_str().unwrap()
+        );
+        panel.oauth_script_override = Some(synthetic_script);
+
+        // Starting local MCP loads OAuth secret from Secret Service and spawns bridge with first pairing token.
+        panel.start();
+        assert!(panel.is_running());
+        assert!(!panel.edit);
+        assert!(!panel.destructive);
+        let first_token = panel.gateway.as_ref().unwrap().token().to_string();
+        wake_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel.poll(None);
+        assert!(panel.oauth_bridge.is_some());
+
+        // Saving persisted state must never include pairing token or GitHub client secret.
+        let mut persisted = Storage::default();
+        panel.save(&mut persisted);
+        let raw_saved = persisted.0.unwrap();
+        assert!(!raw_saved.contains(&first_token));
+        assert!(!raw_saved.contains(fake_secret));
+        assert!(raw_saved.contains("synthetic-client-id"));
+
+        // Rotating local MCP (stop + start) drops old bridge and launches a new one with the new pairing token.
+        panel.stop();
+        assert!(panel.oauth_bridge.is_none());
+        let wait_free = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait_free && std::net::TcpListener::bind(("127.0.0.1", bridge_port)).is_err() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panel.start();
+        let second_token = panel.gateway.as_ref().unwrap().token().to_string();
+        assert_ne!(first_token, second_token);
+        assert!(panel.oauth_bridge.is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(&tokens_log)
+                && text.lines().count() >= 2
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let logged: Vec<String> = std::fs::read_to_string(&tokens_log).unwrap().lines().map(str::to_owned).collect();
+        assert_eq!(logged, vec![first_token, second_token]);
+
+        panel.stop();
+        let wait_clean = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait_clean && std::net::TcpListener::bind(("127.0.0.1", bridge_port)).is_err() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn locked_keyring_and_port_conflict_report_without_blocking_local_mcp() {
+        let storage = Storage(Some(
+            json!({
+                "enabled":true,
+                "autostart":false,
+                "port":0,
+                "oauth_bridge_enabled":true,
+                "oauth_client_id":"synthetic-client-id",
+                "remember_oauth_secret":true
+            })
+            .to_string(),
+        ));
+        let locked_runner: CredentialRunner =
+            Arc::new(|_, _| Err("Secret Service could not complete the request. Check that the keyring is unlocked.".into()));
+        let (mut panel, _rx, wake_rx) = test_panel(Some(&storage), true, locked_runner);
+        panel.start();
+        assert!(panel.is_running());
+
+        wake_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel.poll(None);
+        assert!(panel.oauth_bridge.is_none());
+        assert!(panel.oauth_recovery);
+        assert!(panel.oauth_bridge_status.contains("keyring is unlocked"));
+        assert!(panel.is_running(), "local loopback MCP must remain active");
+
+        // PortConflict from a foreign listener updates status cleanly without blocking local MCP.
+        let child = Arc::new(Mutex::new(crate::mcp_oauth_bridge::FakeChildState::default()));
+        let spawner = Arc::new(
+            |instance_id,
+             _port,
+             _url: String,
+             _nonce: String,
+             _cancelled,
+             tx: mpsc::Sender<crate::mcp_oauth_bridge::ProbeOutcome>,
+             _wake: ControlWake| {
+                let _ = tx.send(crate::mcp_oauth_bridge::ProbeOutcome { instance_id, health: crate::mcp_oauth_bridge::ProbeHealth::ForeignProcess });
+                true
+            },
+        );
+        let t0 = Instant::now();
+        panel.oauth_bridge = Some(crate::mcp_oauth_bridge::OAuthBridgeProcess::with_harness(t0, 18081, Arc::clone(&child), Arc::new(|| {}), spawner));
+        let _ = panel.poll_at(t0 + Duration::from_secs(2), None);
+        let _ = panel.poll_at(t0 + Duration::from_secs(2), None);
+        assert!(panel.oauth_bridge_status.contains("another process"));
+        assert!(panel.is_running());
+
+        // Unexpected bridge exit clears self.oauth_bridge without affecting local MCP.
+        child.lock().unwrap().exit = Some(Ok(Some(3)));
+        let _ = panel.poll_at(t0 + Duration::from_secs(3), None);
+        assert!(panel.oauth_bridge.is_none());
+        assert!(panel.oauth_bridge_status.contains("status 3"));
+        assert!(panel.is_running());
+
         panel.stop();
     }
 }

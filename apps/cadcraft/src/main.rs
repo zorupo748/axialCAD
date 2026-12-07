@@ -20,6 +20,7 @@ mod desktop_theme;
 mod graphics;
 mod logging;
 mod mcp_credentials;
+mod mcp_oauth_bridge;
 mod mcp_panel;
 mod mcp_tunnel;
 #[cfg(target_os = "macos")]
