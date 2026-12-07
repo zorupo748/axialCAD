@@ -1775,6 +1775,7 @@ mod tests {
             kind: CredentialJob::Load,
             service_gen: panel_disc.service_generation,
             remote_gen: panel_disc.remote_generation,
+            oauth_gen: panel_disc.oauth_generation,
             rx: rx_drop,
         });
         panel_disc.notice = "Loading saved pairing from Secret Service…".into();
