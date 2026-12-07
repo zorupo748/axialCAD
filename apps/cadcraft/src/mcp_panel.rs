@@ -1536,7 +1536,7 @@ mod tests {
         assert!(!storage.0.as_ref().unwrap().contains(&token));
         panel.stop();
         assert!(!panel.permission.load(Ordering::Acquire));
-        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+        assert_port_released(port);
         let reopened = Panel::load(Some(&storage), tx, wake);
         assert_ne!(reopened.gateway.as_ref().unwrap().token(), token);
     }
@@ -1657,6 +1657,22 @@ mod tests {
         Arc::new(|_, _| Ok(None))
     }
 
+    fn assert_port_released(port: u16) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match std::net::TcpListener::bind(("127.0.0.1", port)) {
+                Ok(listener) => {
+                    drop(listener);
+                    return;
+                }
+                Err(error) => {
+                    assert!(Instant::now() < deadline, "port {port} was not released: {error}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+    }
+
     #[test]
     fn toggling_enable_starts_immediately_and_disable_stops_and_revokes() {
         let mut storage = Storage(Some(json!({"enabled":false, "autostart":false, "port":0}).to_string()));
@@ -1676,7 +1692,7 @@ mod tests {
         assert!(!panel.is_running());
         assert!(panel.gateway.is_none());
         assert!(!panel.permission.load(Ordering::Acquire));
-        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+        assert_port_released(port);
 
         // Startup failure (occupied port) must NOT mark service as running, and retry works once freed.
         let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1879,7 +1895,7 @@ mod tests {
         assert!(!panel_b.is_running());
         assert!(panel_b.gateway.is_none());
         assert!(!panel_b.permission.load(Ordering::Acquire));
-        assert!(std::net::TcpListener::bind(("127.0.0.1", port_b)).is_ok());
+        assert_port_released(port_b);
         assert!(!panel_b.remember);
         assert!(panel_b.clear_pairing_pending);
         assert!(!clear_called.load(Ordering::SeqCst));
