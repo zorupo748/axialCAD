@@ -4,13 +4,13 @@ use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use cadcraft_mcp::{Backend, Server, gateway::NativeGateway, local_policy};
+use cadcraft_mcp::{Backend, PROTOCOL_VERSION, Server, gateway::NativeGateway, local_policy};
 use cadcraft_ui_egui::control::{ControlRequest, ControlWake};
-use cadcraft_ui_egui::{tf, tl};
+use cadcraft_ui_egui::{i18n, tf, tl};
 use serde_json::{Value, json};
 
 use crate::mcp_credentials::{self, Action};
@@ -30,6 +30,21 @@ const TOOLS: &[&str] = &[
     "export_stl",
 ];
 
+type CredentialResult = Result<Option<String>, String>;
+type CredentialRunner = Arc<dyn Fn(Action, &str) -> CredentialResult + Send + Sync>;
+
+struct PendingCredentialJob {
+    kind: CredentialJob,
+    service_gen: u64,
+    remote_gen: u64,
+    rx: Receiver<CredentialResult>,
+}
+
+struct PendingCheck {
+    service_gen: u64,
+    rx: Receiver<Result<(), String>>,
+}
+
 pub(crate) struct Panel {
     enabled: bool,
     autostart: bool,
@@ -47,17 +62,20 @@ pub(crate) struct Panel {
     remember_remote_key: bool,
     tunnel: Option<crate::mcp_tunnel::TunnelProcess>,
     tunnel_status: String,
-    credential_job: Option<(CredentialJob, Receiver<CredentialResult>)>,
+    service_generation: u64,
+    remote_generation: u64,
+    credential_job: Option<PendingCredentialJob>,
+    clear_pairing_pending: bool,
+    pairing_recovery: bool,
+    credential_runner: CredentialRunner,
     gateway: Option<NativeGateway>,
     permission: Arc<AtomicBool>,
     backend: LocalBackend,
     notice: String,
-    check: Option<Receiver<Result<(), String>>>,
+    check: Option<PendingCheck>,
 }
 
-type CredentialResult = Result<Option<String>, String>;
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CredentialJob {
     Load,
     Store,
@@ -68,6 +86,24 @@ enum CredentialJob {
 
 impl Panel {
     pub(crate) fn load(storage: Option<&dyn eframe::Storage>, tx: SyncSender<ControlRequest>, wake: ControlWake) -> Self {
+        Self::load_with(
+            storage,
+            tx,
+            wake,
+            mcp_credentials::available(),
+            crate::config_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            Arc::new(mcp_credentials::run),
+        )
+    }
+
+    fn load_with(
+        storage: Option<&dyn eframe::Storage>,
+        tx: SyncSender<ControlRequest>,
+        wake: ControlWake,
+        secret_service: bool,
+        profile: String,
+        credential_runner: CredentialRunner,
+    ) -> Self {
         let config: Value = storage.and_then(|s| s.get_string(SETTINGS)).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
         let flag = |name| config.get(name).and_then(Value::as_bool).unwrap_or(false);
         let permission = Arc::new(AtomicBool::new(false));
@@ -89,15 +125,20 @@ impl Panel {
             port: config.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).unwrap_or(DEFAULT_PORT),
             guide: false,
             remember: flag("remember"),
-            secret_service: mcp_credentials::available(),
-            profile: crate::config_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            secret_service,
+            profile,
             remote_enabled: flag("remote_enabled"),
             tunnel_id: config.get("tunnel_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
             remote_api_key: String::new(),
             remember_remote_key: flag("remember_remote_key"),
             tunnel: None,
             tunnel_status: "Remote access is not configured.".into(),
+            service_generation: 1,
+            remote_generation: 1,
             credential_job: None,
+            clear_pairing_pending: false,
+            pairing_recovery: false,
+            credential_runner,
             gateway: None,
             permission,
             backend,
@@ -132,12 +173,78 @@ impl Panel {
         );
     }
 
-    fn start(&mut self) {
-        if !self.enabled || self.gateway.as_ref().is_some_and(NativeGateway::is_running) {
+    fn is_running(&self) -> bool {
+        self.gateway.as_ref().is_some_and(NativeGateway::is_running)
+    }
+
+    fn can_revoke(&self) -> bool {
+        self.is_running()
+            || self.remember
+            || self.credential_job.as_ref().is_some_and(|job| matches!(job.kind, CredentialJob::Load | CredentialJob::Store))
+    }
+
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if enabled {
+            self.start();
+        } else {
+            self.remote_enabled = false;
+            self.pairing_recovery = false;
+            self.stop();
+        }
+    }
+
+    pub(crate) fn set_remote_enabled(&mut self, enabled: bool) {
+        self.remote_enabled = enabled;
+        if enabled {
+            self.enabled = true;
+            if !self.is_running() {
+                self.start();
+            } else {
+                self.start_remote();
+            }
+        } else {
+            self.stop_remote();
+            self.tunnel_status = "Remote access is turned off.".into();
+        }
+    }
+
+    pub(crate) fn revoke_pairing(&mut self) {
+        let store_in_flight = self.credential_job.as_ref().is_some_and(|job| job.kind == CredentialJob::Store);
+        self.stop();
+        self.pairing_recovery = false;
+        let had_saved = self.remember || store_in_flight;
+        self.remember = false;
+        if had_saved {
+            if self.credential_job.is_none() {
+                let _ = self.start_credential_job(CredentialJob::Clear, Action::Clear);
+            } else {
+                self.clear_pairing_pending = true;
+            }
+        }
+        self.notice = "The previous pairing key can no longer access the active server.".into();
+    }
+
+    pub(crate) fn use_temporary_pairing(&mut self) {
+        if !self.enabled {
             return;
         }
+        self.remember = false;
+        self.pairing_recovery = false;
+        self.bind(None);
+    }
+
+    fn start(&mut self) {
+        if !self.enabled || self.is_running() {
+            return;
+        }
+        self.pairing_recovery = false;
         if self.remember {
-            self.credential(CredentialJob::Load, Action::Lookup);
+            if self.start_credential_job(CredentialJob::Load, Action::Lookup) {
+                self.notice = "Loading saved pairing from Secret Service…".into();
+            } else {
+                self.pairing_recovery = true;
+            }
         } else {
             self.bind(None);
         }
@@ -152,31 +259,50 @@ impl Panel {
             Ok(gateway) => {
                 self.permission = permission;
                 self.gateway = Some(gateway);
+                self.pairing_recovery = false;
                 self.notice.clear();
                 if self.remote_enabled {
                     self.start_remote();
                 }
             }
             Err(error) => {
+                self.gateway = None;
                 self.notice = error;
+                if self.remember {
+                    self.pairing_recovery = true;
+                }
             }
         }
     }
 
     pub(crate) fn stop(&mut self) {
+        self.service_generation = self.service_generation.wrapping_add(1);
         self.stop_remote();
         self.permission.store(false, Ordering::Release);
         self.gateway = None;
         self.check = None;
+        if self.notice == "Loading saved pairing from Secret Service…" {
+            self.notice.clear();
+        }
     }
 
-    fn credential(&mut self, kind: CredentialJob, action: Action) {
+    fn start_credential_job(&mut self, kind: CredentialJob, action: Action) -> bool {
         if self.credential_job.is_some() {
-            return;
+            let msg = "Another credential operation is already in progress.";
+            if matches!(kind, CredentialJob::LoadTunnel | CredentialJob::StoreTunnel) {
+                self.tunnel_status = msg.into();
+            } else {
+                self.notice = msg.into();
+            }
+            return false;
         }
         if !self.secret_service || self.profile.is_empty() {
-            self.notice = "Secret Service is unavailable. Use a temporary pairing.".into();
-            return;
+            if matches!(kind, CredentialJob::LoadTunnel | CredentialJob::StoreTunnel) {
+                self.tunnel_status = "Secret Service is unavailable. Enter a runtime key for this session.".into();
+            } else {
+                self.notice = "Secret Service is unavailable. Retry after unlocking it, or use a temporary pairing.".into();
+            }
+            return false;
         }
         let profile = if matches!(kind, CredentialJob::LoadTunnel | CredentialJob::StoreTunnel) {
             format!("{}:openai-tunnel-runtime", self.profile)
@@ -184,55 +310,194 @@ impl Panel {
             self.profile.clone()
         };
         let wake = Arc::clone(&self.backend.wake);
+        let runner = Arc::clone(&self.credential_runner);
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new().name("cadcraft-mcp-credentials".into()).spawn(move || {
-            let _ = tx.send(mcp_credentials::run(action, &profile));
+            let _ = tx.send(runner(action, &profile));
             wake();
         }) {
-            Ok(_) => self.credential_job = Some((kind, rx)),
-            Err(error) => self.notice = error.to_string(),
+            Ok(_) => {
+                self.credential_job =
+                    Some(PendingCredentialJob { kind, service_gen: self.service_generation, remote_gen: self.remote_generation, rx });
+                true
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if matches!(kind, CredentialJob::LoadTunnel | CredentialJob::StoreTunnel) {
+                    self.tunnel_status = message;
+                } else {
+                    self.notice = message;
+                }
+                false
+            }
         }
     }
 
-    pub(crate) fn poll(&mut self, storage: Option<&mut (dyn eframe::Storage + 'static)>) {
-        let Some((kind, rx)) = &self.credential_job else { return };
-        let Ok(result) = rx.try_recv() else { return };
-        let kind = *kind;
-        self.credential_job = None;
-        match (kind, result) {
-            (CredentialJob::Load, Ok(Some(token))) if self.enabled && self.remember => self.bind(Some(token)),
-            (CredentialJob::Store, Ok(_)) => {
-                self.remember = true;
-                self.notice = "Pairing saved in Secret Service.".into();
+    pub(crate) fn poll(&mut self, storage: Option<&mut (dyn eframe::Storage + 'static)>) -> Option<Duration> {
+        self.poll_at(Instant::now(), storage)
+    }
+
+    pub(crate) fn poll_at(&mut self, now: Instant, storage: Option<&mut (dyn eframe::Storage + 'static)>) -> Option<Duration> {
+        let mut persist = false;
+
+        if let Some(job) = &self.credential_job {
+            match job.rx.try_recv() {
+                Ok(result) => {
+                    let kind = job.kind;
+                    let service_gen = job.service_gen;
+                    let remote_gen = job.remote_gen;
+                    self.credential_job = None;
+                    let service_current = service_gen == self.service_generation;
+                    let remote_current = service_current && remote_gen == self.remote_generation;
+                    match (kind, result) {
+                        (CredentialJob::Load, Ok(Some(token))) if service_current && self.enabled && self.remember && !self.is_running() => {
+                            self.bind(Some(token));
+                        }
+                        (CredentialJob::Load, Ok(None)) if service_current && self.enabled && self.remember && !self.is_running() => {
+                            self.pairing_recovery = true;
+                            self.notice = "No saved pairing was found in Secret Service. Retry or use a temporary pairing.".into();
+                        }
+                        (CredentialJob::Load, Err(error)) if service_current && self.enabled && self.remember && !self.is_running() => {
+                            self.pairing_recovery = true;
+                            self.notice = error;
+                        }
+                        (CredentialJob::Store, Ok(_)) if service_current && self.enabled && self.is_running() => {
+                            self.remember = true;
+                            self.pairing_recovery = false;
+                            self.notice = "Pairing saved in Secret Service.".into();
+                            persist = true;
+                        }
+                        (CredentialJob::Store, Err(error)) if service_current && self.enabled => {
+                            self.notice = error;
+                        }
+                        (CredentialJob::Clear, Ok(_)) => {
+                            self.remember = false;
+                            self.pairing_recovery = false;
+                            self.notice = "Saved pairing removed.".into();
+                            persist = true;
+                        }
+                        (CredentialJob::Clear, Err(error)) => {
+                            self.notice = error;
+                        }
+                        (CredentialJob::LoadTunnel, Ok(Some(key))) if remote_current && self.enabled && self.remote_enabled && self.is_running() => {
+                            self.remote_api_key = key;
+                            self.start_remote_with_key();
+                        }
+                        (CredentialJob::LoadTunnel, Ok(None)) if remote_current && self.enabled && self.remote_enabled => {
+                            self.tunnel_status = "No saved OpenAI runtime key was found in Secret Service.".into();
+                        }
+                        (CredentialJob::LoadTunnel, Err(error)) if remote_current && self.enabled && self.remote_enabled => {
+                            self.tunnel_status = error;
+                        }
+                        (CredentialJob::StoreTunnel, Ok(_)) if remote_current && self.enabled && self.remote_enabled && self.is_running() => {
+                            self.remember_remote_key = true;
+                            self.tunnel_status = "OpenAI runtime key saved in Secret Service.".into();
+                            persist = true;
+                            self.start_remote_with_key();
+                        }
+                        (CredentialJob::StoreTunnel, Err(error)) if remote_current && self.enabled && self.remote_enabled => {
+                            self.tunnel_status = error;
+                        }
+                        _ => {}
+                    }
+                    if self.clear_pairing_pending && self.credential_job.is_none() {
+                        self.clear_pairing_pending = false;
+                        let _ = self.start_credential_job(CredentialJob::Clear, Action::Clear);
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    let kind = job.kind;
+                    let service_gen = job.service_gen;
+                    let remote_gen = job.remote_gen;
+                    self.credential_job = None;
+                    let service_current = service_gen == self.service_generation;
+                    let remote_current = service_current && remote_gen == self.remote_generation;
+                    match kind {
+                        CredentialJob::Load if service_current && self.enabled && self.remember && !self.is_running() => {
+                            self.pairing_recovery = true;
+                            self.notice = "Loading the saved pairing ended unexpectedly. Retry or use a temporary pairing.".into();
+                        }
+                        CredentialJob::Store if service_current && self.enabled => {
+                            self.notice = "Saving the pairing ended unexpectedly.".into();
+                        }
+                        CredentialJob::Clear => {
+                            self.notice = "Removing the saved pairing ended unexpectedly.".into();
+                        }
+                        CredentialJob::LoadTunnel | CredentialJob::StoreTunnel if remote_current && self.enabled && self.remote_enabled => {
+                            self.tunnel_status = "The OpenAI runtime key operation ended unexpectedly.".into();
+                        }
+                        _ => {}
+                    }
+                    if self.clear_pairing_pending && self.credential_job.is_none() {
+                        self.clear_pairing_pending = false;
+                        let _ = self.start_credential_job(CredentialJob::Clear, Action::Clear);
+                    }
+                }
             }
-            (CredentialJob::Clear, Ok(_)) => {
-                self.remember = false;
-                self.notice = "Saved pairing removed.".into();
-            }
-            (CredentialJob::LoadTunnel, Ok(Some(key))) if self.remote_enabled => {
-                self.remote_api_key = key;
-                self.start_remote_with_key();
-            }
-            (CredentialJob::LoadTunnel, Ok(None)) => self.tunnel_status = "No saved OpenAI runtime key.".into(),
-            (CredentialJob::StoreTunnel, Ok(_)) => {
-                self.remember_remote_key = true;
-                self.tunnel_status = "OpenAI runtime key saved in Secret Service.".into();
-                self.start_remote_with_key();
-            }
-            (_, Err(error)) => self.notice = error,
-            _ => {}
         }
-        if let Some(storage) = storage {
+
+        let mut next_wake = None;
+        if self.tunnel.is_some() && !self.is_running() {
+            self.stop_remote();
+            self.tunnel_status = "The local MCP server is not running.".into();
+        }
+        if let Some(tunnel) = &mut self.tunnel {
+            let polled = tunnel.poll_at(now);
+            next_wake = polled.next_wake;
+            match polled.state {
+                crate::mcp_tunnel::State::Starting => {
+                    self.tunnel_status = "Tunnel process is running; checking local readiness (/readyz)…".into();
+                }
+                crate::mcp_tunnel::State::LocalReady => {
+                    self.tunnel_status =
+                        "Tunnel process is running and local readiness (/readyz) succeeded. This does not confirm external AI access.".into();
+                }
+                crate::mcp_tunnel::State::Delayed(message) => self.tunnel_status = message,
+                crate::mcp_tunnel::State::Unhealthy(message) => self.tunnel_status = message,
+                crate::mcp_tunnel::State::Stopped(error) => {
+                    self.tunnel = None;
+                    self.tunnel_status = error;
+                    next_wake = None;
+                }
+            }
+        }
+
+        if let Some(pending) = &self.check {
+            match pending.rx.try_recv() {
+                Ok(result) => {
+                    let check_gen = pending.service_gen;
+                    self.check = None;
+                    if check_gen == self.service_generation && self.is_running() {
+                        self.notice = result.err().unwrap_or_else(|| {
+                            "Local check succeeded (initialize, tools/list, and inspect_drawing on 127.0.0.1). This does not verify external AI connectivity."
+                                .into()
+                        });
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    let check_gen = pending.service_gen;
+                    self.check = None;
+                    if check_gen == self.service_generation && self.is_running() {
+                        self.notice = "Local connection check ended unexpectedly.".into();
+                    }
+                }
+            }
+        }
+
+        if persist && let Some(storage) = storage {
             self.save(storage);
             storage.flush();
         }
+        next_wake
     }
 
     fn start_remote(&mut self) {
         if !self.remote_enabled || self.tunnel.is_some() {
             return;
         }
-        if self.gateway.as_ref().is_none_or(|gateway| !gateway.is_running()) {
+        if !self.is_running() {
             self.tunnel_status = "Start the local MCP server before connecting the remote tunnel.".into();
             self.start();
             return;
@@ -244,8 +509,9 @@ impl Panel {
         if !self.remote_api_key.is_empty() {
             self.start_remote_with_key();
         } else if self.remember_remote_key {
-            self.credential(CredentialJob::LoadTunnel, Action::Lookup);
-            self.tunnel_status = "Loading the saved OpenAI runtime key…".into();
+            if self.start_credential_job(CredentialJob::LoadTunnel, Action::Lookup) {
+                self.tunnel_status = "Loading the saved OpenAI runtime key…".into();
+            }
         } else {
             self.tunnel_status = "Enter a runtime key or save one in Secret Service.".into();
         }
@@ -259,33 +525,45 @@ impl Panel {
             self.tunnel_status = "The local MCP server is not running.".into();
             return;
         };
-        match crate::mcp_tunnel::TunnelProcess::start(&self.tunnel_id, &self.remote_api_key, gateway.port(), gateway.token()) {
+        self.remote_generation = self.remote_generation.wrapping_add(1);
+        match crate::mcp_tunnel::TunnelProcess::start(
+            &self.tunnel_id,
+            &self.remote_api_key,
+            gateway.port(),
+            gateway.token(),
+            Arc::clone(&self.backend.wake),
+        ) {
             Ok(tunnel) => {
                 self.tunnel = Some(tunnel);
-                self.tunnel_status = "Starting the OpenAI Secure MCP Tunnel…".into();
+                self.tunnel_status = "Tunnel process is running; checking local readiness (/readyz)…".into();
             }
             Err(error) => self.tunnel_status = error,
         }
     }
 
     fn stop_remote(&mut self) {
+        self.remote_generation = self.remote_generation.wrapping_add(1);
         self.tunnel = None;
         if self.remote_enabled {
             self.tunnel_status = "Remote tunnel stopped.".into();
         }
     }
 
-    fn verify(&mut self, ctx: &egui::Context) {
-        let Some(gateway) = &self.gateway else { return };
+    fn verify(&mut self) {
+        let Some(gateway) = self.gateway.as_ref().filter(|gateway| gateway.is_running()) else { return };
+        if self.check.is_some() {
+            return;
+        }
         let port = gateway.port();
         let token = gateway.token().to_string();
-        let ctx = ctx.clone();
+        let service_gen = self.service_generation;
+        let wake = Arc::clone(&self.backend.wake);
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new().name("cadcraft-mcp-check".into()).spawn(move || {
             let _ = tx.send(probe(port, &token));
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            wake();
         }) {
-            Ok(_) => self.check = Some(rx),
+            Ok(_) => self.check = Some(PendingCheck { service_gen, rx }),
             Err(error) => self.notice = error.to_string(),
         }
     }
@@ -293,21 +571,6 @@ impl Panel {
     pub(crate) fn show(&mut self, app: &mut cadcraft_ui_egui::CadApp, ctx: &egui::Context, storage: Option<&mut (dyn eframe::Storage + 'static)>) {
         if app.ui.dialog.as_deref() != Some("mcp") {
             return;
-        }
-        if let Some(tunnel) = &mut self.tunnel {
-            match tunnel.poll() {
-                crate::mcp_tunnel::State::Starting => self.tunnel_status = "Tunnel process is starting; checking readiness…".into(),
-                crate::mcp_tunnel::State::Ready => self.tunnel_status = "OpenAI Secure MCP Tunnel is ready.".into(),
-                crate::mcp_tunnel::State::Delayed(message) => self.tunnel_status = message,
-                crate::mcp_tunnel::State::Stopped(error) => {
-                    self.tunnel = None;
-                    self.tunnel_status = error;
-                }
-            }
-        }
-        if let Some(result) = self.check.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.check = None;
-            self.notice = result.err().unwrap_or_else(|| "El servidor HTTP y la autenticación responden correctamente.".into());
         }
         let before = (
             self.enabled,
@@ -323,13 +586,13 @@ impl Panel {
         );
         let mut open = true;
         egui::Window::new("MCP").open(&mut open).default_width(430.0).show(ctx, |ui| {
-            if ui.checkbox(&mut self.enabled, tl!("Enable local MCP")).changed() && !self.enabled {
-                self.remote_enabled = false;
-                self.stop();
+            let mut enabled = self.enabled;
+            if ui.checkbox(&mut enabled, tl!("Enable local MCP")).changed() {
+                self.set_enabled(enabled);
             }
             ui.add_enabled_ui(self.enabled, |ui| {
                 ui.checkbox(&mut self.autostart, tl!("Start with axialCAD"));
-                let running = self.gateway.as_ref().is_some_and(NativeGateway::is_running);
+                let running = self.is_running();
                 ui.horizontal(|ui| {
                     ui.label(tl!("Port"));
                     ui.add_enabled(!running, egui::DragValue::new(&mut self.port).range(0..=u16::MAX));
@@ -344,7 +607,8 @@ impl Panel {
                     self.start();
                 }
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!running && self.credential_job.is_none(), egui::Button::new(tl!("Start"))).clicked() {
+                    let start_label = if self.pairing_recovery || !self.notice.is_empty() { tl!("Retry") } else { tl!("Start") };
+                    if ui.add_enabled(!running && self.credential_job.is_none(), egui::Button::new(start_label)).clicked() {
                         self.start();
                     }
                     if ui.add_enabled(running, egui::Button::new(tl!("Stop"))).clicked() {
@@ -354,15 +618,23 @@ impl Panel {
                         self.stop();
                         self.start();
                     }
-                    if ui.add_enabled((running || self.remember) && self.credential_job.is_none(), egui::Button::new(tl!("Revoke pairing"))).clicked() {
-                        self.stop();
-                        if self.remember {
-                            self.remember = false;
-                            self.credential(CredentialJob::Clear, Action::Clear);
-                        }
-                        self.notice = "La clave anterior ya no permite acceder al servidor activo.".into();
+                    if ui.add_enabled(self.can_revoke(), egui::Button::new(tl!("Revoke pairing"))).clicked() {
+                        self.revoke_pairing();
                     }
                 });
+                if !running && self.pairing_recovery && self.remember && self.credential_job.is_none()
+                    && ui.button(tl!("Use temporary pairing")).clicked()
+                {
+                    self.use_temporary_pairing();
+                }
+                if !running {
+                    let status = if self.credential_job.as_ref().is_some_and(|job| job.kind == CredentialJob::Load) {
+                        tl!("Loading saved pairing from Secret Service…")
+                    } else {
+                        tl!("Local server is not running")
+                    };
+                    ui.label(status);
+                }
             });
             if let Some(gateway) = &self.gateway {
                 let url = format!("http://127.0.0.1:{}/mcp", gateway.port());
@@ -377,19 +649,19 @@ impl Panel {
                     if ui.button(tl!("Copy pairing key")).clicked() {
                         ctx.copy_text(gateway.token().to_string());
                     }
-                    if ui.add_enabled(self.check.is_none(), egui::Button::new(tl!("Test connection"))).clicked() {
+                    if ui.add_enabled(self.check.is_none(), egui::Button::new(tl!("Test local connection"))).clicked() {
                         verify = true;
                     }
                 });
                 if verify {
-                    self.verify(ctx);
+                    self.verify();
                 }
             }
             if !self.remember && self.secret_service && self.credential_job.is_none()
                 && let Some(gateway) = &self.gateway
                 && ui.button(tl!("Save pairing in Secret Service")).clicked()
             {
-                self.credential(CredentialJob::Store, Action::Store(gateway.token().to_string()));
+                let _ = self.start_credential_job(CredentialJob::Store, Action::Store(gateway.token().to_string()));
             }
             if self.remember {
                 ui.label(tl!("Pairing is stored in Secret Service."));
@@ -413,22 +685,16 @@ impl Panel {
             }
             ui.separator();
             ui.collapsing(tl!("Remote access · ChatGPT"), |ui| {
-                if ui.checkbox(&mut self.remote_enabled, tl!("Enable OpenAI Secure MCP Tunnel")).changed() {
-                    if self.remote_enabled {
-                        self.enabled = true;
-                        if self.gateway.is_none() {
-                            self.start();
-                        } else {
-                            self.start_remote();
-                        }
-                    } else {
-                        self.stop_remote();
-                    }
+                let mut remote_enabled = self.remote_enabled;
+                if ui.checkbox(&mut remote_enabled, tl!("Enable OpenAI Secure MCP Tunnel")).changed() {
+                    self.set_remote_enabled(remote_enabled);
                 }
                 ui.label(tl!("Remote access stays off until you enable it. The tunnel makes an outbound connection; it does not publish axialCAD ports."));
                 ui.horizontal(|ui| {
                     ui.label(tl!("OpenAI tunnel ID"));
-                    ui.text_edit_singleline(&mut self.tunnel_id);
+                    if ui.text_edit_singleline(&mut self.tunnel_id).changed() {
+                        self.remote_generation = self.remote_generation.wrapping_add(1);
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label(tl!("Runtime API key"));
@@ -439,7 +705,7 @@ impl Panel {
                         .add_enabled(self.secret_service && !self.remote_api_key.is_empty() && self.credential_job.is_none(), egui::Button::new(tl!("Save key securely")))
                         .clicked()
                     {
-                        self.credential(CredentialJob::StoreTunnel, Action::Store(self.remote_api_key.clone()));
+                        let _ = self.start_credential_job(CredentialJob::StoreTunnel, Action::Store(self.remote_api_key.clone()));
                     }
                     if ui
                         .add_enabled(self.remote_enabled && self.tunnel.is_none() && self.credential_job.is_none(), egui::Button::new(tl!("Start remote tunnel")))
@@ -454,7 +720,7 @@ impl Panel {
                 if !self.secret_service {
                     ui.label(tl!("Secret Service is unavailable. The key can be used for this session only and will not be saved to a file."));
                 }
-                ui.label(&self.tunnel_status);
+                ui.label(i18n::t(&self.tunnel_status));
                 ui.hyperlink_to(tl!("Open OpenAI tunnel settings"), "https://platform.openai.com/settings/organization/tunnels");
                 ui.hyperlink_to(tl!("Download the official tunnel client"), crate::mcp_tunnel::release_url());
                 if self.remote_enabled || self.guide {
@@ -464,7 +730,7 @@ impl Panel {
                 }
             });
             if !self.notice.is_empty() {
-                ui.label(&self.notice);
+                ui.label(i18n::t(&self.notice));
             }
             ui.collapsing(tl!("Tools and commands"), |ui| {
                 ui.label(TOOLS.join(", "));
@@ -481,8 +747,8 @@ impl Panel {
             }
             if self.guide {
                 ui.label(tl!("MCP lets a compatible client inspect the drawing. Enable editing only for clients you trust."));
-                ui.label(tl!("Enable the local server and select Start. In your client, choose Streamable HTTP, paste the URL and set Authorization: Bearer with the copied key."));
-                ui.label(tl!("Select Test connection. Revoke pairing stops the server and invalidates the key. To keep the pairing across restarts, save the key in Secret Service when available."));
+                ui.label(tl!("Enable the local server to start it. In your client, choose Streamable HTTP, paste the URL and set Authorization: Bearer with the copied key."));
+                ui.label(tl!("Select Test local connection to verify loopback responses. Revoke pairing stops the server and invalidates the key. To keep the pairing across restarts, save the key in Secret Service when available."));
                 ui.label(tl!("Cloud services need an HTTPS endpoint with remote authentication. This server listens on this computer only."));
             }
         });
@@ -816,26 +1082,79 @@ fn tool_reply(id: Value, result: Value, is_error: bool) -> Value {
     })
 }
 
-fn probe(port: u16, token: &str) -> Result<(), String> {
+fn post_local_mcp(port: u16, token: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let timeout = Duration::from_secs(2);
-    let mut stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| e.to_string())?;
-    stream.set_read_timeout(Some(timeout)).and_then(|()| stream.set_write_timeout(Some(timeout))).map_err(|e| e.to_string())?;
-    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inspect_drawing","arguments":{"entities":false}}}"#;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).map_err(|_| "Could not connect to the local MCP server.".to_string())?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|()| stream.set_write_timeout(Some(timeout)))
+        .map_err(|_| "Could not configure timeouts for the local MCP check.".to_string())?;
     write!(
         stream,
-        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|_| "Could not send the local MCP check request.".to_string())?;
     let mut response = Vec::new();
-    BufReader::new(stream).take(1024 * 1024).read_to_end(&mut response).map_err(|e| e.to_string())?;
-    let (_, body) = response.split_at(response.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Respuesta HTTP incompleta.")? + 4);
-    let response: Value = serde_json::from_slice(body).map_err(|_| "Respuesta MCP no válida.")?;
+    BufReader::new(stream).take(1024 * 1024).read_to_end(&mut response).map_err(|_| "Could not read the local MCP server response.".to_string())?;
+    let split = response.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Incomplete local HTTP response.")?;
+    let (headers, rest) = response.split_at(split);
+    let status_line = std::str::from_utf8(headers).ok().and_then(|text| text.lines().next()).ok_or("Invalid local HTTP status line.")?;
+    let status = status_line.split_whitespace().nth(1).and_then(|code| code.parse::<u16>().ok()).ok_or("Invalid local HTTP status code.")?;
+    Ok((status, rest[4..].to_vec()))
+}
+
+fn probe(port: u16, token: &str) -> Result<(), String> {
+    let init_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "axialcad-local-check", "version": env!("CARGO_PKG_VERSION")}
+        }
+    })
+    .to_string();
+    let (status, body) = post_local_mcp(port, token, &init_body)?;
+    if status == 401 || status == 403 {
+        return Err(format!("Local authentication failed (HTTP {status})."));
+    }
+    if status != 200 {
+        return Err(format!("Local initialize check failed (HTTP {status})."));
+    }
+    let init: Value = serde_json::from_slice(&body).map_err(|_| "Invalid MCP initialize response.")?;
+    if !init["result"]["protocolVersion"].as_str().is_some_and(|version| !version.is_empty()) {
+        return Err("Local MCP server did not complete initialization.".into());
+    }
+
+    let initialized_body = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    let (status, _) = post_local_mcp(port, token, initialized_body)?;
+    if !matches!(status, 200 | 202 | 204) {
+        return Err(format!("Local initialized notification failed (HTTP {status})."));
+    }
+
+    let list_body = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+    let (status, body) = post_local_mcp(port, token, list_body)?;
+    if status != 200 {
+        return Err(format!("Local tools/list check failed (HTTP {status})."));
+    }
+    let listed: Value = serde_json::from_slice(&body).map_err(|_| "Invalid MCP tools/list response.")?;
+    if !listed["result"]["tools"].as_array().is_some_and(|tools| !tools.is_empty()) {
+        return Err("Local MCP server returned an empty tool list.".into());
+    }
+
+    let inspect_body = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inspect_drawing","arguments":{"entities":false}}}"#;
+    let (status, body) = post_local_mcp(port, token, inspect_body)?;
+    if status != 200 {
+        return Err(format!("Local inspect_drawing check failed (HTTP {status})."));
+    }
+    let response: Value = serde_json::from_slice(&body).map_err(|_| "Invalid MCP response.")?;
     if response["result"].is_object() && response["result"]["isError"] != true {
         Ok(())
     } else {
-        Err("El servidor respondió, pero no pudo consultar el dibujo activo.".into())
+        Err("Local server responded, but could not inspect the active drawing.".into())
     }
 }
 
@@ -977,5 +1296,431 @@ mod tests {
         assert_eq!(response["result"]["structuredContent"]["status"], "ok");
         worker.join().unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn test_panel(
+        storage: Option<&dyn eframe::Storage>,
+        secret_service: bool,
+        runner: CredentialRunner,
+    ) -> (Panel, mpsc::Receiver<ControlRequest>, mpsc::Receiver<()>) {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let wake_tx = Mutex::new(wake_tx);
+        let wake: ControlWake = Arc::new(move || {
+            if let Ok(guard) = wake_tx.lock() {
+                let _ = guard.send(());
+            }
+        });
+        let panel = Panel::load_with(storage, tx, wake, secret_service, "test-profile".into(), runner);
+        (panel, rx, wake_rx)
+    }
+
+    fn noop_runner() -> CredentialRunner {
+        Arc::new(|_, _| Ok(None))
+    }
+
+    #[test]
+    fn toggling_enable_starts_immediately_and_disable_stops_and_revokes() {
+        let mut storage = Storage(Some(json!({"enabled":false, "autostart":false, "port":0}).to_string()));
+        let (mut panel, _rx, _wake_rx) = test_panel(Some(&storage), false, noop_runner());
+        assert!(!panel.is_running());
+
+        // Enabling starts the local server right away.
+        panel.set_enabled(true);
+        assert!(panel.enabled);
+        assert!(panel.is_running());
+        let port = panel.gateway.as_ref().unwrap().port();
+        assert!(panel.permission.load(Ordering::Acquire));
+
+        // Disabling stops the server, revokes permission, and frees the port.
+        panel.set_enabled(false);
+        assert!(!panel.enabled);
+        assert!(!panel.is_running());
+        assert!(panel.gateway.is_none());
+        assert!(!panel.permission.load(Ordering::Acquire));
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+
+        // Startup failure (occupied port) must NOT mark service as running, and retry works once freed.
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+        panel.port = busy_port;
+        panel.set_enabled(true);
+        assert!(!panel.is_running());
+        assert!(panel.gateway.is_none());
+        assert!(!panel.notice.is_empty());
+        drop(occupied);
+        panel.start();
+        assert!(panel.is_running());
+        assert!(panel.notice.is_empty());
+        panel.save(&mut storage);
+        panel.stop();
+    }
+
+    #[test]
+    fn loads_preferences_with_and_without_autostart_and_preserves_permissions() {
+        // enabled=true, autostart=false must NOT start on load, and must keep permissions false.
+        let storage_no_auto = Storage(Some(json!({"enabled":true, "autostart":false, "edit":false, "destructive":false, "port":0}).to_string()));
+        let (mut panel, _rx, _wake_rx) = test_panel(Some(&storage_no_auto), false, noop_runner());
+        assert!(panel.enabled);
+        assert!(!panel.autostart);
+        assert!(!panel.edit);
+        assert!(!panel.destructive);
+        assert!(!panel.is_running());
+
+        // Enabling remote access must NOT silently turn on autostart.
+        panel.set_remote_enabled(true);
+        assert!(panel.remote_enabled);
+        assert!(!panel.autostart);
+        panel.stop();
+
+        // enabled=true, autostart=true DOES start on load, preserving explicit edit/destructive flags.
+        let mut storage_auto = Storage(Some(json!({"enabled":true, "autostart":true, "edit":true, "destructive":false, "port":0}).to_string()));
+        let (mut panel_auto, _rx2, _wake_rx2) = test_panel(Some(&storage_auto), false, noop_runner());
+        assert!(panel_auto.is_running());
+        assert!(panel_auto.edit);
+        assert!(!panel_auto.destructive);
+        panel_auto.save(&mut storage_auto);
+        let saved: Value = serde_json::from_str(storage_auto.0.as_deref().unwrap()).unwrap();
+        assert_eq!(saved["edit"], true);
+        assert_eq!(saved["destructive"], false);
+        assert_eq!(saved["autostart"], true);
+        panel_auto.stop();
+
+        // remote_enabled=true with autostart=false must NOT silently autostart or widen permissions.
+        let storage_remote = Storage(Some(json!({"remote_enabled":true, "autostart":false, "port":0}).to_string()));
+        let (panel_remote, _rx3, _wake_rx3) = test_panel(Some(&storage_remote), false, noop_runner());
+        assert!(panel_remote.enabled);
+        assert!(!panel_remote.autostart);
+        assert!(!panel_remote.edit);
+        assert!(!panel_remote.destructive);
+        assert!(!panel_remote.is_running());
+    }
+
+    #[test]
+    fn missing_invalid_error_and_disconnected_credentials_never_stick_loading_or_fallback() {
+        // 1. Missing saved pairing (Ok(None)) leaves server stopped with recovery, no auto temporary fallback.
+        let storage = Storage(Some(json!({"enabled":true, "autostart":false, "remember":true, "port":0}).to_string()));
+        let (mut panel, _rx, wake_rx) = test_panel(Some(&storage), true, Arc::new(|_, _| Ok(None)));
+        panel.start();
+        assert!(panel.credential_job.is_some());
+        wake_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel.poll(None);
+        assert!(panel.credential_job.is_none());
+        assert!(!panel.is_running());
+        assert!(panel.remember);
+        assert!(panel.pairing_recovery);
+        assert!(!panel.notice.contains("Loading"));
+
+        // 2. Invalid stored pairing leaves server stopped with recovery and preserves remember=true.
+        let (mut panel_invalid, _rx2, wake_rx2) = test_panel(Some(&storage), true, Arc::new(|_, _| Ok(Some("not-64-hex".into()))));
+        panel_invalid.start();
+        wake_rx2.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel_invalid.poll(None);
+        assert!(!panel_invalid.is_running());
+        assert!(panel_invalid.remember);
+        assert!(panel_invalid.pairing_recovery);
+        assert!(panel_invalid.notice.contains("invalid"));
+
+        // 3. Keyring error leaves server stopped without perpetual loading.
+        let (mut panel_err, _rx3, wake_rx3) = test_panel(Some(&storage), true, Arc::new(|_, _| Err("Keyring locked.".into())));
+        panel_err.start();
+        wake_rx3.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel_err.poll(None);
+        assert!(!panel_err.is_running());
+        assert!(panel_err.pairing_recovery);
+        assert_eq!(panel_err.notice, "Keyring locked.");
+
+        // 4. Disconnected credential worker clears job and exits loading state.
+        let (mut panel_disc, _rx4, _wake_rx4) = test_panel(Some(&storage), true, noop_runner());
+        let (tx_drop, rx_drop) = mpsc::channel();
+        panel_disc.credential_job = Some(PendingCredentialJob {
+            kind: CredentialJob::Load,
+            service_gen: panel_disc.service_generation,
+            remote_gen: panel_disc.remote_generation,
+            rx: rx_drop,
+        });
+        panel_disc.notice = "Loading saved pairing from Secret Service…".into();
+        drop(tx_drop);
+        panel_disc.poll(None);
+        assert!(panel_disc.credential_job.is_none());
+        assert!(!panel_disc.is_running());
+        assert!(panel_disc.pairing_recovery);
+        assert!(!panel_disc.notice.contains("Loading saved pairing"));
+
+        // 5. Remote start with remember_remote_key=true and secret_service=false must NEVER show "Loading…".
+        let storage_remote = Storage(Some(
+            json!({
+                "enabled":true,
+                "autostart":false,
+                "port":0,
+                "remote_enabled":true,
+                "tunnel_id":"tunnel_0123456789abcdef0123456789abcdef",
+                "remember_remote_key":true
+            })
+            .to_string(),
+        ));
+        let (mut panel_no_ss, _rx5, _wake_rx5) = test_panel(Some(&storage_remote), false, noop_runner());
+        panel_no_ss.start();
+        assert!(panel_no_ss.is_running());
+        assert!(panel_no_ss.credential_job.is_none());
+        assert!(!panel_no_ss.tunnel_status.contains("Loading"));
+        panel_no_ss.stop();
+    }
+
+    #[test]
+    fn late_credential_results_never_reactivate_stopped_service_or_undo_revocation() {
+        let valid_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
+
+        // Case A: Late Load result after user disabled local MCP must NOT start the server.
+        let storage = Storage(Some(json!({"enabled":true, "autostart":false, "remember":true, "port":0}).to_string()));
+        let (release_tx, release_rx) = mpsc::channel::<CredentialResult>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let started_tx = Arc::new(Mutex::new(started_tx));
+        let runner: CredentialRunner = Arc::new(move |_, _| {
+            let _ = started_tx.lock().unwrap().send(());
+            release_rx.lock().unwrap().recv().unwrap()
+        });
+        let (mut panel, _rx, wake_rx) = test_panel(Some(&storage), true, runner);
+        panel.start();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        panel.set_enabled(false);
+        assert!(!panel.enabled);
+        assert!(!panel.is_running());
+
+        release_tx.send(Ok(Some(valid_token))).unwrap();
+        wake_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel.poll(None);
+        assert!(!panel.enabled);
+        assert!(!panel.is_running());
+        assert!(panel.gateway.is_none());
+
+        // Case B: Late Store result after Revoke pairing must NOT restore remember=true, cuts access immediately,
+        // never runs two keyring operations concurrently, and queues Clear once Store ends.
+        let (store_release_tx, store_release_rx) = mpsc::channel::<CredentialResult>();
+        let store_release_rx = Arc::new(Mutex::new(store_release_rx));
+        let (store_started_tx, store_started_rx) = mpsc::channel::<()>();
+        let store_started_tx = Arc::new(Mutex::new(store_started_tx));
+        let clear_called = Arc::new(AtomicBool::new(false));
+        let clear_flag = Arc::clone(&clear_called);
+        let active_ops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let max_concurrent_ops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let active_ops_runner = Arc::clone(&active_ops);
+        let max_ops_runner = Arc::clone(&max_concurrent_ops);
+        let runner_b: CredentialRunner = Arc::new(move |action, _| {
+            let current = active_ops_runner.fetch_add(1, Ordering::SeqCst) + 1;
+            max_ops_runner.fetch_max(current, Ordering::SeqCst);
+            let result = match action {
+                Action::Store(_) => {
+                    let _ = store_started_tx.lock().unwrap().send(());
+                    store_release_rx.lock().unwrap().recv().unwrap()
+                }
+                Action::Clear => {
+                    clear_flag.store(true, Ordering::SeqCst);
+                    Ok(None)
+                }
+                Action::Lookup => Ok(None),
+            };
+            active_ops_runner.fetch_sub(1, Ordering::SeqCst);
+            result
+        });
+        let storage_b = Storage(Some(json!({"enabled":true, "autostart":false, "port":0}).to_string()));
+        let (mut panel_b, _rx_b, wake_rx_b) = test_panel(Some(&storage_b), true, runner_b);
+        panel_b.start();
+        assert!(panel_b.is_running());
+        let port_b = panel_b.gateway.as_ref().unwrap().port();
+        let token_b = panel_b.gateway.as_ref().unwrap().token().to_string();
+        assert!(panel_b.start_credential_job(CredentialJob::Store, Action::Store(token_b)));
+        store_started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // Revoke remains enabled during pending Store and immediately cuts access without spawning Clear concurrently.
+        assert!(panel_b.can_revoke());
+        panel_b.revoke_pairing();
+        assert!(!panel_b.is_running());
+        assert!(panel_b.gateway.is_none());
+        assert!(!panel_b.permission.load(Ordering::Acquire));
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port_b)).is_ok());
+        assert!(!panel_b.remember);
+        assert!(panel_b.clear_pairing_pending);
+        assert!(!clear_called.load(Ordering::SeqCst));
+
+        store_release_tx.send(Ok(None)).unwrap();
+        wake_rx_b.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel_b.poll(None);
+        assert!(!panel_b.remember, "late Store must never undo revocation");
+        assert!(!panel_b.is_running());
+
+        // The queued Clear finishes sequentially on the next wake with zero concurrency overlap.
+        wake_rx_b.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel_b.poll(None);
+        assert!(clear_called.load(Ordering::SeqCst), "revoking during Store should clear the stored credential");
+        assert_eq!(max_concurrent_ops.load(Ordering::SeqCst), 1, "keyring operations must never overlap");
+        assert!(!panel_b.remember);
+
+        // Case C: Late LoadTunnel / StoreTunnel results after disabling remote access must be ignored.
+        let storage_c = Storage(Some(
+            json!({
+                "enabled":true,
+                "autostart":false,
+                "port":0,
+                "remote_enabled":true,
+                "tunnel_id":"tunnel_0123456789abcdef0123456789abcdef"
+            })
+            .to_string(),
+        ));
+        let (mut panel_c, _rx_c, _wake_rx_c) = test_panel(Some(&storage_c), true, noop_runner());
+        panel_c.start();
+        assert!(panel_c.is_running());
+        let (tx_lt, rx_lt) = mpsc::channel();
+        panel_c.credential_job = Some(PendingCredentialJob {
+            kind: CredentialJob::LoadTunnel,
+            service_gen: panel_c.service_generation,
+            remote_gen: panel_c.remote_generation,
+            rx: rx_lt,
+        });
+        panel_c.set_remote_enabled(false);
+        tx_lt.send(Ok(Some("late-runtime-key".into()))).unwrap();
+        panel_c.poll(None);
+        assert!(!panel_c.remote_enabled);
+        assert!(panel_c.tunnel.is_none());
+        assert!(panel_c.remote_api_key.is_empty());
+
+        let (tx_st, rx_st) = mpsc::channel();
+        panel_c.credential_job = Some(PendingCredentialJob {
+            kind: CredentialJob::StoreTunnel,
+            service_gen: panel_c.service_generation,
+            remote_gen: panel_c.remote_generation,
+            rx: rx_st,
+        });
+        panel_c.set_enabled(false);
+        tx_st.send(Ok(None)).unwrap();
+        panel_c.poll(None);
+        assert!(!panel_c.remember_remote_key);
+        assert!(panel_c.tunnel.is_none());
+    }
+
+    #[test]
+    fn polls_tunnel_and_local_check_without_opening_dialog_and_ignores_stale_check() {
+        let storage = Storage(Some(json!({"enabled":true, "autostart":false, "port":0}).to_string()));
+        let (mut panel, _rx, _wake_rx) = test_panel(Some(&storage), false, noop_runner());
+        panel.start();
+        assert!(panel.is_running());
+
+        // Attach a fake tunnel directly and advance via poll_at without ever calling show().
+        let child = Arc::new(Mutex::new(crate::mcp_tunnel::FakeChildState::default()));
+        let outcomes = Arc::new(Mutex::new(std::collections::VecDeque::from([true, false])));
+        let outcomes_clone = Arc::clone(&outcomes);
+        let spawner = Arc::new(move |instance_id, _port, _cancelled, tx: mpsc::Sender<crate::mcp_tunnel::ProbeOutcome>, _wake: ControlWake| {
+            let ready = outcomes_clone.lock().unwrap().pop_front().unwrap_or(false);
+            let _ = tx.send(crate::mcp_tunnel::ProbeOutcome { instance_id, ready });
+            true
+        });
+        let t0 = Instant::now();
+        panel.remote_enabled = true;
+        panel.tunnel = Some(crate::mcp_tunnel::TunnelProcess::with_harness(t0, Arc::clone(&child), Arc::new(|| {}), spawner));
+
+        // Deliver a local check result while the dialog is closed.
+        let (check_tx, check_rx) = mpsc::channel();
+        panel.check = Some(PendingCheck { service_gen: panel.service_generation, rx: check_rx });
+        check_tx.send(Ok(())).unwrap();
+
+        let next = panel.poll_at(t0 + Duration::from_secs(2), None);
+        assert!(panel.check.is_none());
+        assert!(panel.notice.contains("Local check succeeded"));
+        assert!(panel.notice.contains("does not verify external AI"));
+        assert!(next.is_some());
+
+        // Second poll consumes the LocalReady outcome without opening the dialog.
+        let _ = panel.poll_at(t0 + Duration::from_secs(2), None);
+        assert!(panel.tunnel_status.contains("/readyz"));
+        assert!(panel.tunnel_status.contains("does not confirm external AI"));
+
+        // Revalidation detects unhealthy tunnel while process is alive.
+        let t_recheck = t0 + Duration::from_secs(17);
+        let _ = panel.poll_at(t_recheck, None);
+        let _ = panel.poll_at(t_recheck, None);
+        assert!(panel.tunnel_status.contains("failed"));
+        assert!(panel.tunnel.is_some());
+
+        // Process termination clears self.tunnel and updates status.
+        child.lock().unwrap().exit = Some(Ok(Some(1)));
+        let after_stop = panel.poll_at(t_recheck + Duration::from_secs(1), None);
+        assert!(panel.tunnel.is_none());
+        assert!(panel.tunnel_status.contains("status 1"));
+        assert_eq!(after_stop, None);
+
+        // Stale local check result after stop() must be discarded.
+        let (stale_tx, stale_rx) = mpsc::channel();
+        let old_gen = panel.service_generation;
+        panel.stop();
+        panel.check = Some(PendingCheck { service_gen: old_gen, rx: stale_rx });
+        panel.notice = "Stopped.".into();
+        stale_tx.send(Ok(())).unwrap();
+        panel.poll_at(t_recheck + Duration::from_secs(2), None);
+        assert_eq!(panel.notice, "Stopped.");
+    }
+
+    #[test]
+    fn local_probe_executes_initialize_initialized_list_and_inspect_without_leaking_token() {
+        let storage = Storage(Some(json!({"enabled":true, "autostart":false, "port":0}).to_string()));
+        let (mut panel, rx, _wake_rx) = test_panel(Some(&storage), false, noop_runner());
+        panel.start();
+        let port = panel.gateway.as_ref().unwrap().port();
+        let token = panel.gateway.as_ref().unwrap().token().to_string();
+
+        let control_worker = std::thread::spawn(move || {
+            let req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(req.begin());
+            assert_eq!(req.method, "drawing.inspect");
+            req.reply.send(json!({"ok":true,"result":{"layers":["0"],"entities":0}})).unwrap();
+        });
+
+        assert!(probe(port, &token).is_ok());
+        control_worker.join().unwrap();
+
+        let bad_token = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+        let err = probe(port, bad_token).unwrap_err();
+        assert!(err.contains("401"));
+        assert!(!err.contains(bad_token));
+        panel.stop();
+    }
+
+    #[test]
+    fn disconnected_local_check_clears_pending_state_and_allows_retry() {
+        let storage = Storage(Some(json!({"enabled":true, "autostart":false, "port":0}).to_string()));
+        let (mut panel, rx, wake_rx) = test_panel(Some(&storage), false, noop_runner());
+        panel.start();
+        assert!(panel.is_running());
+
+        // Simulate a local check worker exiting without sending a result (Disconnected).
+        let (tx_drop, rx_drop) = mpsc::channel();
+        panel.check = Some(PendingCheck { service_gen: panel.service_generation, rx: rx_drop });
+        drop(tx_drop);
+        panel.poll(None);
+        assert!(panel.check.is_none(), "disconnected check must clear pending state");
+        assert_eq!(panel.notice, "Local connection check ended unexpectedly.");
+
+        // Retrying verify() must now be allowed and succeed cleanly on loopback.
+        let control_worker = std::thread::spawn(move || {
+            let req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(req.begin());
+            assert_eq!(req.method, "drawing.inspect");
+            req.reply.send(json!({"ok":true,"result":{"layers":["0"],"entities":0}})).unwrap();
+        });
+        panel.verify();
+        assert!(panel.check.is_some());
+        control_worker.join().unwrap();
+        // LocalBackend::call wakes once to dispatch `drawing.inspect`, and verify() wakes again after sending the probe result.
+        for _ in 0..2 {
+            if panel.check.is_none() {
+                break;
+            }
+            wake_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            panel.poll(None);
+        }
+        assert!(panel.check.is_none());
+        assert!(panel.notice.contains("Local check succeeded"));
+        panel.stop();
     }
 }

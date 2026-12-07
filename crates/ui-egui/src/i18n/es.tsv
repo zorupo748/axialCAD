@@ -1378,31 +1378,72 @@
 	Port	Puerto
 	0 = automatic	0 = automático
 	Allow drawing edits	Permitir edición del dibujo
+	Allow destructive operations	Permitir operaciones destructivas
+	Retry	Reintentar
 	Stop	Detener
 	Restart	Reiniciar
 	Revoke pairing	Revocar
+	Use temporary pairing	Usar emparejamiento temporal
 	Local server running	Servidor local activo
+	Local server is not running	El servidor local no está en ejecución
 	The server has stopped	El servidor se ha detenido
 	Copy URL	Copiar URL
 	Copy pairing key	Copiar clave de acceso
 	Test connection	Probar conexión
+	Test local connection	Probar conexión local
 	Save pairing in Secret Service	Guardar clave en Secret Service
 	Pairing is stored in Secret Service.	Clave guardada en Secret Service.
+	Pairing saved in Secret Service.	Clave guardada en Secret Service.
+	Saved pairing removed.	Clave guardada eliminada.
+	Loading saved pairing from Secret Service…	Cargando clave guardada desde Secret Service…
+	The previous pairing key can no longer access the active server.	La clave anterior ya no permite acceder al servidor activo.
+	No saved pairing was found in Secret Service. Retry or use a temporary pairing.	No se encontró ninguna clave guardada en Secret Service. Reintenta o usa un emparejamiento temporal.
+	Secret Service is unavailable. Retry after unlocking it, or use a temporary pairing.	Secret Service no está disponible. Reintenta tras desbloquearlo o usa un emparejamiento temporal.
+	Secret Service is unavailable. Enter a runtime key for this session.	Secret Service no está disponible. Introduce una clave de ejecución para esta sesión.
+	Secret Service is unavailable. The key can be used for this session only and will not be saved to a file.	Secret Service no está disponible. La clave solo podrá usarse en esta sesión y no se guardará en ningún archivo.
+	Secret Service is unavailable. Use temporary pairing or install its command-line client.	Secret Service no está disponible. Usa un emparejamiento temporal o instala su cliente de línea de comandos.
+	Secret Service could not complete the request. Check that the keyring is unlocked.	Secret Service no pudo completar la solicitud. Comprueba que el llavero esté desbloqueado.
+	Secret Service did not respond.	Secret Service no respondió.
+	Secret Service did not accept the credential.	Secret Service no aceptó la credencial.
+	Secret Service returned no credential.	Secret Service no devolvió ninguna credencial.
+	Secret Service returned an unreadable credential.	Secret Service devolvió una credencial ilegible.
+	Stored MCP credential is invalid	La credencial MCP guardada no es válida.
+	Another credential operation is already in progress.	Ya hay otra operación de credenciales en curso.
+	Loading the saved pairing ended unexpectedly. Retry or use a temporary pairing.	La carga de la clave guardada terminó de forma inesperada. Reintenta o usa un emparejamiento temporal.
+	Saving the pairing ended unexpectedly.	El guardado de la clave terminó de forma inesperada.
+	Removing the saved pairing ended unexpectedly.	La eliminación de la clave guardada terminó de forma inesperada.
+	The OpenAI runtime key operation ended unexpectedly.	La operación con la clave de ejecución de OpenAI terminó de forma inesperada.
+	Local check succeeded (initialize, tools/list, and inspect_drawing on 127.0.0.1). This does not verify external AI connectivity.	Comprobación local correcta (initialize, tools/list e inspect_drawing en 127.0.0.1). Esto no verifica la conectividad con una IA externa.
+	Local connection check ended unexpectedly.	La comprobación de conexión local terminó de forma inesperada.
 	Tools and commands	Herramientas y comandos
 	Close setup guide	Cerrar ayuda
 	Setup guide	Guía de configuración
 	MCP lets a compatible client inspect the drawing. Enable editing only for clients you trust.	MCP permite que un cliente compatible consulte el dibujo. Activa la edición solo para clientes en los que confíes.
-	Enable the local server and select Start. In your client, choose Streamable HTTP, paste the URL and set Authorization: Bearer with the copied key.	Habilita el servidor local y pulsa Iniciar. En tu cliente, elige Streamable HTTP, pega la URL y configura Authorization: Bearer con la clave copiada.
-	Select Test connection. Revoke pairing stops the server and invalidates the key. To keep the pairing across restarts, save the key in Secret Service when available.	Pulsa Probar conexión. Revocar detiene el servidor e invalida la clave. Para conservar el emparejamiento entre reinicios, guarda la clave en Secret Service si está disponible.
+	Enable the local server to start it. In your client, choose Streamable HTTP, paste the URL and set Authorization: Bearer with the copied key.	Habilita el servidor local para iniciarlo. En tu cliente, elige Streamable HTTP, pega la URL y configura Authorization: Bearer con la clave copiada.
+	Select Test local connection to verify loopback responses. Revoke pairing stops the server and invalidates the key. To keep the pairing across restarts, save the key in Secret Service when available.	Pulsa Probar conexión local para comprobar las respuestas en loopback. Revocar detiene el servidor e invalida la clave. Para conservar el emparejamiento entre reinicios, guarda la clave en Secret Service si está disponible.
 	Cloud services need an HTTPS endpoint with remote authentication. This server listens on this computer only.	Los servicios en la nube necesitan un endpoint HTTPS con autenticación remota. Este servidor escucha únicamente en este ordenador.
 	Active requests · {count}	Solicitudes activas · {count}
 	MCP server settings	Configuración del servidor MCP
 	Download the official tunnel client	Descargar el cliente oficial del túnel
 	Enable OpenAI Secure MCP Tunnel	Habilitar OpenAI Secure MCP Tunnel
 	In ChatGPT, add a custom MCP server, choose Connection: Tunnel, select the same tunnel and choose No authentication. The tunnel client forwards axialCAD's local pairing header.	En ChatGPT, añade un servidor MCP personalizado, elige Connection: Tunnel, selecciona el mismo túnel y No authentication. El cliente del túnel reenvía la clave local de axialCAD.
+	OpenAI workspace access controls govern who can use that tunnel. axialCAD stays on loopback; the old OAuth bridge is not changed.	Los controles de acceso del espacio de trabajo de OpenAI determinan quién puede usar ese túnel. axialCAD permanece en loopback; el puente OAuth anterior no cambia.
 	Open OpenAI tunnel settings	Abrir la configuración de túneles de OpenAI
 	OpenAI tunnel ID	ID del túnel de OpenAI
-	OpenAI Secure Tunnel is ready.	OpenAI Secure Tunnel está listo.
+	Remote access is not configured.	El acceso remoto no está configurado.
+	Remote access is turned off.	El acceso remoto está desactivado.
+	Remote tunnel stopped.	Túnel remoto detenido.
+	Start the local MCP server before connecting the remote tunnel.	Inicia el servidor MCP local antes de conectar el túnel remoto.
+	The local MCP server is not running.	El servidor MCP local no está en ejecución.
+	Enter a valid OpenAI tunnel ID.	Introduce un ID de túnel de OpenAI válido.
+	Enter a runtime key or save one in Secret Service.	Introduce una clave de ejecución o guarda una en Secret Service.
+	Loading the saved OpenAI runtime key…	Cargando la clave de ejecución de OpenAI guardada…
+	No saved OpenAI runtime key was found in Secret Service.	No se encontró ninguna clave de ejecución de OpenAI guardada en Secret Service.
+	OpenAI runtime key saved in Secret Service.	Clave de ejecución de OpenAI guardada en Secret Service.
+	Tunnel process is running; checking local readiness (/readyz)…	El proceso del túnel está en ejecución; comprobando disponibilidad local (/readyz)…
+	Tunnel process is running and local readiness (/readyz) succeeded. This does not confirm external AI access.	El proceso del túnel está en ejecución y la comprobación local (/readyz) respondió correctamente. Esto no confirma el acceso desde una IA externa.
+	Tunnel process is running, but local readiness (/readyz) has not succeeded yet.	El proceso del túnel está en ejecución, pero la comprobación local (/readyz) aún no ha respondido correctamente.
+	Tunnel process is running, but local readiness (/readyz) failed.	El proceso del túnel está en ejecución, pero la comprobación local (/readyz) ha fallado.
 	Remote access · ChatGPT	Acceso remoto · ChatGPT
 	Remote access stays off until you enable it. The tunnel makes an outbound connection; it does not publish axialCAD ports.	El acceso remoto permanece desactivado hasta que lo habilites. El túnel inicia una conexión saliente; no publica puertos de axialCAD.
 	Runtime API key	Clave de API de ejecución

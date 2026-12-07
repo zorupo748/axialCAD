@@ -81,7 +81,9 @@ impl eframe::App for App {
         }
         self.cad.system_animations = self.system_animations.current();
         self.cad.logic(ctx);
-        self.mcp.poll(frame.storage_mut());
+        if let Some(after) = self.mcp.poll(frame.storage_mut()) {
+            ctx.request_repaint_after(after);
+        }
         self.spacemouse.poll(&mut self.cad, ctx);
         self.persist_workspace(false);
         if std::mem::take(&mut self.cad.quit_requested) {
