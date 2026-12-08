@@ -81,3 +81,17 @@ Las siguientes se registran como propuestas independientes; no se presentan como
 - Esta evidencia no cubre todos los tipos de entidad ni acredita la comprobación visual interactiva.
 - Los cambios MCP ajenos quedan fuera del commit de scale_3d.
 - Esta documentación no asigna una versión final ni acredita una publicación en GitHub.
+
+## Validación automatizada de la candidata de integración
+
+- Commit base: b70274d.
+- Corrección adicional: eliminación del getter de pruebas instance_id sin uso, posteriormente recogida en cbdbd3d.
+- La CI se ejecutó antes de crear cbdbd3d, sobre b70274d más ese parche local. No se ejecutó originalmente sobre un checkout del commit cbdbd3d ya creado.
+- Según el registro y el informe del agente, `cargo xtask ci` terminó con código 0 y superó fmt, clippy, test, i18n, assets, layers y wasm.
+- La etapa nextest comunicó 3273 pruebas satisfactorias.
+- Los filtros `scale_3d` y `solid3d_scale` habían comunicado, respectivamente, 7 y 13 pruebas satisfactorias. No son 20 pruebas distintas: ambos filtros comparten una prueba.
+- Conserva las variables de entorno y la referencia local al log.
+- La aceptación geométrica MCP de la tienda corresponde al binario/perfil anterior, compilado desde el árbol de trabajo que también contenía cambios MCP locales.
+- Esa aceptación no acredita por sí sola el funcionamiento MCP de la candidata limpia.
+- La aceptación manual de la candidata y la comprobación visual interactiva de SCALE siguen pendientes.
+- Las propuestas de puerto y sustitución del binario siguen sin incidencia creada ni versión de resolución comprometida.
