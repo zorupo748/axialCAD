@@ -1336,6 +1336,126 @@ impl EntityKind {
         }
     }
 
+    /// Apply a uniform positive scale about `origin` in 3D (`q = origin + factor * (p - origin)`).
+    ///
+    /// Preserves parametric solid recipes, 3D polylines, 3D faces, and 2D elevation. The XY part
+    /// goes through the affine matrix (uniform scale plus translation); the Z part is scaled about
+    /// the origin's Z, which the 2D matrix cannot carry, so the vertical coordinate is scaled here.
+    pub fn scale_3d(&mut self, origin: Vec3, factor: f64) {
+        if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        if let EntityKind::Solid3d(s) = self {
+            let _ = s.scale(origin, factor);
+            return;
+        }
+        let m = Mat3::scale_about(origin.xy(), factor);
+        self.transform(&m);
+        let z0 = origin.z;
+        let scaled_z = |p: &mut Vec3| {
+            let z = p.z;
+            p.z = z0 + factor * (z - z0);
+        };
+        match self {
+            EntityKind::Line(l) => {
+                scaled_z(&mut l.a);
+                scaled_z(&mut l.b);
+            }
+            EntityKind::Point(p) => scaled_z(&mut p.p),
+            EntityKind::Circle(c) => scaled_z(&mut c.center),
+            EntityKind::Arc(a) => scaled_z(&mut a.center),
+            EntityKind::Ellipse(e) => scaled_z(&mut e.center),
+            EntityKind::LwPolyline(p) => {
+                // The affine transform already moved the vertices and scaled the widths; the plane's
+                // height is the elevation.
+                p.elevation = z0 + factor * (p.elevation - z0);
+            }
+            EntityKind::Polyline3d(p) => {
+                for pt in &mut p.points {
+                    scaled_z(pt);
+                }
+            }
+            EntityKind::Helix(h) => scaled_z(&mut h.center),
+            EntityKind::Ray(r) | EntityKind::XLine(r) => scaled_z(&mut r.base),
+            EntityKind::Text(t) => {
+                scaled_z(&mut t.insert);
+                if let Some(a) = &mut t.align_pt {
+                    scaled_z(a);
+                }
+            }
+            EntityKind::AttDef(a) => {
+                scaled_z(&mut a.text.insert);
+                if let Some(ap) = &mut a.text.align_pt {
+                    scaled_z(ap);
+                }
+            }
+            EntityKind::MText(t) => scaled_z(&mut t.insert),
+            EntityKind::Insert(i) => {
+                scaled_z(&mut i.insert);
+                for a in &mut i.attribs {
+                    scaled_z(&mut a.text.insert);
+                    if let Some(ap) = &mut a.text.align_pt {
+                        scaled_z(ap);
+                    }
+                }
+            }
+            EntityKind::Dimension(d) => {
+                for p in [&mut d.defpt, &mut d.text_mid, &mut d.p13, &mut d.p14, &mut d.p15, &mut d.p16] {
+                    scaled_z(p);
+                }
+            }
+            EntityKind::MLine(ml) => {
+                for v in &mut ml.vertices {
+                    scaled_z(&mut v.p);
+                }
+            }
+            EntityKind::Leader(l) => {
+                for v in &mut l.vertices {
+                    scaled_z(v);
+                }
+            }
+            EntityKind::MLeader(ml) => {
+                for l in &mut ml.leaders {
+                    for v in l {
+                        scaled_z(v);
+                    }
+                }
+                scaled_z(&mut ml.landing);
+                if let Some(t) = &mut ml.text {
+                    scaled_z(&mut t.insert);
+                }
+            }
+            EntityKind::Solid(so) | EntityKind::Trace(so) => {
+                for c in &mut so.corners {
+                    scaled_z(c);
+                }
+            }
+            EntityKind::Face3d(f) => {
+                for c in &mut f.corners {
+                    scaled_z(c);
+                }
+            }
+            EntityKind::Table(t) => scaled_z(&mut t.insert),
+            EntityKind::Tolerance(t) => scaled_z(&mut t.insert),
+            EntityKind::Image(i) => scaled_z(&mut i.insert),
+            EntityKind::Hatch(h) => {
+                // The affine transform already scaled the loop geometry and the hatch scale; the
+                // plane's height is the elevation.
+                h.elevation = z0 + factor * (h.elevation - z0);
+            }
+            EntityKind::Region(_) => {}
+            EntityKind::Viewport(v) => {
+                scaled_z(&mut v.center);
+                v.width *= factor;
+                v.height *= factor;
+            }
+            EntityKind::Wipeout(_) => {}
+            EntityKind::Solid3d(_) => {}
+            EntityKind::Spline(_) => {}
+            EntityKind::Unknown(_) => {}
+        }
+    }
+
     /// Apply a 2D affine transform (move/rotate/uniform scale/mirror). Non-uniform scale turns
     /// circles into ellipses only where the kind supports it; otherwise radii use the mean scale.
     pub fn transform(&mut self, m: &Mat3) {

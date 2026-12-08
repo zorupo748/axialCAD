@@ -284,7 +284,6 @@ pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, fac
     if !base3.is_finite() || !factor.is_finite() || factor <= 0.0 {
         return Err(bad("scale", "base point must be finite and factor must be strictly positive and finite"));
     }
-    let m = Mat3::scale_about(base3.xy(), factor);
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
@@ -299,7 +298,7 @@ pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, fac
                 prepared.insert(h, EntityKind::Solid3d(candidate));
             } else {
                 let mut candidate = ent.kind.clone();
-                candidate.transform(&m);
+                candidate.scale_3d(base3, factor);
                 if !crate::finite::is_finite(&candidate) {
                     return Err(bad(
                         "scale",
@@ -3169,7 +3168,16 @@ impl Interactive for SelectThen {
                     return Vec::new();
                 }
             } else {
-                k.transform(&m);
+                // Scale is the only remaining op here; use the uniform 3D scale so Z (elevation /
+                // height) is scaled about the base too, not just XY. Move/copy/rotate/mirror were
+                // handled above.
+                if self.op == Op::Scale {
+                    if let Some(factor) = scale_factor {
+                        k.scale_3d(base3, factor);
+                    }
+                } else {
+                    k.transform(&m);
+                }
                 if !crate::finite::is_finite(&k) {
                     return Vec::new();
                 }

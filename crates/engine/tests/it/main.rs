@@ -111,6 +111,7 @@ mod refedit;
 mod region;
 mod rename_cmdline;
 mod rotate_reference;
+mod scale_3d;
 mod select_keywords;
 mod select_similar;
 mod select_underscore_keywords;

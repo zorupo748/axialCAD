@@ -382,13 +382,13 @@ fn locked_layer_and_mixed_selection_scale_semantics() {
     let p_box = preview.iter().find_map(|e| if let EntityKind::Solid3d(sol) = &e.kind { Some(sol) } else { None }).expect("preview box");
     let p_line = preview.iter().find_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l) } else { None }).expect("preview line");
     assert_bbox_near(p_box.bbox, [0.0, 6.0, 2.0], [16.0, 18.0, 10.0], 1e-7);
-    assert!(p_line.a.near(Vec3::new(6.0, 4.0, 0.0), 1e-7) && p_line.b.near(Vec3::new(10.0, 4.0, 0.0), 1e-7));
+    assert!(p_line.a.near(Vec3::new(6.0, 4.0, -10.0), 1e-7) && p_line.b.near(Vec3::new(10.0, 4.0, -10.0), 1e-7));
 
     s.input(Input::Point3(Vec3::new(6.0, 2.0, 10.0))).expect("confirm mixed");
     assert!(s.running.is_none());
     assert_bbox_near(get_solid(&s, bh).bbox, [0.0, 6.0, 2.0], [16.0, 18.0, 10.0], 1e-7);
     let EntityKind::Line(confirmed_l) = &s.doc().unwrap().entity(lh).unwrap().kind else { panic!("expected Line") };
-    assert!(confirmed_l.a.near(Vec3::new(6.0, 4.0, 0.0), 1e-7) && confirmed_l.b.near(Vec3::new(10.0, 4.0, 0.0), 1e-7));
+    assert!(confirmed_l.a.near(Vec3::new(6.0, 4.0, -10.0), 1e-7) && confirmed_l.b.near(Vec3::new(10.0, 4.0, -10.0), 1e-7));
 
     // Single UNDO restores both solid and line.
     s.execute("undo", &json!({})).expect("single undo");
