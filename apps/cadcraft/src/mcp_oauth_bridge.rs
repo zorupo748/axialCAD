@@ -510,11 +510,6 @@ impl OAuthBridgeProcess {
     }
 
     #[cfg(test)]
-    pub(crate) fn instance_id(&self) -> u64 {
-        self.instance_id
-    }
-
-    #[cfg(test)]
     pub(crate) fn has_stdin_sentinel(&self) -> bool {
         matches!(&self.process, ProcessHandle::Child { stdin_sentinel: Some(_), .. })
     }
