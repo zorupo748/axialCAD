@@ -731,7 +731,16 @@ fn test_vertical_drop_helper_disabled_with_and_without_axistrack() {
     h.run_steps(2);
     assert_eq!(h.state().canvas.active_axis_3d, None, "outside tracking aperture, axis is cleared");
     let c3_free = h.state().canvas.cursor3.unwrap();
-    assert_eq!(c3_free.z, 0.0, "released cursor resolves to free plane at Z=0");
+    assert_eq!(
+        c3_free.z,
+        0.0,
+        "released cursor resolves to free plane at Z=0: cursor={c3_free:?}, plane={:?}, manual_offset={}, axis={:?}, snap={:?}, track={:?}",
+        h.state().session.drawing_plane(),
+        h.state().session.drawing_plane_offset_is_manual(),
+        h.state().canvas.active_axis_3d,
+        h.state().canvas.snap,
+        h.state().canvas.track
+    );
 
     h.event(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(2);

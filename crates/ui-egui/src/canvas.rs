@@ -1278,7 +1278,10 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                     }
                 }
             }
-            cadcraft_doc::EntityKind::Point(p) if p.p.z.abs() > 1e-6 || spatial_point_overlay(xf) => {
+            cadcraft_doc::EntityKind::Point(p)
+                if p.p.z.abs() > 1e-6
+                    || (spatial_point_overlay(xf) && st.doc.header.i64("PDMODE", 0) & 32 != 0 && st.doc.header.i64("PDMODE", 0) & 31 != 1) =>
+            {
                 let view_height = (xf.rect.height() as f64) / xf.scale.max(1e-12);
                 let pdmode = st.doc.header.i64("PDMODE", 0);
                 let pdsize = st.doc.header.f64("PDSIZE", 0.0);
@@ -1791,7 +1794,10 @@ pub(crate) fn build_3d_mesh(
                     }
                 }
             }
-            cadcraft_doc::EntityKind::Point(p) if p.p.z.abs() > 1e-6 || !camera.is_plan() => {
+            cadcraft_doc::EntityKind::Point(p)
+                if p.p.z.abs() > 1e-6
+                    || (!camera.is_plan() && st.doc.header.i64("PDMODE", 0) & 32 != 0 && st.doc.header.i64("PDMODE", 0) & 31 != 1) =>
+            {
                 let cam = camera;
                 let view_height = cam.height.max(1e-12);
                 let pdmode = st.doc.header.i64("PDMODE", 0);
@@ -1799,7 +1805,7 @@ pub(crate) fn build_3d_mesh(
                 let size = cadcraft_render::point::size(pdsize, view_height);
                 let tol = session.pixel_size().max(1e-6);
                 let fig = cadcraft_render::point::figure(pdmode, size, Vec2::ZERO, p.angle, tol);
-                if fig.dot {
+                if fig.dot && p.p.z.abs() > 1e-6 {
                     let half = session.pixel_size().max(1e-6) * 1.5;
                     let r = cam.right_dir() * half;
                     let u = cam.up_dir() * half;
@@ -3153,7 +3159,13 @@ fn resolve_point_before_apparent_snap(
     let prompt_deferred = prompt_now.as_ref().is_some_and(|p| p.deferred);
     let over = app.session.snap_override();
     let osmode = over.unwrap_or(base_osmode);
-    let snap_modes_3d = if app.session.drawing_plane_is_manual() && app.session.drawing_plane() != cadcraft_geom::DrawingPlane::XY {
+    // In paper space the engine's 2D snap route projects model geometry through layout
+    // viewports and preserves the viewport/model coordinate mapping. The camera based 3D query
+    // only sees entities in the paper space and must not suppress those viewport candidates.
+    let in_paper_space = matches!(app.session.space(), cadcraft_doc::Space::Paper(_));
+    let snap_modes_3d = if in_paper_space {
+        0
+    } else if app.session.drawing_plane_is_manual() && app.session.drawing_plane() != cadcraft_geom::DrawingPlane::XY {
         snap::mode::END
     } else {
         snap::mode::END
@@ -3201,10 +3213,13 @@ fn resolve_point_before_apparent_snap(
                 p3.xy()
             };
             let (now, shift) = ctx.input(|i| (i.time, i.modifiers.shift));
-            let cand = Some(snap::tracking::Acquired::Point { at: at2, at3: Some(p3), name: hit3d.name, ext: None });
-            let wait = app.session.tracking.hover(cand, now, app.session.settings.polar_flags & snap::tracking::polarmode::SHIFT_ACQUIRE != 0, shift);
-            if wait {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(snap::tracking::DWELL / 4.0));
+            if app.session.settings.otrack {
+                let cand = Some(snap::tracking::Acquired::Point { at: at2, at3: Some(p3), name: hit3d.name, ext: None });
+                let wait =
+                    app.session.tracking.hover(cand, now, app.session.settings.polar_flags & snap::tracking::polarmode::SHIFT_ACQUIRE != 0, shift);
+                if wait {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(snap::tracking::DWELL / 4.0));
+                }
             }
             app.session.cursor_deferred = hit3d.deferred;
             app.canvas.snap = Some(hit3d);
@@ -3343,7 +3358,11 @@ fn resolve_point_before_apparent_snap(
                 }
                 _ => None,
             });
-            if let Some(a3) = anchor3 {
+            if line_prompt && is_auto_oblique_line {
+                // Automatic oblique LINE drafts on the world XY work plane. The projected
+                // tracking ray constrains XY, but must not carry the elevated first point's Z.
+                plane.embed(eff, continuation_offset)
+            } else if let Some(a3) = anchor3 {
                 let a3_local = ucs.to_local(a3);
                 ucs.to_world(Vec3::new(eff.x, eff.y, a3_local.z))
             } else {

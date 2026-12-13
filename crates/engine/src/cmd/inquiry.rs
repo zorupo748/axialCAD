@@ -868,7 +868,11 @@ impl Interactive for IdM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match i {
             Input::Point3(p3) => {
-                let m = id_text(s, p3);
+                // A direct spatial pick (including NOD) carries authoritative XYZ. A typed
+                // coordinate is parsed as Point3 for spatial prompts too, but a 2D entry must
+                // retain ID's entity-elevation lookup semantics.
+                let point = if s.input_is_explicit && !s.input_has_explicit_z { Vec3::new(p3.x, p3.y, z_at(s, p3.xy())) } else { p3 };
+                let m = id_text(s, point);
                 s.echo(m);
             }
             Input::Point(p) => {

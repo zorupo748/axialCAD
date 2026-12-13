@@ -752,6 +752,8 @@ pub struct Session {
     pub(crate) input_is_spatial_end_override: bool,
     /// Flag indicating whether the point currently being dispatched came from explicit typed coordinates.
     pub input_is_explicit: bool,
+    /// Explicit coordinate input included a Z component (including an explicit world/relative Z).
+    pub input_has_explicit_z: bool,
     /// Whether the session is actively attached to an interactive UI canvas.
     pub is_interactive_ui: bool,
     /// The deferred tangent/perpendicular snap under the cursor, if any (from the UI; lets the
@@ -822,6 +824,7 @@ impl Session {
         self.cursor3_snapped = false;
         self.input_is_snapped = false;
         self.input_is_explicit = false;
+        self.input_has_explicit_z = false;
     }
     /// A session with no open drawing (the Start tab).
     pub fn empty() -> Self {
@@ -852,6 +855,7 @@ impl Session {
             input_is_snapped: false,
             input_is_spatial_end_override: false,
             input_is_explicit: false,
+            input_has_explicit_z: false,
             is_interactive_ui: false,
             cursor_deferred: None,
             ctrl_down: false,
@@ -2260,7 +2264,8 @@ impl Session {
                 } else {
                     self.ucs().to_world(p3)
                 };
-                self.input_is_explicit = true;
+                let previous_explicit = std::mem::replace(&mut self.input_is_explicit, true);
+                let previous_explicit_z = std::mem::replace(&mut self.input_has_explicit_z, has_z);
                 let res = if line_prompt
                     && !has_z
                     && self.ucs().is_world()
@@ -2271,7 +2276,8 @@ impl Session {
                 } else {
                     self.input(Input::Point3(transformed_p3))
                 };
-                self.input_is_explicit = false;
+                self.input_is_explicit = previous_explicit;
+                self.input_has_explicit_z = previous_explicit_z;
                 return res;
             }
             // Direct distance entry along the tracking path the cursor is on, from the point it

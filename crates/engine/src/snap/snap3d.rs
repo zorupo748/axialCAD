@@ -817,7 +817,9 @@ fn gather_intersections_and_apparent(collector: &mut Collector<'_>) {
 }
 
 fn sort_cands(cands: &mut [Cand3], aperture_cam: f64) {
-    let score = |c: &Cand3| c.0 - if c.4 == mode::INT || c.4 == mode::END { aperture_cam * 0.15 } else { 0.0 };
+    // Choose the geometrically closest projected candidate. A mode-based bonus made a nearby
+    // endpoint beat an exact midpoint/intersection, even when the pointer was centered on it.
+    let score = |c: &Cand3| c.0.min(aperture_cam);
     cands.sort_by(|a, b| {
         let sa = score(a);
         let sb = score(b);
