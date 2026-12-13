@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 #[serde(rename_all = "camelCase")]
 pub enum Panel {
     Canvas,
+    /// Kept only to deserialize and remove the retired Tool Sets panel from saved layouts.
     ToolSets,
     QuickCalc,
     Layers,
@@ -19,7 +20,7 @@ pub enum Panel {
 }
 
 impl Panel {
-    pub const ALL: &[Self] = &[Self::Canvas, Self::ToolSets, Self::Layers, Self::Properties, Self::ExternalRefs];
+    pub const ALL: &[Self] = &[Self::Canvas, Self::Layers, Self::Properties, Self::ExternalRefs];
     pub fn id(self) -> &'static str {
         match self {
             Self::Canvas => "canvas",
@@ -69,10 +70,6 @@ fn floating_location(rect: [f32; 4]) -> Location<Panel> {
     Location { anchor: None, placement: Placement::Split(Zone::Center), size: None, floating: Some(rect), stack: None, sibling: Vec::new() }
 }
 
-fn split(axis: SplitAxis, size: SplitSize, first: Node<Panel>, second: Node<Panel>) -> Node<Panel> {
-    Node::Split { axis, size, first: Box::new(first), second: Box::new(second) }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
@@ -84,10 +81,7 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
-            layout: Layout {
-                root: Some(split(SplitAxis::Horizontal, SplitSize::FixedFirst(220.0), tabs(Panel::ToolSets), tabs(Panel::Canvas))),
-                floating: Vec::new(),
-            },
+            layout: Layout { root: Some(tabs(Panel::Canvas)), floating: Vec::new() },
             hidden: vec![
                 (Panel::Properties, floating_location([860.0, 100.0, 320.0, 560.0])),
                 (Panel::Layers, floating_location([820.0, 120.0, 360.0, 480.0])),
@@ -99,6 +93,12 @@ impl Default for Workspace {
 impl Workspace {
     pub fn validate(&self) -> Result<(), String> {
         self.layout.validate().map_err(|error| error.to_string())?;
+        if self.layout.contains(&Panel::ToolSets)
+            || self.layout.floating.iter().any(|group| group.panels.contains(&Panel::ToolSets))
+            || self.hidden.iter().any(|(panel, _)| *panel == Panel::ToolSets)
+        {
+            return Err("The retired Tool Sets panel cannot be restored".into());
+        }
         if !self.layout.contains(&Panel::Canvas) || self.hidden.len() > Panel::ALL.len() + Panel::ON_DEMAND.len() {
             return Err("The panel layout must contain its document view and bounded hidden panels".into());
         }
@@ -310,7 +310,6 @@ impl Workspace {
 }
 
 fn sync(workspace: &mut Workspace, app: &crate::CadApp) -> Result<(), String> {
-    workspace.set_visible(Panel::ToolSets, app.ui.show_toolsets)?;
     if !app.ui.show_palettes {
         workspace.set_visible(Panel::Layers, false)?;
         workspace.set_visible(Panel::Properties, false)?;
@@ -365,6 +364,58 @@ fn remove_sidebar_split(node: Node<Panel>, removed: &mut Vec<Panel>) -> Node<Pan
 }
 
 impl Workspace {
+    /// Removes Tool Sets from persisted layouts while retaining the rest of the user's docking.
+    pub fn migrate_remove_toolsets(&mut self) {
+        fn remove(node: Node<Panel>) -> Option<Node<Panel>> {
+            match node {
+                Node::Split { axis, size, first, second } => match (remove(*first), remove(*second)) {
+                    (Some(first), Some(second)) => Some(Node::Split { axis, size, first: Box::new(first), second: Box::new(second) }),
+                    (Some(node), None) | (None, Some(node)) => Some(node),
+                    (None, None) => None,
+                },
+                Node::Tabs { mut panels, active } => {
+                    let selected = panels.get(active).copied();
+                    panels.retain(|panel| *panel != Panel::ToolSets);
+                    if panels.is_empty() {
+                        None
+                    } else {
+                        let active = selected
+                            .filter(|panel| *panel != Panel::ToolSets)
+                            .and_then(|panel| panels.iter().position(|candidate| *candidate == panel))
+                            .unwrap_or_else(|| active.min(panels.len() - 1));
+                        Some(Node::Tabs { panels, active })
+                    }
+                }
+                Node::Stack { mut entries } => {
+                    entries.retain(|entry| entry.panel != Panel::ToolSets);
+                    (!entries.is_empty()).then_some(Node::Stack { entries })
+                }
+            }
+        }
+
+        self.layout.root = self.layout.root.take().and_then(remove).or_else(|| Some(tabs(Panel::Canvas)));
+        for floating in &mut self.layout.floating {
+            let selected = floating.panels.get(floating.active).copied();
+            floating.panels.retain(|panel| *panel != Panel::ToolSets);
+            if let Some(selected) = selected.filter(|panel| *panel != Panel::ToolSets) {
+                floating.active = floating.panels.iter().position(|panel| *panel == selected).unwrap_or(0);
+            } else {
+                floating.active = floating.active.min(floating.panels.len().saturating_sub(1));
+            }
+        }
+        self.layout.floating.retain(|floating| !floating.panels.is_empty());
+        self.hidden.retain(|(panel, _)| *panel != Panel::ToolSets);
+        for (_, location) in &mut self.hidden {
+            if location.anchor == Some(Panel::ToolSets) {
+                location.anchor = None;
+                location.floating = Some([860.0, 100.0, 320.0, 560.0]);
+                location.stack = None;
+                location.size = None;
+            }
+            location.sibling.retain(|panel| *panel != Panel::ToolSets);
+        }
+    }
+
     /// Removes legacy docked right sidebar for Properties/Layers, turning them into floating palettes.
     pub fn migrate_remove_sidebar(&mut self) {
         let mut removed = Vec::new();
@@ -396,7 +447,6 @@ impl Workspace {
 }
 
 fn publish_visibility(app: &mut crate::CadApp, workspace: &Workspace) {
-    app.ui.show_toolsets = workspace.layout.contains(&Panel::ToolSets);
     app.ui.show_palettes = workspace.layout.contains(&Panel::Layers) || workspace.layout.contains(&Panel::Properties);
 }
 
@@ -416,6 +466,7 @@ pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<V
 pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     let t = crate::theme::Tokens::get();
     let mut workspace = app.ui.docking.clone();
+    workspace.migrate_remove_toolsets();
     if let Err(error) = workspace.validate().and_then(|()| sync(&mut workspace, app)) {
         app.set_status(format!("Panel layout could not be restored: {error}"));
         workspace = Workspace::default();
@@ -465,7 +516,7 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
                 ui.painter().rect_filled(ui.max_rect(), 0.0, t.canvas);
                 crate::canvas::show(app, ui);
             }
-            Panel::ToolSets => crate::palettes::toolsets(app, ui),
+            Panel::ToolSets => {}
             Panel::QuickCalc => crate::palettes::quickcalc::show(app, ui),
             Panel::Layers => {
                 egui::ScrollArea::vertical()
@@ -508,8 +559,8 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
 fn panel_limits(panel: &Panel) -> PanelLimits {
     let (min, max_width) = match panel {
         Panel::Canvas => (egui::vec2(300.0, 180.0), 1_000_000.0),
-        Panel::QuickCalc => (egui::vec2(240.0, 160.0), 600.0),
         Panel::ToolSets => (egui::vec2(220.0, 150.0), 480.0),
+        Panel::QuickCalc => (egui::vec2(240.0, 160.0), 600.0),
         Panel::Layers | Panel::Properties | Panel::ExternalRefs => (egui::vec2(220.0, 100.0), 720.0),
     };
     PanelLimits { min, max: egui::vec2(max_width, 1_000_000.0) }

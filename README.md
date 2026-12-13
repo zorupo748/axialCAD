@@ -269,6 +269,36 @@ See [ROADMAP.md](ROADMAP.md) for the stage, measured parity and the estimate of 
 
 axialCAD is currently in active development. The first preliminary pre-release for Linux (x86_64) is available at [v0.12.0-preview.1](https://github.com/zorupo748/axialCAD/releases/tag/v0.12.0-preview.1) (`axialcad-0.12.0-preview.1-linux-x86_64.tar.gz`). `preview.1` is the public release identifier, while packaged executables retain their internal `0.12.0` version metadata.
 
+### MCP (Local, OAuth Bridge, OpenAI Tunnel, and Connection Tutorial)
+
+Open **Tools ▸ MCP…** to configure Model Context Protocol access for AI clients:
+
+- **Local MCP:** listens only on local loopback (`http://127.0.0.1:<port>/mcp`, Streamable HTTP) with an explicit `Authorization: Bearer <pairing-key>` token. Read-only inspection is the default; drawing edits and destructive operations remain opt-in.
+- **OAuth bridge (opt-in):** supervises a local OAuth bridge process that forwards authenticated external OAuth requests to the active local MCP endpoint using a fresh session pairing key. It stays off by default and keeps secrets out of public settings and diagnostics. Live external OAuth client validation is pending.
+- **OpenAI tunnel (experimental):** manages a tunnel client profile referencing Secret Service credentials without storing secrets in plain config files.
+- **Connection tutorial:** an optional 7-step guided setup inside **Tools ▸ MCP…** (reopenable via **Connection tutorial**). Only `tutorial_welcome_seen` and `tutorial_completed` are persisted; the pairing key remains hidden until explicitly revealed or copied.
+
+### Start Page Catalog and Virtual Folders
+
+The Start page (**My Drawings**) maintains a persistent catalog beyond the 9-file recent menu limit without moving or deleting files on disk:
+
+- **Views:** **All**, **Favorites**, and **Unfiled**, plus search by name, path, or folder.
+- **Virtual folders:** single-level folders with custom name and color (one folder per drawing, no subfolders). Deleting a folder keeps its drawings in the catalog.
+- **Organization:** multi-select, drag-and-drop into folders, **Remove from Catalog** / **Remove from Folder** (never deletes disk files), **Locate File…** for missing files (preserving catalog ID, folder, and favorite state), and **Save As** creating a new catalog entry.
+
+### Drawing Aids (OSNAP & Tracking) at Non-Zero Z
+
+Object snaps and drafting aids preserve 3D WCS coordinates (`Z != 0`) in **both Top/Plan view and orbited 3D views**, including `Tab` cycling across overlapping candidates at different heights and under translated/inclined UCS:
+
+- **Point & entity snaps:** `END`, `MID`, `CEN`, `NOD`, `QUA` (entity OCS/major-minor axes), `INS`, and `GCEN` across `Line`, `Point`, `Circle`, `Arc`, `Ellipse`, `LwPolyline`, `Polyline3d`, `Spline`, `Ray`, `XLine`, `Solid`/`Trace`, `Face3d`, `Text`/`MText`/`Tolerance`/`AttDef`/`MLeader`, `Dimension`, and nested `Insert` blocks.
+- **Intersection & Nearest:** `INT` requires real 3D contact (skew crossings are rejected); `APP` offers 3D points on both crossing entities selectable with `Tab` (deterministic tie-break: higher Z, then handle, then sub-index); `NEA` returns the closest point on the 3D entity with `Tab` cycling on visual ties.
+- **Perpendicular & Tangent:** `PER` supports 3D bases outside the entity plane (`Line`, `LwPolyline`, `Polyline3d`, `Face3d`, `Ray`, `XLine`, `Circle`, `Arc`, rejecting degenerate normal-axis cases); `TAN` enforces strict coplanarity of `base3` with `Circle`/`Arc` planes and sweep bounds.
+- **Tracking:** `EXT` follows true 3D entity prolongation, `PAR` preserves 3D reference direction through `base3`, and `POLAR`/`OTRACK` follow the UCS plane passing through the 3D anchor (`base3` or acquired `at3`). Explicit OSNAPs override tracking guides.
+- **Free cursor without snap** stays on the active work plane (`Z=0` in World XY) as intended.
+- **`LINE` `Z=0` one-shot option** continues to reject elevated snaps and restrict the next point to global `Z=0`.
+- **`ID`, `DIST`, and `POINT` (`PU`/`PUNTO`/`PO`):** preserve `Input::Point3` coordinates directly (`ID`, `DIST` including `Multiple points`, and `POINT` entity creation), while retaining `Input::Point` 2D compatibility; `purge` retains `purge` and `-purge`.
+- **Known scope limits:** 3D `INT` covers segment-segment intersections (curve-curve 3D intersections and deferred `PER`/`TAN` remain 2D). `OrbitCamera` is orthographic (no perspective camera).
+
 ### Running from source (Linux)
 
 You can build and run axialCAD from source using the Rust toolchain:

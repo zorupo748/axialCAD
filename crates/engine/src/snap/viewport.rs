@@ -86,7 +86,7 @@ impl<'a> Projection<'a> {
                     SnapCurve::Line { a, b }
                 }
             };
-            hit.deferred = Some(Deferred { mode: d.mode, curve, at: hit.point });
+            hit.deferred = Some(Deferred::new(d.mode, curve, hit.point));
         }
         Some(hit)
     }

@@ -18,7 +18,7 @@ mod outline;
 pub mod paper;
 pub mod pen;
 mod plotstyle;
-mod point;
+pub mod point;
 pub mod raster;
 mod text;
 mod tolerance;
@@ -222,6 +222,8 @@ pub struct Options {
     /// When true, lines with non-zero Z coordinates (spatial lines) are omitted from the 2D
     /// display list (the canvas draws them directly via its spatial line pass).
     pub skip_spatial: bool,
+    /// When true, omit every POINT marker so the canvas can draw spatial points in its 3D pass.
+    pub skip_points: bool,
     /// A layout viewport whose model-space contents are left out (its border is still drawn):
     /// the canvas draws the active viewport's contents itself, see [`viewport_content`].
     pub skip_viewport: Option<Handle>,
@@ -252,6 +254,7 @@ impl Default for Options {
             skip_viewport: None,
             transparency: false,
             skip_spatial: false,
+            skip_points: false,
             cancel: None,
         }
     }
@@ -1280,6 +1283,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                 insert(b, ctx, e, ins, rgb);
             }
         }
+        EntityKind::Point(_) if b.opts.skip_points => {}
+        EntityKind::Point(p) if b.opts.skip_spatial && p.p.z.abs() > 1e-6 => {}
         EntityKind::Point(p) => {
             // Relative sizes follow the view: undo the block / viewport scale.
             let view = b.opts.view_height / ctx.xf.scale_factor().max(1e-12);

@@ -8,7 +8,6 @@ use egui_kittest::kittest::Queryable;
 
 fn app() -> CadApp {
     let mut app = CadApp::new(Session::default(), Services::default());
-    app.ui.show_toolsets = true;
     app.run("ui.sample", serde_json::json!({})).unwrap();
     app
 }
@@ -91,7 +90,7 @@ fn drafting_button_keyboard_disabled_state_and_click_cancellation() {
 }
 
 #[test]
-fn drafting_palette_pointer_and_keyboard_start_the_same_commands() {
+fn ribbon_pointer_and_keyboard_start_the_same_commands() {
     let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
@@ -100,14 +99,14 @@ fn drafting_palette_pointer_and_keyboard_start_the_same_commands() {
         app(),
     );
     h.run_steps(5);
-    h.get_by_label("Line").click();
+    h.get_by_label("Line (L)").click();
     h.run_steps(3);
     assert_eq!(h.state().session.running.as_ref().unwrap().id, "line");
     h.state_mut().session.cancel();
     for key in [Key::Enter, Key::Space] {
-        h.get_by_label("Circle").focus();
+        h.get_by_label("Circle (C)").focus();
         h.run_steps(2);
-        assert!(h.get_by_label("Circle").is_focused());
+        assert!(h.get_by_label("Circle (C)").is_focused());
         h.key_press(key);
         h.run_steps(3);
         assert_eq!(h.state().session.running.as_ref().unwrap().id, "circle");
@@ -135,24 +134,6 @@ fn right_palettes_collapse_arrow_hides_menu() {
     h.get_by_label("Collapse Palettes").click();
     h.run_steps(3);
     assert!(!h.state().ui.show_palettes);
-}
-
-#[test]
-fn toolsets_collapse_arrow_hides_menu() {
-    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
-            cadcraft_ui_egui::palettes::toolsets(app, ui);
-        },
-        app(),
-    );
-    h.run_steps(5);
-    assert!(h.state().ui.show_toolsets);
-
-    // Collapsing toolsets on the left hides toolsets.
-    h.get_by_label("Collapse Tool Sets").click();
-    h.run_steps(3);
-    assert!(!h.state().ui.show_toolsets);
 }
 
 #[test]

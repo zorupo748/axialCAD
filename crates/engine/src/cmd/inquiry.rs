@@ -646,17 +646,17 @@ mod count;
 
 #[derive(Default)]
 pub(super) struct DistM {
-    first: Option<Vec2>,
+    first: Option<Vec3>,
     first_source: Option<crate::snap::ViewportPoint>,
     /// Multiple points: the points so far, the first included.
-    multi: Option<Vec<Vec2>>,
+    multi: Option<Vec<Vec3>>,
     sources: Vec<Option<crate::snap::ViewportPoint>>,
     /// Asking for the length of a segment (the Length option).
     length: bool,
 }
 
 /// Total length of the segments through `pts`.
-fn path_len(pts: &[Vec2]) -> f64 {
+fn path_len(pts: &[Vec3]) -> f64 {
     pts.windows(2)
         .map(|w| match w {
             [a, b] => a.dist(*b),
@@ -678,6 +678,17 @@ fn extend_last(pts: &[Vec2], len: f64) -> Option<Vec2> {
     p.is_finite().then_some(p)
 }
 
+fn extend_last3(pts: &[Vec3], len: f64) -> Option<Vec3> {
+    let last = *pts.last()?;
+    let dir = match pts.len().checked_sub(2).and_then(|i| pts.get(i)) {
+        Some(prev) => (last - *prev).normalized(),
+        None => Vec3::X,
+    };
+    let dir = if dir == Vec3::ZERO { Vec3::X } else { dir };
+    let p = last + dir * len;
+    p.is_finite().then_some(p)
+}
+
 fn length_prompt() -> Prompt {
     Prompt::new("Specify length of line", Accept::NUMBER)
 }
@@ -692,10 +703,19 @@ fn length_input(pts: &[Vec2], i: Input) -> Result<Option<Vec2>> {
     Ok(extend_last(pts, len))
 }
 
+fn length_input3(pts: &[Vec3], i: Input) -> Result<Option<Vec3>> {
+    let t = match i {
+        Input::Text(t) => t,
+        _ => return Ok(None),
+    };
+    let len = crate::units::parse_distance(&t).filter(|v| v.is_finite()).ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?;
+    Ok(extend_last3(pts, len))
+}
+
 /// Model units apply only when every point was snapped through one and the same viewport.
-fn model_points(sources: &[Option<crate::snap::ViewportPoint>]) -> Option<Vec<Vec2>> {
+fn model_points(sources: &[Option<crate::snap::ViewportPoint>]) -> Option<Vec<Vec3>> {
     let viewport = sources.first().copied().flatten()?.viewport;
-    sources.iter().map(|s| s.filter(|s| s.viewport == viewport).map(|s| s.point)).collect()
+    sources.iter().map(|s| s.filter(|s| s.viewport == viewport).map(|s| s.point.to3(0.0))).collect()
 }
 
 impl Interactive for DistM {
@@ -707,32 +727,36 @@ impl Interactive for DistM {
             return length_prompt();
         }
         match (&self.multi, self.first) {
-            (Some(pts), _) if pts.len() < 2 => {
-                Prompt::new("Specify second point", Accept::POINT).kw(&["Arc", "Length", "Undo"]).base_opt(pts.last().copied())
-            }
+            (Some(pts), _) if pts.len() < 2 => Prompt::new("Specify second point", Accept::POINT)
+                .kw(&["Arc", "Length", "Undo"])
+                .base_opt(pts.last().copied().map(Vec3::xy))
+                .base3_opt(pts.last().copied())
+                .spatial_point(),
             (Some(pts), _) => Prompt::new("Specify next point", Accept::POINT)
                 .kw(&["Arc", "Length", "Undo", "Total"])
                 .default("Total")
-                .base_opt(pts.last().copied()),
-            (None, None) => Prompt::new("Specify first point", Accept::POINT),
-            (None, Some(a)) => Prompt::new("Specify second point", Accept::POINT).kw(&["Multiple points"]).base(a),
+                .base_opt(pts.last().copied().map(Vec3::xy))
+                .base3_opt(pts.last().copied())
+                .spatial_point(),
+            (None, None) => Prompt::new("Specify first point", Accept::POINT).spatial_point(),
+            (None, Some(a)) => Prompt::new("Specify second point", Accept::POINT).kw(&["Multiple points"]).base(a.xy()).base3(a).spatial_point(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(pts) = &mut self.multi {
             if self.length {
                 let model = model_points(&self.sources);
-                if let Some(p) = length_input(model.as_deref().unwrap_or(pts), i)? {
+                if let Some(p) = length_input3(model.as_deref().unwrap_or(pts), i)? {
                     let source = model.as_ref().and_then(|_| self.sources.last().copied().flatten());
                     let paper = match (source, pts.last()) {
-                        (Some(source), Some(last)) => *last + (p - source.point) * source.scale,
+                        (Some(source), Some(last)) => *last + (p - source.point.to3(0.0)) * source.scale,
                         _ => p,
                     };
                     if !paper.is_finite() {
                         return Err(bad("dist", "the next point is too large"));
                     }
                     pts.push(paper);
-                    self.sources.push(source.map(|source| crate::snap::ViewportPoint { point: p, ..source }));
+                    self.sources.push(source.map(|source| crate::snap::ViewportPoint { point: p.xy(), ..source }));
                     let model = model_points(&self.sources);
                     s.echo(format!("Distance = {}", fmt_d(s, path_len(model.as_deref().unwrap_or(pts)))));
                 }
@@ -740,8 +764,15 @@ impl Interactive for DistM {
                 return Ok(Step::Continue);
             }
             match i {
+                Input::Point3(p3) => {
+                    pts.push(p3);
+                    self.sources.push(s.picked_viewport);
+                    let model = model_points(&self.sources);
+                    s.echo(format!("Distance = {}", fmt_d(s, path_len(model.as_deref().unwrap_or(pts)))));
+                }
                 Input::Point(p) => {
-                    pts.push(p);
+                    let z = if s.picked_viewport.is_some() { 0.0 } else { z_at(s, p) };
+                    pts.push(Vec3::new(p.x, p.y, z));
                     self.sources.push(s.picked_viewport);
                     let model = model_points(&self.sources);
                     s.echo(format!("Distance = {}", fmt_d(s, path_len(model.as_deref().unwrap_or(pts)))));
@@ -761,18 +792,35 @@ impl Interactive for DistM {
             return Ok(Step::Continue);
         }
         match (self.first, i) {
-            (None, Input::Point(p)) => {
-                self.first = Some(p);
+            (None, Input::Point3(p3)) => {
+                self.first = Some(p3);
                 self.first_source = s.picked_viewport;
                 Ok(Step::Continue)
             }
-            (Some(a), Input::Point(b)) => {
-                let (a, b) = match (self.first_source, s.picked_viewport) {
-                    (Some(first), Some(second)) if first.viewport == second.viewport => (first.point, second.point),
-                    _ => (a, b),
+            (None, Input::Point(p)) => {
+                let z = if s.picked_viewport.is_some() { 0.0 } else { z_at(s, p) };
+                self.first = Some(Vec3::new(p.x, p.y, z));
+                self.first_source = s.picked_viewport;
+                Ok(Step::Continue)
+            }
+            (Some(a), Input::Point3(b3)) => {
+                let (a3, b3) = match (self.first_source, s.picked_viewport) {
+                    (Some(first), Some(second)) if first.viewport == second.viewport => (first.point.to3(0.0), second.point.to3(0.0)),
+                    _ => (a, b3),
                 };
-                let (za, zb) = if self.first_source.is_some() || s.picked_viewport.is_some() { (0.0, 0.0) } else { (z_at(s, a), z_at(s, b)) };
-                let t = dist_text(s, Vec3::new(a.x, a.y, za), Vec3::new(b.x, b.y, zb));
+                let t = dist_text(s, a3, b3);
+                for l in t.lines() {
+                    s.echo(l.to_string());
+                }
+                Ok(Step::Done)
+            }
+            (Some(a), Input::Point(b)) => {
+                let (a3, b3) = match (self.first_source, s.picked_viewport) {
+                    (Some(first), Some(second)) if first.viewport == second.viewport => (first.point.to3(0.0), second.point.to3(0.0)),
+                    _ if self.first_source.is_some() || s.picked_viewport.is_some() => (Vec3::new(a.x, a.y, 0.0), Vec3::new(b.x, b.y, 0.0)),
+                    _ => (a, Vec3::new(b.x, b.y, z_at(s, b))),
+                };
+                let t = dist_text(s, a3, b3);
                 for l in t.lines() {
                     s.echo(l.to_string());
                 }
@@ -790,11 +838,11 @@ impl Interactive for DistM {
     fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
         match &self.multi {
             Some(pts) => {
-                let mut v: Vec<cadcraft_geom::PolyVertex> = pts.iter().map(|p| cadcraft_geom::PolyVertex::new(*p)).collect();
+                let mut v: Vec<cadcraft_geom::PolyVertex> = pts.iter().map(|p| cadcraft_geom::PolyVertex::new(p.xy())).collect();
                 v.push(cadcraft_geom::PolyVertex::new(c));
                 vec![super::helpers::lwpoly(v, false)]
             }
-            None => self.first.map(|a| vec![super::helpers::line(a, c)]).unwrap_or_default(),
+            None => self.first.map(|a| vec![super::helpers::line(a.xy(), c)]).unwrap_or_default(),
         }
     }
 }
@@ -815,12 +863,19 @@ impl Interactive for IdM {
         "ID"
     }
     fn prompt(&self, _s: &Session) -> Prompt {
-        Prompt::new("Specify point", Accept::POINT)
+        Prompt::new("Specify point", Accept::POINT).spatial_point()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        if let Input::Point(p) = i {
-            let m = id_text(s, Vec3::new(p.x, p.y, z_at(s, p)));
-            s.echo(m);
+        match i {
+            Input::Point3(p3) => {
+                let m = id_text(s, p3);
+                s.echo(m);
+            }
+            Input::Point(p) => {
+                let m = id_text(s, Vec3::new(p.x, p.y, z_at(s, p)));
+                s.echo(m);
+            }
+            _ => {}
         }
         Ok(Step::Done)
     }

@@ -3,10 +3,12 @@
 mod apparent;
 mod curves;
 pub mod iso;
+mod snap3d;
 pub mod tracking;
 mod viewport;
 
 pub use apparent::projected_apparent_line_intersection;
+pub use snap3d::{ext_3d_ray_hit, par_3d_acquire_dir, par_3d_line_hit};
 pub use viewport::ViewportPoint;
 
 use cadcraft_doc::{Drawing, EntityKind, Insert, MAX_BLOCK_DEPTH, Prim, Space};
@@ -133,9 +135,21 @@ impl SnapCurve {
     }
 }
 
+/// 3D geometric carrier for a deferred [`mode::TAN`] or [`mode::PER`] snap.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeferredCurve3d {
+    /// Planar circle or circular arc in orthonormal frame `(center, ax, ay, az)`.
+    Planar { center: Vec3, ax: Vec3, ay: Vec3, az: Vec3, curve: SnapCurve },
+    /// Planar ellipse or elliptical arc in orthonormal frame `(center, ax, ay, az)`.
+    Ellipse { center: Vec3, ax: Vec3, ay: Vec3, az: Vec3, major_len: f64, ratio: f64, start: f64, end: f64 },
+    /// 3D line, ray, xline or segment.
+    Line { a: Vec3, b: Vec3, infinite: bool },
+}
+
 /// A deferred tangent ([`mode::TAN`]) or perpendicular ([`mode::PER`]) snap, picked while there
 /// is no base point yet (the first point of a line). The real point depends on the other end of
-/// the line, so it is resolved later with [`resolve_deferred`].
+/// the line, so it is resolved later with [`resolve_deferred`] or [`resolve_deferred_3d`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Deferred {
@@ -143,6 +157,16 @@ pub struct Deferred {
     pub curve: SnapCurve,
     /// Where the curve was picked (the nearest point on it); chooses between solutions.
     pub at: Vec2,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curve3d: Option<DeferredCurve3d>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at3: Option<Vec3>,
+}
+
+impl Deferred {
+    pub const fn new(mode: u32, curve: SnapCurve, at: Vec2) -> Self {
+        Self { mode, curve, at, curve3d: None, at3: None }
+    }
 }
 
 /// The point on `curve` whose tangent has direction `dir`, picking the solution
@@ -173,9 +197,18 @@ pub fn tangent_point_in_direction(curve: &SnapCurve, dir: f64, hint: Vec2) -> Op
 }
 
 /// One end of a line being solved: a known point or a deferred snap.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LineEnd {
     Point(Vec2),
+    Deferred(Deferred),
+}
+
+/// One end of a 3D line being solved: a known 3D point or a deferred snap.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineEnd3 {
+    Point(Vec3),
     Deferred(Deferred),
 }
 
@@ -906,7 +939,7 @@ fn deferred_hit(prims: &[Prim], cursor: Vec2, aperture: f64, osmode: u32, clip: 
         };
         let dd = at.dist(cursor);
         if at.is_finite() && clip.is_none_or(|c| c.contains(at)) && dd <= aperture && best.is_none_or(|(bd, _)| dd < bd) {
-            best = Some((dd, SnapHit { point: at, point3: None, mode: m, name, viewport: None, deferred: Some(Deferred { mode: m, curve, at }) }));
+            best = Some((dd, SnapHit { point: at, point3: None, mode: m, name, viewport: None, deferred: Some(Deferred::new(m, curve, at)) }));
         }
     }
     best.map(|(_, h)| h)
@@ -1018,6 +1051,187 @@ fn pick_best(cands: impl Iterator<Item = (Vec2, Vec2)>, at1: Vec2, at2: Option<V
         .map(|(_, l)| l)
 }
 
+fn pick_best_3d(cands: impl Iterator<Item = (Vec3, Vec3)>, at1: Vec3, at2: Option<Vec3>) -> Option<(Vec3, Vec3)> {
+    cands
+        .filter(|(p, q)| p.is_finite() && q.is_finite() && p.dist(*q) > cadcraft_geom::EPS)
+        .map(|(p, q)| (p.dist(at1) + at2.map_or(0.0, |a| q.dist(a)), (p, q)))
+        .filter(|(cost, _)| cost.is_finite())
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(_, l)| l)
+}
+
+/// Solve a 3D line whose ends may be deferred tangent/perpendicular snaps.
+/// - For `TAN` on planar curves (`Circle`, `Arc`, `Ellipse`), `p3` must be coplanar with the curve.
+/// - For `PER`, `p3` may lie outside the curve's plane in 3D space.
+/// - For two deferred picks, resolves coplanar pairs in their shared 3D plane, or common 3D
+///   perpendiculars between non-parallel skew lines when neither is coplanar.
+pub fn resolve_deferred_3d(a: LineEnd3, b: LineEnd3) -> Option<(Vec3, Vec3)> {
+    match (a, b) {
+        (LineEnd3::Point(p), LineEnd3::Point(q)) => (p.is_finite() && q.is_finite()).then_some((p, q)),
+        (LineEnd3::Point(_), LineEnd3::Deferred(_)) => resolve_deferred_3d(b, a).map(|(q, p)| (p, q)),
+        (LineEnd3::Deferred(d), LineEnd3::Point(p3)) => {
+            if !p3.is_finite() {
+                return None;
+            }
+            let at3 = d.at3.unwrap_or(Vec3::new(d.at.x, d.at.y, p3.z));
+            let Some(c3) = d.curve3d else {
+                let (a2, b2) = resolve_deferred(LineEnd::Deferred(d), LineEnd::Point(p3.xy()))?;
+                return Some((Vec3::new(a2.x, a2.y, p3.z), Vec3::new(b2.x, b2.y, p3.z)));
+            };
+            match c3 {
+                DeferredCurve3d::Planar { center, ax, ay, az, curve } => {
+                    let rel = p3 - center;
+                    let uv = Vec2::new(rel.dot(ax), rel.dot(ay));
+                    let at_rel = at3 - center;
+                    let at_uv = Vec2::new(at_rel.dot(ax), at_rel.dot(ay));
+                    if d.mode == mode::TAN {
+                        let coplanar_tol = 1e-6 * (1.0 + center.len().max(p3.len()));
+                        if rel.dot(az).abs() > coplanar_tol {
+                            return None;
+                        }
+                    }
+                    let cands: Vec<Vec2> = match d.mode {
+                        mode::TAN => curve.tangents(uv),
+                        mode::PER => curve.perpendiculars(uv, at_uv),
+                        _ => Vec::new(),
+                    };
+                    pick_best_3d(cands.into_iter().map(|q| (center + ax * q.x + ay * q.y, p3)), at3, None)
+                }
+                DeferredCurve3d::Ellipse { center, ax, ay, az, major_len, ratio, start, end } => {
+                    let rel = p3 - center;
+                    let uv = Vec2::new(rel.dot(ax), rel.dot(ay));
+                    if d.mode == mode::TAN {
+                        let coplanar_tol = 1e-6 * (1.0 + center.len().max(p3.len()));
+                        if rel.dot(az).abs() > coplanar_tol {
+                            return None;
+                        }
+                    }
+                    let g2d = Ellipse { center: Vec2::ZERO, major: Vec2::X * major_len, ratio, start, end };
+                    let cands: Vec<Vec2> = match d.mode {
+                        mode::TAN => curves::ellipse_tangents(&g2d, uv),
+                        mode::PER => curves::ellipse_perpendiculars(&g2d, uv),
+                        _ => Vec::new(),
+                    };
+                    pick_best_3d(cands.into_iter().map(|q| (center + ax * q.x + ay * q.y, p3)), at3, None)
+                }
+                DeferredCurve3d::Line { a: la, b: lb, infinite: _ } => {
+                    if d.mode != mode::PER {
+                        return None;
+                    }
+                    let dir = (lb - la).normalized();
+                    if dir == Vec3::ZERO || !dir.is_finite() {
+                        return None;
+                    }
+                    let q3 = la + dir * (p3 - la).dot(dir);
+                    (q3.is_finite() && q3.dist(p3) > cadcraft_geom::EPS).then_some((q3, p3))
+                }
+            }
+        }
+        (LineEnd3::Deferred(d1), LineEnd3::Deferred(d2)) => {
+            let at1 = d1.at3.unwrap_or(Vec3::new(d1.at.x, d1.at.y, 0.0));
+            let at2 = d2.at3.unwrap_or(Vec3::new(d2.at.x, d2.at.y, 0.0));
+            match (d1.curve3d, d2.curve3d) {
+                (Some(DeferredCurve3d::Planar { center: c1, ax: ax1, ay: ay1, az: az1, curve: cur1 }), Some(c2_3d)) => {
+                    let project_other = |c: DeferredCurve3d| -> Option<(SnapCurve, Vec2)> {
+                        match c {
+                            DeferredCurve3d::Planar { center: c2, ax: ax2, ay: ay2, az: az2, curve: cur2 } => {
+                                let tol = 1e-6 * (1.0 + c1.len().max(c2.len()));
+                                if az1.cross(az2).len() > 1e-6 || (c2 - c1).dot(az1).abs() > tol {
+                                    return None;
+                                }
+                                let rel = c2 - c1;
+                                let c2_uv = Vec2::new(rel.dot(ax1), rel.dot(ay1));
+                                let lifted = match cur2 {
+                                    SnapCurve::Circle { radius, .. } => SnapCurve::Circle { center: c2_uv, radius },
+                                    SnapCurve::Arc { radius, start, end, .. } => {
+                                        let a0 = ax2 * start.cos() + ay2 * start.sin();
+                                        let a1 = ax2 * end.cos() + ay2 * end.sin();
+                                        let s = Vec2::new(a0.dot(ax1), a0.dot(ay1)).angle();
+                                        let e = Vec2::new(a1.dot(ax1), a1.dot(ay1)).angle();
+                                        SnapCurve::Arc { center: c2_uv, radius, start: s, end: e }
+                                    }
+                                    _ => return None,
+                                };
+                                let at_rel = at2 - c1;
+                                Some((lifted, Vec2::new(at_rel.dot(ax1), at_rel.dot(ay1))))
+                            }
+                            DeferredCurve3d::Line { a, b, .. } => {
+                                let tol = 1e-6 * (1.0 + c1.len().max(a.len()).max(b.len()));
+                                if (a - c1).dot(az1).abs() > tol || (b - c1).dot(az1).abs() > tol {
+                                    return None;
+                                }
+                                let a_uv = Vec2::new((a - c1).dot(ax1), (a - c1).dot(ay1));
+                                let b_uv = Vec2::new((b - c1).dot(ax1), (b - c1).dot(ay1));
+                                let at_uv = Vec2::new((at2 - c1).dot(ax1), (at2 - c1).dot(ay1));
+                                Some((SnapCurve::Line { a: a_uv, b: b_uv }, at_uv))
+                            }
+                            DeferredCurve3d::Ellipse { .. } => None,
+                        }
+                    };
+                    let (cur2_2d, at2_uv) = project_other(c2_3d)?;
+                    let d1_uv = Deferred::new(d1.mode, cur1, Vec2::new((at1 - c1).dot(ax1), (at1 - c1).dot(ay1)));
+                    let d2_uv = Deferred::new(d2.mode, cur2_2d, at2_uv);
+                    let (p_uv, q_uv) = resolve_deferred(LineEnd::Deferred(d1_uv), LineEnd::Deferred(d2_uv))?;
+                    Some((c1 + ax1 * p_uv.x + ay1 * p_uv.y, c1 + ax1 * q_uv.x + ay1 * q_uv.y))
+                }
+                (Some(DeferredCurve3d::Line { .. }), Some(DeferredCurve3d::Planar { .. })) => {
+                    resolve_deferred_3d(LineEnd3::Deferred(d2), LineEnd3::Deferred(d1)).map(|(q, p)| (p, q))
+                }
+                (Some(DeferredCurve3d::Line { a: a1, b: b1, .. }), Some(DeferredCurve3d::Line { a: a2, b: b2, .. }))
+                    if d1.mode == mode::PER && d2.mode == mode::PER =>
+                {
+                    let u = (b1 - a1).normalized();
+                    let v = (b2 - a2).normalized();
+                    if u == Vec3::ZERO || v == Vec3::ZERO {
+                        return None;
+                    }
+                    let w0 = a1 - a2;
+                    let b_dot = u.dot(v);
+                    let denom = 1.0 - b_dot * b_dot;
+                    if denom.abs() <= 1e-9 {
+                        // Parallel lines: project picked point on line 1 onto line 2.
+                        let p1 = a1 + u * (at1 - a1).dot(u);
+                        let p2 = a2 + v * (p1 - a2).dot(v);
+                        return (p1.dist(p2) > cadcraft_geom::EPS).then_some((p1, p2));
+                    }
+                    let d_dot = u.dot(w0);
+                    let e_dot = v.dot(w0);
+                    let s = (b_dot * e_dot - d_dot) / denom;
+                    let t = (e_dot - b_dot * d_dot) / denom;
+                    let p1 = a1 + u * s;
+                    let p2 = a2 + v * t;
+                    (p1.is_finite() && p2.is_finite() && p1.dist(p2) > cadcraft_geom::EPS).then_some((p1, p2))
+                }
+                (None, None) => {
+                    let (a2, b2) = resolve_deferred(LineEnd::Deferred(d1), LineEnd::Deferred(d2))?;
+                    Some((Vec3::new(a2.x, a2.y, 0.0), Vec3::new(b2.x, b2.y, 0.0)))
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+/// 3D counterpart of [`tangent_point_in_direction`] for a deferred TAN snap.
+pub fn tangent_point_in_direction_3d(d: &Deferred, dir3: Vec3, hint3: Vec3) -> Option<Vec3> {
+    let dir_u = dir3.normalized();
+    if dir_u == Vec3::ZERO || !dir_u.is_finite() {
+        return None;
+    }
+    match d.curve3d {
+        Some(DeferredCurve3d::Planar { center, ax, ay, az, curve }) => {
+            if dir_u.dot(az).abs() > 1e-6 {
+                return None;
+            }
+            let dir2 = Vec2::new(dir_u.dot(ax), dir_u.dot(ay)).angle();
+            let hint2 = Vec2::new((hint3 - center).dot(ax), (hint3 - center).dot(ay));
+            let t2 = tangent_point_in_direction(&curve, dir2, hint2)?;
+            Some(center + ax * t2.x + ay * t2.y)
+        }
+        _ => None,
+    }
+}
+
 /// Full circles are stored as zero-sweep arcs in `prim_segments`; give them a full sweep.
 fn fix_circle(s: &Segment) -> Segment {
     match *s {
@@ -1094,8 +1308,8 @@ pub fn grid_frame(d: &Drawing) -> (Vec2, f64) {
 /// Projects visible 3D LINE endpoints using the active camera and returns the closest endpoint
 /// within `aperture_cam` units in the camera projection plane. This currently scans every entity
 /// in the active space (O(N)); spatial indexing is intentionally outside this functional fix.
-/// 3D object snap query (endpoints, midpoints, nodes, centers) projected through camera `cam`.
-/// Overlapping candidates are ordered deterministically and support cycling via `cycle_idx`.
+/// 3D object snap query (endpoints, midpoints, nodes, centers, quadrants, insertions, geometric centers)
+/// projected through camera `cam`. Overlapping candidates are ordered deterministically and support cycling via `cycle_idx`.
 pub fn snap_3d_endpoints(
     doc: &Drawing,
     space: &Space,
@@ -1105,162 +1319,36 @@ pub fn snap_3d_endpoints(
     osmode: u32,
     cycle_idx: usize,
 ) -> Option<SnapHit> {
-    if !cursor_q.is_finite() || !aperture_cam.is_finite() || aperture_cam <= 0.0 || (osmode & mode::OFF != 0) {
-        return None;
-    }
-    let store = doc.space(space)?;
-    let mut candidates: Vec<(f64, cadcraft_doc::Handle, u8, Vec3, u32, &'static str)> = Vec::new();
+    snap3d::snap_3d_endpoints_with_base_and_deferred(doc, space, cam, cursor_q, aperture_cam, osmode, None, false, cycle_idx)
+}
 
-    for ent in store.iter() {
-        if !doc.is_visible(ent) {
-            continue;
-        }
-        match &ent.kind {
-            EntityKind::Line(line) => {
-                if osmode & mode::END != 0 {
-                    for (idx, p) in [(0u8, line.a), (1u8, line.b)] {
-                        let p_screen = cam.project_point(p);
-                        if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                            let dist = (p_screen - cursor_q).len();
-                            if dist <= aperture_cam {
-                                candidates.push((dist, ent.handle, idx, p, mode::END, "Endpoint"));
-                            }
-                        }
-                    }
-                }
-                if osmode & mode::MID != 0 {
-                    let mid = (line.a + line.b) * 0.5;
-                    let p_screen = cam.project_point(mid);
-                    if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                        let dist = (p_screen - cursor_q).len();
-                        if dist <= aperture_cam {
-                            candidates.push((dist, ent.handle, 2, mid, mode::MID, "Midpoint"));
-                        }
-                    }
-                }
-            }
-            EntityKind::Point(point) => {
-                if osmode & mode::NOD != 0 {
-                    let p = point.p;
-                    let p_screen = cam.project_point(p);
-                    if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                        let dist = (p_screen - cursor_q).len();
-                        if dist <= aperture_cam {
-                            candidates.push((dist, ent.handle, 0, p, mode::NOD, "Node"));
-                        }
-                    }
-                }
-            }
-            EntityKind::Circle(c) => {
-                if osmode & mode::CEN != 0 {
-                    let p = c.center;
-                    let p_screen = cam.project_point(p);
-                    if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                        let dist = (p_screen - cursor_q).len();
-                        if dist <= aperture_cam {
-                            candidates.push((dist, ent.handle, 0, p, mode::CEN, "Center"));
-                        }
-                    }
-                }
-                if osmode & mode::QUA != 0 {
-                    let (ax, ay, _) = cadcraft_geom::Mat4::ocs_basis(ent.common.extrusion);
-                    for (q_idx, dir) in [ax, -ax, ay, -ay].into_iter().enumerate() {
-                        let p = c.center + dir * c.radius;
-                        let p_screen = cam.project_point(p);
-                        if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                            let dist = (p_screen - cursor_q).len();
-                            if dist <= aperture_cam {
-                                candidates.push((dist, ent.handle, (1 + q_idx) as u8, p, mode::QUA, "Quadrant"));
-                            }
-                        }
-                    }
-                }
-            }
-            EntityKind::Arc(a) if osmode & mode::CEN != 0 => {
-                let p = a.center;
-                let p_screen = cam.project_point(p);
-                if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                    let dist = (p_screen - cursor_q).len();
-                    if dist <= aperture_cam {
-                        candidates.push((dist, ent.handle, 0, p, mode::CEN, "Center"));
-                    }
-                }
-            }
-            EntityKind::LwPolyline(pl) => {
-                let v3d = pl.vertices_3d(ent.common.extrusion);
-                let n = v3d.len();
-                if n > 0 {
-                    if osmode & mode::END != 0 {
-                        for (idx, &p) in v3d.iter().enumerate() {
-                            let p_screen = cam.project_point(p);
-                            if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                                let dist = (p_screen - cursor_q).len();
-                                if dist <= aperture_cam {
-                                    candidates.push((dist, ent.handle, idx as u8, p, mode::END, "Endpoint"));
-                                }
-                            }
-                        }
-                    }
-                    if osmode & mode::MID != 0 && n >= 2 {
-                        let seg_count = if pl.closed { n } else { n - 1 };
-                        for i in 0..seg_count {
-                            let p1 = v3d[i];
-                            let p2 = v3d[(i + 1) % n];
-                            let mid = (p1 + p2) * 0.5;
-                            let p_screen = cam.project_point(mid);
-                            if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                                let dist = (p_screen - cursor_q).len();
-                                if dist <= aperture_cam {
-                                    candidates.push((dist, ent.handle, (n + i) as u8, mid, mode::MID, "Midpoint"));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            EntityKind::Polyline3d(pl) => {
-                let n = pl.points.len();
-                if n > 0 {
-                    if osmode & mode::END != 0 {
-                        for (idx, p) in pl.points.iter().enumerate() {
-                            let p_screen = cam.project_point(*p);
-                            if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                                let dist = (p_screen - cursor_q).len();
-                                if dist <= aperture_cam {
-                                    candidates.push((dist, ent.handle, idx as u8, *p, mode::END, "Endpoint"));
-                                }
-                            }
-                        }
-                    }
-                    if osmode & mode::MID != 0 && n >= 2 {
-                        let seg_count = if pl.closed { n } else { n - 1 };
-                        for i in 0..seg_count {
-                            let p1 = pl.points[i];
-                            let p2 = pl.points[(i + 1) % n];
-                            let mid = (p1 + p2) * 0.5;
-                            let p_screen = cam.project_point(mid);
-                            if (p_screen.x - cursor_q.x).abs() <= aperture_cam && (p_screen.y - cursor_q.y).abs() <= aperture_cam {
-                                let dist = (p_screen - cursor_q).len();
-                                if dist <= aperture_cam {
-                                    candidates.push((dist, ent.handle, (n + i) as u8, mid, mode::MID, "Midpoint"));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+#[allow(clippy::too_many_arguments)]
+pub fn snap_3d_endpoints_with_base(
+    doc: &Drawing,
+    space: &Space,
+    cam: &OrbitCamera,
+    cursor_q: Vec2,
+    aperture_cam: f64,
+    osmode: u32,
+    base3: Option<Vec3>,
+    cycle_idx: usize,
+) -> Option<SnapHit> {
+    snap3d::snap_3d_endpoints_with_base_and_deferred(doc, space, cam, cursor_q, aperture_cam, osmode, base3, false, cycle_idx)
+}
 
-    if candidates.is_empty() {
-        return None;
-    }
-
-    candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
-
-    let chosen = candidates[cycle_idx % candidates.len()];
-    Some(SnapHit { point: chosen.3.xy(), point3: Some(chosen.3), mode: chosen.4, name: chosen.5, viewport: None, deferred: None })
+#[allow(clippy::too_many_arguments)]
+pub fn snap_3d_endpoints_with_base_and_deferred(
+    doc: &Drawing,
+    space: &Space,
+    cam: &OrbitCamera,
+    cursor_q: Vec2,
+    aperture_cam: f64,
+    osmode: u32,
+    base3: Option<Vec3>,
+    deferred: bool,
+    cycle_idx: usize,
+) -> Option<SnapHit> {
+    snap3d::snap_3d_endpoints_with_base_and_deferred(doc, space, cam, cursor_q, aperture_cam, osmode, base3, deferred, cycle_idx)
 }
 
 /// Overlapping candidates are ordered deterministically and support cycling via `cycle_idx`.
@@ -1346,7 +1434,7 @@ mod tests {
 
     fn tan(center: (f64, f64), radius: f64, at: (f64, f64)) -> LineEnd {
         let curve = SnapCurve::Circle { center: Vec2::new(center.0, center.1), radius };
-        LineEnd::Deferred(Deferred { mode: mode::TAN, curve, at: Vec2::new(at.0, at.1) })
+        LineEnd::Deferred(Deferred::new(mode::TAN, curve, Vec2::new(at.0, at.1)))
     }
 
     fn pt(x: f64, y: f64) -> LineEnd {
@@ -1408,7 +1496,7 @@ mod tests {
     fn resolve_perpendicular_cases() {
         let per_line = |a: (f64, f64), b: (f64, f64), at: (f64, f64)| {
             let curve = SnapCurve::Line { a: Vec2::new(a.0, a.1), b: Vec2::new(b.0, b.1) };
-            LineEnd::Deferred(Deferred { mode: mode::PER, curve, at: Vec2::new(at.0, at.1) })
+            LineEnd::Deferred(Deferred::new(mode::PER, curve, Vec2::new(at.0, at.1)))
         };
         // Perpendicular from a free point onto a line (its extension counts).
         let (a, b) = resolve_deferred(per_line((0.0, 0.0), (10.0, 0.0), (5.0, 0.0)), pt(15.0, 7.0)).unwrap();
@@ -1442,10 +1530,10 @@ mod tests {
         }
         // A degenerate line can't be perpendicular to anything.
         let curve = SnapCurve::Line { a: Vec2::ZERO, b: Vec2::ZERO };
-        assert!(resolve_deferred(LineEnd::Deferred(Deferred { mode: mode::PER, curve, at: Vec2::ZERO }), pt(3.0, 3.0)).is_none());
+        assert!(resolve_deferred(LineEnd::Deferred(Deferred::new(mode::PER, curve, Vec2::ZERO)), pt(3.0, 3.0)).is_none());
         // Tangent to a line is meaningless.
         let curve = SnapCurve::Line { a: Vec2::ZERO, b: Vec2::X };
-        assert!(resolve_deferred(LineEnd::Deferred(Deferred { mode: mode::TAN, curve, at: Vec2::ZERO }), pt(3.0, 3.0)).is_none());
+        assert!(resolve_deferred(LineEnd::Deferred(Deferred::new(mode::TAN, curve, Vec2::ZERO)), pt(3.0, 3.0)).is_none());
     }
 
     /// A drawing with one arc: center (20,0), radius 2, swept CCW from 0° to 90° (the first
@@ -1516,8 +1604,8 @@ mod tests {
         // The circle is at (10,0) r=5.
         let circle = SnapCurve::Circle { center: Vec2::new(10.0, 0.0), radius: 5.0 };
 
-        let d_arc = Deferred { mode: mode::TAN, curve: arc, at: Vec2::new(0.0, 5.0) };
-        let d_circle = Deferred { mode: mode::TAN, curve: circle, at: Vec2::new(10.0, 5.0) };
+        let d_arc = Deferred::new(mode::TAN, arc, Vec2::new(0.0, 5.0));
+        let d_circle = Deferred::new(mode::TAN, circle, Vec2::new(10.0, 5.0));
 
         // Common tangents of the carrier circles: two outer (y=5 and y=-5) and two inner.
         // The y=-5 tangent touches the arc's circle at (0,-5), which is in the gap.

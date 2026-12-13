@@ -16,7 +16,6 @@ fn harness(state: Option<UiState>, width: f32, scale: f32) -> Harness<'static, C
     if let Some(state) = state {
         app.ui = state;
     } else {
-        app.ui.show_toolsets = true;
     }
     app.ui.in_window_menu = false;
     app.integrated_titlebar = true;
@@ -48,12 +47,14 @@ fn drag(harness: &mut Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2) {
 fn real_panel_drag_float_close_reopen_and_full_workspace_reload() {
     let mut harness = harness(None, 1280.0, 1.0);
     harness.state_mut().run("ui.panel.layers", json!({})).unwrap();
+    harness.state_mut().run("ui.panel.quickcalc", json!({})).unwrap();
+    harness.state_mut().run("ui.dock", json!({"operation":"float", "panel":"quickCalc", "rect":[80,120,360,480]})).unwrap();
     harness.run_steps(3);
     let source = harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Layers").rect().center();
-    let target = harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Tool Sets").rect().center();
+    let target = harness.get_by_role_and_label(egui::accesskit::Role::Tab, "QuickCalc").rect().center();
     drag(&mut harness, source, target);
     let location = harness.state().ui.docking.layout.location(&Panel::Layers).unwrap();
-    assert_eq!(location.anchor, Some(Panel::ToolSets));
+    assert_eq!(location.anchor, Some(Panel::QuickCalc));
     harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Layers").click_button(PointerButton::Secondary);
     harness.run_steps(3);
     harness.get_by_label("Float panel").click();
@@ -76,13 +77,10 @@ fn real_panel_drag_float_close_reopen_and_full_workspace_reload() {
     let expected = serde_json::to_value(&harness.state().ui.docking).unwrap();
     let mut reloaded = self::harness(Some(serde_json::from_str(&saved).unwrap()), 1280.0, 1.0);
     assert_eq!(serde_json::to_value(&reloaded.state().ui.docking).unwrap(), expected);
-    reloaded.state_mut().run("ui.dock", json!({"operation":"move", "panel":"layers", "target":"toolSets", "zone":"center"})).unwrap();
+    reloaded.state_mut().run("ui.dock", json!({"operation":"move", "panel":"layers", "target":"quickCalc", "zone":"center"})).unwrap();
     reloaded.run_steps(4);
-    reloaded.get_by_role_and_label(egui::accesskit::Role::Tab, "Tool Sets").click();
-    reloaded.run_steps(3);
-    reloaded.get_by_label("Line").click();
-    reloaded.run_steps(3);
-    assert_eq!(reloaded.state().session.running.as_ref().map(|command| command.id.as_str()), Some("line"));
+    assert!(reloaded.state().ui.docking.layout.contains(&Panel::QuickCalc));
+    assert!(reloaded.state().ui.docking.layout.contains(&Panel::Layers));
 }
 
 #[test]
@@ -123,7 +121,7 @@ fn docking_renders_default_float_and_redocked_at_normal_and_narrow_sizes() {
                 harness.state().ui.docking.validate().unwrap();
                 let content = harness.state().ui.docking.layout.panels();
                 if state == "default" {
-                    assert_eq!(content.len(), 2);
+                    assert_eq!(content.len(), 1);
                     assert!(!content.contains(&&Panel::Layers));
                     assert!(!content.contains(&&Panel::Properties));
                 } else {
@@ -149,7 +147,7 @@ fn automation_reaches_split_stack_resize_and_tab_reorder_through_the_same_handle
             root: Some(Node::Split {
                 axis: SplitAxis::Horizontal,
                 size: SplitSize::FixedFirst(220.0),
-                first: Box::new(Node::Tabs { active: 0, panels: vec![Panel::ToolSets] }),
+                first: Box::new(Node::Tabs { active: 0, panels: vec![Panel::QuickCalc] }),
                 second: Box::new(Node::Split {
                     axis: SplitAxis::Horizontal,
                     size: SplitSize::FixedSecond(300.0),
@@ -181,7 +179,7 @@ fn automation_reaches_split_stack_resize_and_tab_reorder_through_the_same_handle
     h.run_steps(4);
     let panels = h.state().ui.docking.layout.panels();
     assert!(panels.iter().position(|p| **p == Panel::Properties).unwrap() < panels.iter().position(|p| **p == Panel::Layers).unwrap());
-    assert_eq!(h.state().ui.docking.layout.location(&Panel::ToolSets).unwrap().size, Some(SplitSize::FixedFirst(280.0)));
+    assert_eq!(h.state().ui.docking.layout.location(&Panel::QuickCalc).unwrap().size, Some(SplitSize::FixedFirst(280.0)));
 }
 
 #[test]
@@ -194,7 +192,7 @@ fn stack_boundary_resizes_by_pointer_and_keyboard_without_changing_the_drawing()
             root: Some(Node::Split {
                 axis: SplitAxis::Horizontal,
                 size: SplitSize::FixedFirst(220.0),
-                first: Box::new(Node::Tabs { active: 0, panels: vec![Panel::ToolSets] }),
+                first: Box::new(Node::Tabs { active: 0, panels: vec![Panel::QuickCalc] }),
                 second: Box::new(Node::Split {
                     axis: SplitAxis::Horizontal,
                     size: SplitSize::FixedSecond(300.0),
@@ -319,16 +317,10 @@ fn properties_typed_in_rendered_command_line_reopens_and_selects_actual_workspac
     let mut h = harness(None, 1280.0, 1.0);
     assert!(!h.state().ui.docking.layout.contains(&Panel::Properties));
     let drawing = h.state().session.doc().unwrap().clone();
-    let tools = h.state().ui.docking.layout.location(&Panel::ToolSets).unwrap();
     type_command(&mut h, "PROPERTIES");
     assert!(h.state().ui.docking.layout.contains(&Panel::Properties));
     assert!(!h.state().ui.docking.layout.contains(&Panel::Layers));
-    let restored_tools = h.state().ui.docking.layout.location(&Panel::ToolSets).unwrap();
-    assert_eq!(restored_tools.anchor, tools.anchor);
-    assert_eq!(restored_tools.placement, tools.placement);
-    assert_eq!(restored_tools.size, tools.size);
-    assert_eq!(restored_tools.floating, tools.floating);
-    assert_eq!(restored_tools.stack, tools.stack);
+    assert!(!h.state().ui.docking.layout.contains(&Panel::ToolSets));
     assert!(h.state().ui.docking.layout.floating.iter().any(|group| group.panels.contains(&Panel::Properties)));
 
     h.state_mut().run("ui.panel.layers", json!({})).unwrap();
@@ -361,7 +353,10 @@ fn canvas_reset_during_splitter_drag_discards_old_resize_and_ends_gesture() {
     use craft_ui::docking::Action;
     use craft_ui::layout::SplitSize;
     let mut h = harness(None, 1280.0, 1.0);
-    // Give the old root divider a size different from Reset's 220px ToolSets pane.
+    h.state_mut().run("ui.panel.quickcalc", json!({})).unwrap();
+    h.state_mut().run("ui.dock", json!({"operation":"move", "panel":"quickCalc", "target":"canvas", "zone":"left"})).unwrap();
+    h.run_steps(3);
+    // Give the user-opened left panel divider a size different from Reset's canvas-only root.
     h.state_mut()
         .run(
             "ui.dock",
@@ -405,29 +400,4 @@ fn canvas_reset_during_splitter_drag_discards_old_resize_and_ends_gesture() {
     h.run_steps(3);
     assert_eq!(h.state().ui.docking.layout, expected.layout);
     assert_eq!(h.state().session.doc().unwrap(), &drawing);
-}
-
-#[test]
-fn collapsed_tool_sets_leave_a_visible_control_that_expands_them() {
-    let mut h = harness(None, 1280.0, 1.0);
-    h.get_by_label("Collapse Tool Sets").click();
-    h.run_steps(4);
-    assert!(!h.state().ui.show_toolsets);
-    assert!(h.query_by_role_and_label(egui::accesskit::Role::Tab, "Tool Sets").is_none());
-    h.get_by_label("Expand Tool Sets").click();
-    h.run_steps(4);
-    assert!(h.state().ui.show_toolsets);
-    assert!(h.query_by_label("Expand Tool Sets").is_none());
-    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Tool Sets").click();
-    h.run_steps(3);
-    h.get_by_label("Line").click();
-    h.run_steps(3);
-    assert_eq!(h.state().session.running.as_ref().map(|command| command.id.as_str()), Some("line"));
-    h.state_mut().session.cancel();
-    // Window > Tool Sets (Cmd+3) stays the keyboard route back.
-    h.get_by_label("Collapse Tool Sets").click();
-    h.run_steps(4);
-    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Num3);
-    h.run_steps(4);
-    assert!(h.state().ui.show_toolsets);
 }

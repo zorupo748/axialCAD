@@ -14,7 +14,7 @@ La lista procede de las exclusiones de la auditoría. La consulta del catálogo 
 - `ui.saveversion.2018`, `ui.spacemouse`, `ui.spacemouse.calibrate`, `ui.spacemouse.navigate`, `ui.start`, `ui.theme`
 - `ui.theme.dark`, `ui.theme.light`, `ui.theme.system`, `ui.toggle.cmdline`, `ui.toggle.filetabs`, `ui.toggle.history`
 - `ui.toggle.menubar`, `ui.toggle.quickcalc`, `ui.toggle.ribbon`, `ui.toggle.statusbar`, `ui.toggle.systemcursor`, `ui.toggle.toolbar`
-- `ui.toggle.toolsets`, `ui.toggle.ucsicon`, `ui.toggle.viewcube`, `ui.toggle.viewcube_model`, `ui.trackpad.orbit`, `ui.trackpad.pan`
+- `ui.toggle.ucsicon`, `ui.toggle.viewcube`, `ui.toggle.viewcube_model`, `ui.trackpad.orbit`, `ui.trackpad.pan`
 - `ui.trackpad.toggle`
 
 ## Archivos, scripts o código (46)

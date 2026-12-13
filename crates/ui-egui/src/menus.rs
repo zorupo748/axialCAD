@@ -54,7 +54,6 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.defaulttemplate.clear", "Clear Default Template", &[], None),
     ("ui.saveas", "Save As...", &[], None),
     ("ui.sample", "Open Sample Drawing", &["Help", "Open Sample Drawing"], None),
-    ("ui.toggle.toolsets", "Tool Sets", &["Window", "Tool Sets"], Some("Cmd+3")),
     ("ui.panel.properties", "Properties Inspector", &["Window", "Properties Inspector"], Some("Cmd+1")),
     ("ui.panel.leaderproperties", "Leader Properties", &["Dimension", "Leader Properties"], None),
     ("ui.panel.layers", "Layers Palette", &["Window", "Layers Palette"], None),
@@ -345,13 +344,6 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             app.ui.start_tab = false;
             Ok(Value::Null)
         }
-        "ui.toggle.toolsets" => {
-            if params.get("on").and_then(Value::as_bool) == Some(true) {
-                return Some(crate::docking::command(app, false, &json!({"operation":"open", "panel":"toolSets"})));
-            }
-            toggle(&mut app.ui.show_toolsets, params);
-            Ok(Value::Null)
-        }
         "ui.toggle.palettes" => {
             toggle(&mut app.ui.show_palettes, params);
             Ok(Value::Null)
@@ -490,7 +482,6 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         }
         "ui.hidepalettes" => {
             app.ui.show_palettes = false;
-            app.ui.show_toolsets = false;
             Ok(Value::Null)
         }
         "ui.resetpalettes" => {
@@ -855,7 +846,6 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
         (sc(cmd_shift, Key::V), "pasteblock"),
         (sc(cmd, Key::V), "pasteclip"),
         (sc(cmd, Key::Num1), "ui.panel.properties"),
-        (sc(cmd, Key::Num3), "ui.toggle.toolsets"),
         (sc(cmd, Key::Num9), "ui.toggle.cmdline"),
         (sc(Modifiers::NONE, Key::F1), "ui.dialog.commands"),
         (sc(Modifiers::NONE, Key::F2), "ui.toggle.history"),

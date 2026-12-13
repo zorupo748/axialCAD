@@ -1483,3 +1483,111 @@
 	The OAuth secret operation ended unexpectedly.	La operación con el secreto OAuth terminó de forma inesperada.
 	Removing the saved OAuth secret ended unexpectedly.	La eliminación del secreto OAuth guardado terminó de forma inesperada.
 	Secret Service is unavailable. Retry after unlocking it, or enter the OAuth secret for this session.	Secret Service no está disponible. Reintenta tras desbloquearlo o introduce el secreto OAuth para esta sesión.
+	(Start the local server first)	(Inicia primero el servidor local)
+	1. Add a Streamable HTTP MCP server in your client.	1. Añade un servidor MCP Streamable HTTP en tu cliente.
+	1. Choose an AI client	1. Elige un cliente de IA
+	1. In ChatGPT on the web, open Settings → Apps & Connectors (or Advanced settings) and enable Developer Mode.	1. En ChatGPT en la web, abre Settings → Apps & Connectors (o Advanced settings) y activa Developer Mode.
+	1. In Perplexity, open Settings or Connectors and choose Add custom connector → Add MCP connector.	1. En Perplexity, abre Settings o Connectors y elige Add custom connector → Add MCP connector.
+	1. Local server check: tests only http://127.0.0.1:<port>/mcp on this computer.	1. Comprobación del servidor local: prueba únicamente http://127.0.0.1:<port>/mcp en este ordenador.
+	2. Enter a Name (for example, axialCAD) and your public HTTPS MCP URL (127.0.0.1 is not reachable from cloud Perplexity).	2. Introduce un Name (por ejemplo, axialCAD) y tu URL HTTPS pública de MCP (127.0.0.1 no es accesible desde Perplexity en la nube).
+	2. For a local client on this computer, use http://127.0.0.1:{port}/mcp. For a remote client, use your public HTTPS endpoint.	2. Para un cliente local en este ordenador, usa http://127.0.0.1:{port}/mcp. Para un cliente remoto, usa tu endpoint HTTPS público.
+	2. Network access, transport, and authentication	2. Acceso de red, transporte y autenticación
+	2. Open Connectors / Create an MCP app and choose Add custom MCP server.	2. Abre Connectors / Create an MCP app y elige Add custom MCP server.
+	2. [Manual confirmation] Remote HTTPS access & authentication (required only for cloud clients):	2. [Confirmación manual] Acceso HTTPS remoto y autenticación (solo para clientes en la nube):
+	3. Choose permissions	3. Elige permisos
+	3. Enter a Name, Description, and your public HTTPS Server URL ending in /mcp (127.0.0.1 is not reachable from ChatGPT web).	3. Introduce Name, Description y tu Server URL HTTPS pública terminada en /mcp (127.0.0.1 no es accesible desde ChatGPT web).
+	3. Set the HTTP header Authorization: Bearer <pairing key> (or your remote endpoint's authentication).	3. Configura la cabecera HTTP Authorization: Bearer <clave de acceso> (o la autenticación de tu endpoint remoto).
+	3. Under Advanced, set Transport to Streamable HTTP and Authentication to OAuth or API Key (Bearer token).	3. En Advanced, selecciona Transport: Streamable HTTP y Authentication: OAuth o API Key (token Bearer).
+	3. [Manual confirmation] Real client call:	3. [Confirmación manual] Llamada real desde el cliente:
+	4. Acknowledge the custom connector security notice and select Add.	4. Acepta el aviso de seguridad de conectores personalizados y pulsa Add.
+	4. Choose your remote Authentication method (such as OAuth), acknowledge the risk notice, and select Create.	4. Elige tu método de autenticación remota (por ejemplo, OAuth), acepta el aviso de riesgo y pulsa Create.
+	4. Prepare the connection	4. Prepara la conexión
+	5. Configure your client	5. Configura tu cliente
+	6. Check the connection	6. Comprueba la conexión
+	7. Common issues	7. Problemas frecuentes
+	AI connection tutorial	Tutorial de conexión con IA
+	Authentication	Autenticación
+	ChatGPT	ChatGPT
+	Completing this tutorial does not verify an external client connection.	Completar este tutorial no verifica una conexión con un cliente externo.
+	Configure an AI	Configurar una IA
+	Connection tutorial	Tutorial de conexión
+	Current MCP panel permissions: {status}	Permisos actuales en el panel MCP: {status}
+	Drawing edits and destructive operations enabled	Ediciones en el dibujo y operaciones destructivas activadas
+	Drawing edits enabled	Ediciones en el dibujo activadas
+	Finish tutorial	Finalizar tutorial
+	Hide pairing key	Ocultar clave de acceso
+	Local MCP server status: running	Estado del servidor MCP local: en ejecución
+	Local MCP server status: stopped	Estado del servidor MCP local: detenido
+	Local or remote client supporting Streamable HTTP and Bearer authentication.	Cliente local o remoto compatible con Streamable HTTP y autenticación Bearer.
+	Local requests require Authorization: Bearer <pairing key>. Remote HTTPS endpoints must enforce their own remote authentication (such as OAuth or a remote Bearer token), separate from the local pairing key.	Las peticiones locales requieren Authorization: Bearer <clave de acceso>. Los endpoints HTTPS remotos deben aplicar su propia autenticación remota (como OAuth o un token Bearer remoto), distinta de la clave local.
+	MCP connection tutorial	Tutorial de conexión MCP
+	MCP transport	Transporte MCP
+	Manual confirmation: I ran a read-only tool call from my AI client	Confirmación manual: ejecuté una llamada de solo lectura desde mi cliente de IA
+	Manual confirmation: I verified my external HTTPS endpoint and authentication	Confirmación manual: verifiqué mi endpoint HTTPS externo y su autenticación
+	Network access	Acceso de red
+	Next	Siguiente
+	Not now	Ahora no
+	Note: do not use the experimental OpenAI tunnel prototype in this main setup flow.	Nota: no uses el prototipo experimental de túnel de OpenAI en este flujo principal.
+	Note: the experimental OpenAI tunnel in the panel's advanced section is a prototype and is not recommended in this main setup flow.	Nota: el túnel experimental de OpenAI en la sección avanzada del panel es un prototipo y no se recomienda en este flujo principal.
+	Other MCP-compatible client	Otro cliente compatible con MCP
+	Pairing key (hidden by default):	Clave de acceso (oculta por defecto):
+	Perplexity	Perplexity
+	Read-only (destructive flag set without edits)	Solo lectura (opción destructiva marcada sin ediciones)
+	Reveal pairing key	Mostrar clave de acceso
+	Select the client you plan to connect. Client instructions are based on official documentation and are not live-tested by this tutorial.	Selecciona el cliente que vas a conectar. Las instrucciones se basan en la documentación oficial y no están probadas en vivo por este tutorial.
+	Selected client: {client}	Cliente seleccionado: {client}
+	Step {current} of {total}	Paso {current} de {total}
+	Test local server	Probar servidor local
+	This tutorial never changes permissions automatically. Review and adjust them in the MCP panel:	Este tutorial nunca cambia permisos automáticamente. Revísalos y ajústalos en el panel MCP:
+	This tutorial will not start the server automatically. To start it manually, enable 'Enable local MCP' and click Start in the MCP panel.	Este tutorial no iniciará el servidor automáticamente. Para iniciarlo manualmente, marca «Habilitar MCP local» y pulsa Iniciar en el panel MCP.
+	Web app with Developer Mode custom MCP connectors (Plus, Pro, Team, Enterprise, Edu).	Aplicación web con conectores MCP personalizados en Developer Mode (Plus, Pro, Team, Enterprise, Edu).
+	Web or desktop app with custom remote MCP connectors (Pro, Max, Enterprise).	Aplicación web o de escritorio con conectores MCP remotos personalizados (Pro, Max, Enterprise).
+	Would you like a guided setup for connecting an AI client? It never changes permissions, network settings, or credentials automatically.	¿Quieres una guía paso a paso para conectar un cliente de IA? Nunca cambia permisos, ajustes de red ni credenciales automáticamente.
+	axialCAD exposes Streamable HTTP at the /mcp path (http://127.0.0.1:<port>/mcp).	axialCAD expone Streamable HTTP en la ruta /mcp (http://127.0.0.1:<puerto>/mcp).
+	axialCAD listens only on local loopback (127.0.0.1). Local clients on this computer can reach it directly. Cloud clients (Perplexity, ChatGPT web) cannot reach 127.0.0.1 and require an external HTTPS endpoint.	axialCAD escucha únicamente en loopback local (127.0.0.1). Los clientes locales en este equipo pueden conectarse directamente. Los clientes en la nube (Perplexity, ChatGPT web) no pueden acceder a 127.0.0.1 y requieren un endpoint HTTPS externo.
+	axialCAD separates these three layers so local data stays under your control:	axialCAD separa estas tres capas para que tus datos locales sigan bajo tu control:
+	· Completed previously	· Completado previamente
+	• 401 Unauthorized: check the Bearer pairing key or remote OAuth session; if you clicked Revoke pairing, copy the new key.	• 401 Unauthorized: revisa la clave Bearer o la sesión OAuth remota; si pulsaste Revocar emparejamiento, copia la clave nueva.
+	• Cloud client cannot reach 127.0.0.1: localhost only works on this computer; cloud clients need an external HTTPS endpoint.	• El cliente en la nube no alcanza 127.0.0.1: localhost solo funciona en este ordenador; los clientes en la nube necesitan un endpoint HTTPS externo.
+	• Destructive operations (opt-in): allows deleting, purging, or resetting drawing state. Keep 'Allow destructive operations' off unless explicitly needed.	• Operaciones destructivas (opcional): permite borrar, purgar o restablecer el estado del dibujo. Mantén «Permitir operaciones destructivas» desactivado salvo necesidad explícita.
+	• Drawing edits (opt-in): allows creating/modifying entities and exporting STL into the chosen folder. Enable 'Allow drawing edits' only for clients you trust.	• Ediciones en el dibujo (opcional): permite crear o modificar entidades y exportar STL en la carpeta elegida. Activa «Permitir ediciones en el dibujo» solo para clientes de confianza.
+	• Permission denied on edit or STL export: keep read-only for inspection, or explicitly enable 'Allow drawing edits' and select an STL export folder.	• Permiso denegado al editar o exportar STL: mantén solo lectura para inspeccionar, o activa explícitamente «Permitir ediciones en el dibujo» y elige una carpeta de exportación STL.
+	• Read-only (recommended): inspects the drawing, queries entities, lists commands, and renders previews without modifying the file.	• Solo lectura (recomendado): inspecciona el dibujo, consulta entidades, lista comandos y genera vistas previas sin modificar el archivo.
+	• Server stopped or connection refused: enable local MCP in the panel and click Start.	• Servidor detenido o conexión rechazada: habilita MCP local en el panel y pulsa Iniciar.
+	+ Add Drawings...	+ Añadir dibujos...
+	+ New Folder	+ Nueva carpeta
+	Add Drawings...	Añadir dibujos...
+	Add to favorites	Añadir a favoritos
+	Clear Selection	Limpiar selección
+	Collapse folder	Plegar carpeta
+	Color:	Color:
+	Delete Folder	Eliminar carpeta
+	Drop here	Soltar aquí
+	Edit Folder	Editar carpeta
+	Empty folder	Carpeta vacía
+	Expand folder	Desplegar carpeta
+	Favorite	Favorito
+	Favorites	Favoritos
+	Filter by name, path, or folder...	Filtrar por nombre, ruta o carpeta...
+	Folder name:	Nombre de la carpeta:
+	Folder options	Opciones de carpeta
+	Locate File...	Localizar archivo...
+	Move to Folder	Mover a carpeta
+	Move to Folder...	Mover a carpeta...
+	Moving 1 drawing	Moviendo 1 dibujo
+	Moving drawings:	Moviendo dibujos:
+	My Drawings	Mis dibujos
+	New Folder	Nueva carpeta
+	No favorite drawings yet.	No hay dibujos favoritos todavía.
+	No folders yet	Sin carpetas todavía
+	No matching drawings.	No hay dibujos que coincidan.
+	No unfiled drawings.	No hay dibujos sin carpeta.
+	Please enter a folder name.	Introduce un nombre de carpeta.
+	Remove from Catalog	Quitar del catálogo
+	Remove from Folder	Quitar de la carpeta
+	Remove from favorites	Quitar de favoritos
+	Rename / Color...	Renombrar / Color...
+	Select drawing	Seleccionar dibujo
+	Unfiled	Sin carpeta
+	selected	seleccionados
+	3D Modeling	Modelado 3D

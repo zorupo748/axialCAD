@@ -52,7 +52,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(EllipseM::default()))),
         CommandSpec::new("point", "Point", run_point)
             .menu(&["Draw", "Point", "Single Point"])
-            .alias(&["po"])
+            .alias(&["po", "pu", "punto"])
             .params("{at: [x,y]} | {points: [...]}")
             .interactive(|_| Ok(Box::new(PointM { multiple: false }))),
         CommandSpec::new("point.multiple", "Multiple Point", run_point)
@@ -449,15 +449,25 @@ struct LineM {
 
 impl LineM {
     /// Draw the first segment from the deferred first point to `end`.
-    fn resolve_first(&mut self, s: &mut Session, first: snap::Deferred, end: snap::LineEnd) -> Result<Step> {
-        let Some((a, b)) = snap::resolve_deferred(snap::LineEnd::Deferred(first), end) else {
-            let what = if first.mode == snap::mode::TAN { "tangent" } else { "perpendicular" };
-            return Err(crate::EngineError::Other(format!("No {what} line through that point; pick another point.")));
-        };
+    fn resolve_first(&mut self, s: &mut Session, first: snap::Deferred, end: snap::LineEnd3) -> Result<Step> {
         let plane = s.drawing_plane();
-        let offset = s.effective_drawing_plane_offset();
-        let a3 = plane.embed(a, offset);
-        let b3 = plane.embed(b, offset);
+        let (a3, b3) = match (first.curve3d, end) {
+            (None, snap::LineEnd3::Deferred(d2)) if d2.curve3d.is_none() => {
+                let Some((a, b)) = snap::resolve_deferred(snap::LineEnd::Deferred(first), snap::LineEnd::Deferred(d2)) else {
+                    let what = if first.mode == snap::mode::TAN { "tangent" } else { "perpendicular" };
+                    return Err(crate::EngineError::Other(format!("No {what} line through that point; pick another point.")));
+                };
+                let offset = s.effective_drawing_plane_offset();
+                (plane.embed(a, offset), plane.embed(b, offset))
+            }
+            _ => {
+                let Some((a3, b3)) = snap::resolve_deferred_3d(snap::LineEnd3::Deferred(first), end) else {
+                    let what = if first.mode == snap::mode::TAN { "tangent" } else { "perpendicular" };
+                    return Err(crate::EngineError::Other(format!("No {what} line through that point; pick another point.")));
+                };
+                (a3, b3)
+            }
+        };
         self.handles.push(s.add_entity(line3(a3, b3))?);
         self.pts = vec![a3, b3];
         self.first = None;
@@ -468,29 +478,49 @@ impl LineM {
 
     /// Draw the first segment from the deferred first point to `p`, resolving typed polar if present.
     fn resolve_first_point(&mut self, s: &mut Session, first: snap::Deferred, p: Vec2, captured: Option<Vec3>) -> Result<Step> {
-        if let Some((dist, ang)) = s.last_polar.take()
-            && let Some(t) = snap::tangent_point_in_direction(&first.curve, ang, first.at)
-        {
-            let e = t + Vec2::new(ang.cos(), ang.sin()) * dist;
-            let plane = s.drawing_plane();
-            let offset = captured.map_or(s.effective_drawing_plane_offset(), |p3| plane.normal_offset(p3));
-            let t3 = plane.embed(t, offset);
-            let e3 = captured.unwrap_or_else(|| plane.embed(e, offset));
-            self.handles.push(s.add_entity(line3(t3, e3))?);
-            self.pts = vec![t3, e3];
-            s.last_point = plane.coordinates(e3);
-            s.last_point3 = e3;
-            self.first = None;
-            return Ok(Step::Continue);
-        }
-        let Some((a, b)) = snap::resolve_deferred(snap::LineEnd::Deferred(first), snap::LineEnd::Point(p)) else {
-            let what = if first.mode == snap::mode::TAN { "tangent" } else { "perpendicular" };
-            return Err(crate::EngineError::Other(format!("No {what} line through that point; pick another point.")));
-        };
         let plane = s.drawing_plane();
-        let offset = captured.map_or(s.effective_drawing_plane_offset(), |p3| plane.normal_offset(p3));
-        let a3 = plane.embed(a, offset);
-        let b3 = captured.unwrap_or_else(|| plane.embed(b, offset));
+        if let Some((dist, ang)) = s.last_polar.take() {
+            if first.curve3d.is_some() {
+                let dir2 = Vec2::new(ang.cos(), ang.sin());
+                let dir3 = (plane.embed(dir2, 0.0) - plane.embed(Vec2::ZERO, 0.0)).normalized();
+                if let Some(t3) = snap::tangent_point_in_direction_3d(&first, dir3, first.at3.unwrap_or(Vec3::ZERO)) {
+                    let e3 = captured.unwrap_or(t3 + dir3 * dist);
+                    self.handles.push(s.add_entity(line3(t3, e3))?);
+                    self.pts = vec![t3, e3];
+                    s.last_point = plane.coordinates(e3);
+                    s.last_point3 = e3;
+                    self.first = None;
+                    return Ok(Step::Continue);
+                }
+            } else if let Some(t) = snap::tangent_point_in_direction(&first.curve, ang, first.at) {
+                let e = t + Vec2::new(ang.cos(), ang.sin()) * dist;
+                let offset = captured.map_or(s.effective_drawing_plane_offset(), |p3| plane.normal_offset(p3));
+                let t3 = plane.embed(t, offset);
+                let e3 = captured.unwrap_or_else(|| plane.embed(e, offset));
+                self.handles.push(s.add_entity(line3(t3, e3))?);
+                self.pts = vec![t3, e3];
+                s.last_point = plane.coordinates(e3);
+                s.last_point3 = e3;
+                self.first = None;
+                return Ok(Step::Continue);
+            }
+        }
+        let offset = captured
+            .map_or_else(|| first.at3.map_or_else(|| s.effective_drawing_plane_offset(), |a3| plane.normal_offset(a3)), |p3| plane.normal_offset(p3));
+        let (a3, b3) = if first.curve3d.is_some() {
+            let p3 = captured.unwrap_or_else(|| plane.embed(p, offset));
+            let Some((a3, b3)) = snap::resolve_deferred_3d(snap::LineEnd3::Deferred(first), snap::LineEnd3::Point(p3)) else {
+                let what = if first.mode == snap::mode::TAN { "tangent" } else { "perpendicular" };
+                return Err(crate::EngineError::Other(format!("No {what} line through that point; pick another point.")));
+            };
+            (a3, b3)
+        } else {
+            let Some((a, b)) = snap::resolve_deferred(snap::LineEnd::Deferred(first), snap::LineEnd::Point(p)) else {
+                let what = if first.mode == snap::mode::TAN { "tangent" } else { "perpendicular" };
+                return Err(crate::EngineError::Other(format!("No {what} line through that point; pick another point.")));
+            };
+            (plane.embed(a, offset), captured.unwrap_or_else(|| plane.embed(b, offset)))
+        };
         self.handles.push(s.add_entity(line3(a3, b3))?);
         self.pts = vec![a3, b3];
         self.first = None;
@@ -552,7 +582,7 @@ impl Interactive for LineM {
             match i {
                 Input::Point(p) => return self.resolve_first_point(s, first, p, None),
                 Input::Point3(p3) => return self.resolve_first_point(s, first, s.drawing_plane().coordinates(p3), Some(p3)),
-                Input::Deferred(d) => return self.resolve_first(s, first, snap::LineEnd::Deferred(d)),
+                Input::Deferred(d) => return self.resolve_first(s, first, snap::LineEnd3::Deferred(d)),
                 _ => {}
             }
         }
@@ -563,8 +593,8 @@ impl Interactive for LineM {
             }
             // A deferred pick with a known last point (not offered by the prompt, but harmless).
             Input::Deferred(d) => match self.pts.last().copied() {
-                Some(last) => match snap::resolve_deferred(snap::LineEnd::Point(s.drawing_plane().coordinates(last)), snap::LineEnd::Deferred(d)) {
-                    Some((_, p)) => self.input(s, Input::Point(p)),
+                Some(last) => match snap::resolve_deferred_3d(snap::LineEnd3::Point(last), snap::LineEnd3::Deferred(d)) {
+                    Some((_, p3)) => self.input(s, Input::Point3(p3)),
                     None => Err(crate::EngineError::Other("No tangent or perpendicular from the last point.".into())),
                 },
                 None => Ok(Step::Continue),
@@ -693,8 +723,15 @@ impl Interactive for LineM {
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         if let Some(first) = self.first {
             // Over a second curve, show the tangent-to-tangent line the click would draw.
-            let end = s.cursor_deferred.map_or(snap::LineEnd::Point(c), snap::LineEnd::Deferred);
-            return snap::resolve_deferred(snap::LineEnd::Deferred(first), end).map(|(a, b)| vec![line(a, b)]).unwrap_or_default();
+            let plane = s.drawing_plane();
+            let c3 = if plane.coordinates(s.cursor3).near(c, 1e-6) {
+                s.cursor3
+            } else {
+                let offset = first.at3.map_or_else(|| s.effective_drawing_plane_offset(), |a3| plane.normal_offset(a3));
+                plane.embed(c, offset)
+            };
+            let end = s.cursor_deferred.map_or(snap::LineEnd3::Point(c3), snap::LineEnd3::Deferred);
+            return snap::resolve_deferred_3d(snap::LineEnd3::Deferred(first), end).map(|(a3, b3)| vec![line3(a3, b3)]).unwrap_or_default();
         }
         self.pts.last().map(|l| vec![line3(*l, s.cursor3)]).unwrap_or_default()
     }
@@ -1429,7 +1466,7 @@ impl Interactive for PointM {
     fn prompt(&self, s: &Session) -> Prompt {
         let d = s.doc().ok();
         let _ = d;
-        Prompt::new("Specify a point", Accept::POINT)
+        Prompt::new("Specify a point", Accept::POINT).spatial_point()
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         let (m, sz) = s.doc().map(|d| (d.header.i64("PDMODE", 0), d.header.f64("PDSIZE", 0.0))).unwrap_or((0, 0.0));
@@ -1438,6 +1475,10 @@ impl Interactive for PointM {
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match i {
+            Input::Point3(p3) => {
+                s.add_entity(EntityKind::Point(Point { p: p3, angle: 0.0 }))?;
+                Ok(if self.multiple { Step::Continue } else { Step::Done })
+            }
             Input::Point(p) => {
                 s.add_entity(EntityKind::Point(Point { p: v3(p), angle: 0.0 }))?;
                 Ok(if self.multiple { Step::Continue } else { Step::Done })

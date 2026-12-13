@@ -1153,7 +1153,7 @@ fn line_deferred_tangent_without_solution_reprompts() {
 fn deferred_pick_elsewhere_is_a_plain_point() {
     let mut s = Session::new();
     let curve = snap::SnapCurve::Circle { center: Vec2::ZERO, radius: 5.0 };
-    let d = snap::Deferred { mode: snap::mode::TAN, curve, at: Vec2::new(0.0, 5.0) };
+    let d = snap::Deferred::new(snap::mode::TAN, curve, Vec2::new(0.0, 5.0));
     // CIRCLE's center prompt doesn't resolve deferred snaps: it gets the picked point.
     s.cmdline("circle").unwrap();
     assert!(!s.current_prompt().unwrap().deferred);

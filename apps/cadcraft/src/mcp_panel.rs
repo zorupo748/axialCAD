@@ -90,6 +90,7 @@ pub(crate) struct Panel {
     backend: LocalBackend,
     notice: String,
     check: Option<PendingCheck>,
+    tutorial: crate::mcp_tutorial::TutorialState,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,6 +196,7 @@ impl Panel {
             backend,
             notice: String::new(),
             check: None,
+            tutorial: crate::mcp_tutorial::TutorialState::load_from_config(&config),
         };
         if panel.remote_enabled {
             panel.enabled = true;
@@ -222,7 +224,9 @@ impl Panel {
             "oauth_public_url":self.oauth_public_url,
             "oauth_allowed_user":self.oauth_allowed_user,
             "oauth_client_id":self.oauth_client_id,
-            "remember_oauth_secret":self.remember_oauth_secret
+            "remember_oauth_secret":self.remember_oauth_secret,
+            "tutorial_welcome_seen":self.tutorial.welcome_seen,
+            "tutorial_completed":self.tutorial.completed
         })
     }
 
@@ -860,6 +864,7 @@ impl Panel {
         let before = self.settings_json();
         let mut open = true;
         egui::Window::new("MCP").open(&mut open).default_width(430.0).show(ctx, |ui| {
+            crate::mcp_tutorial::show_welcome_banner(ui, &mut self.tutorial);
             let mut enabled = self.enabled;
             if ui.checkbox(&mut enabled, tl!("Enable local MCP")).changed() {
                 self.set_enabled(enabled);
@@ -1084,9 +1089,14 @@ impl Panel {
                     ui.monospace(&rule.command);
                 }
             });
-            if ui.button(if self.guide { tl!("Close setup guide") } else { tl!("Setup guide") }).clicked() {
-                self.guide = !self.guide;
-            }
+            ui.horizontal(|ui| {
+                if ui.button(if self.guide { tl!("Close setup guide") } else { tl!("Setup guide") }).clicked() {
+                    self.guide = !self.guide;
+                }
+                if ui.button(tl!("Connection tutorial")).clicked() {
+                    self.tutorial.reopen();
+                }
+            });
             if self.guide {
                 ui.label(tl!("MCP lets a compatible client inspect the drawing. Enable editing only for clients you trust."));
                 ui.label(tl!("Enable the local server to start it. In your client, choose Streamable HTTP, paste the URL and set Authorization: Bearer with the copied key."));
@@ -1094,6 +1104,19 @@ impl Panel {
                 ui.label(tl!("Cloud services need an HTTPS endpoint with remote authentication. This server listens on this computer only."));
             }
         });
+        let tutorial_info = crate::mcp_tutorial::TutorialContext {
+            running: self.is_running(),
+            port: self.gateway.as_ref().map_or(self.port, NativeGateway::port),
+            token: self.gateway.as_ref().map(NativeGateway::token),
+            edit: self.edit,
+            destructive: self.destructive,
+            check_in_flight: self.check.is_some(),
+            notice: &self.notice,
+        };
+        let tutorial_actions = crate::mcp_tutorial::show_tutorial_window(ctx, &mut self.tutorial, &tutorial_info);
+        if tutorial_actions.verify_local {
+            self.verify();
+        }
         if !open {
             app.ui.dialog = None;
         }

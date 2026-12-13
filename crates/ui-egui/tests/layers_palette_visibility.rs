@@ -22,7 +22,6 @@ fn harness(state: Option<UiState>, width: f32, scale: f32) -> Harness<'static, C
     if let Some(state) = state {
         app.ui = state;
     } else {
-        app.ui.show_toolsets = true;
     }
     app.ui.in_window_menu = false;
     app.integrated_titlebar = true;
@@ -43,7 +42,7 @@ fn default_workspace_and_fresh_app_have_no_right_sidebar() {
     assert!(!workspace.layout.contains(&Panel::Layers));
     assert!(!workspace.layout.contains(&Panel::Properties));
     assert!(workspace.layout.contains(&Panel::Canvas));
-    assert!(workspace.layout.contains(&Panel::ToolSets));
+    assert!(!workspace.layout.contains(&Panel::ToolSets));
     assert!(workspace.hidden.iter().any(|(p, _)| *p == Panel::Layers));
     assert!(workspace.hidden.iter().any(|(p, _)| *p == Panel::Properties));
     assert!(workspace.validate().is_ok());
@@ -64,26 +63,14 @@ fn default_workspace_and_fresh_app_have_no_right_sidebar() {
 #[test]
 fn real_canvas_rectangle_extends_to_right_edge_at_normal_and_narrow_sizes() {
     // 1. Normal window size (1280.0 x 760.0)
-    let mut h_normal = harness(None, 1280.0, 1.0);
+    let h_normal = harness(None, 1280.0, 1.0);
     let canvas_rect_normal = h_normal.state().canvas.rect.expect("Canvas must have rendered rect");
     assert!(
         canvas_rect_normal.max.x >= 1270.0,
         "Canvas max.x ({}) must extend to window right margin (1272.0 of 1280.0), with no reserved right sidebar",
         canvas_rect_normal.max.x
     );
-    // Canvas left boundary starts after ToolSets (220px)
-    assert!(
-        canvas_rect_normal.min.x >= 219.0 && canvas_rect_normal.min.x <= 235.0,
-        "Canvas min.x ({}) must begin right after ToolSets",
-        canvas_rect_normal.min.x
-    );
-
-    // Collapsing ToolSets expands Canvas to the full window width (~22px collapsed bar)
-    h_normal.state_mut().ui.show_toolsets = false;
-    h_normal.run_steps(4);
-    let canvas_full = h_normal.state().canvas.rect.expect("Canvas rect");
-    assert!(canvas_full.min.x <= 32.0, "Canvas min.x must be at collapsed strip");
-    assert!(canvas_full.max.x >= 1270.0, "Canvas max.x must remain at right margin");
+    assert!(canvas_rect_normal.min.x <= 10.0, "Canvas min.x ({}) must reach the window edge with no Tool Sets strip", canvas_rect_normal.min.x);
 
     // 2. Narrow window size (900.0 x 760.0)
     let h_narrow = harness(None, 900.0, 1.0);
@@ -97,8 +84,8 @@ fn mouse_clicks_in_former_sidebar_zone_reach_canvas() {
     h.state_mut().start("line");
     h.run_steps(2);
 
-    // Click in the former sidebar zone (x: 1150.0, y: 400.0)
-    let click_pos = pos2(1150.0, 400.0);
+    // Click in the former 220px Tool Sets pane and collapsed 22px strip.
+    let click_pos = pos2(110.0, 400.0);
     h.event(Event::PointerMoved(click_pos));
     h.run_steps(1);
     h.event(Event::PointerButton { pos: click_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -144,13 +131,14 @@ fn legacy_user_profile_with_docked_sidebar_migrates_cleanly() {
     // Before migration, the layout contains Properties and a FixedSecond split reserving 220px
     assert!(legacy_workspace.layout.contains(&Panel::Properties));
 
-    // Run migration
+    // Remove the retired panel first, then migrate the remaining legacy right sidebar.
+    legacy_workspace.migrate_remove_toolsets();
     legacy_workspace.migrate_remove_sidebar();
 
     // After migration, Properties is removed from docked layout and moved to hidden as floating
     assert!(!legacy_workspace.layout.contains(&Panel::Properties));
     assert!(legacy_workspace.layout.contains(&Panel::Canvas));
-    assert!(legacy_workspace.layout.contains(&Panel::ToolSets));
+    assert!(!legacy_workspace.layout.contains(&Panel::ToolSets));
     assert!(legacy_workspace.hidden.iter().any(|(p, loc)| *p == Panel::Properties && loc.floating.is_some()));
     assert!(legacy_workspace.validate().is_ok());
 
@@ -251,7 +239,7 @@ fn render_visual_comparison_screenshots() {
     let _ = std::fs::create_dir_all(dir);
 
     // 1. "Before": With old docked 300px sidebar
-    let legacy_state = UiState {
+    let mut legacy_state = UiState {
         docking: Workspace {
             layout: Layout {
                 root: Some(Node::Split {
@@ -277,6 +265,7 @@ fn render_visual_comparison_screenshots() {
         show_palettes: true,
         ..Default::default()
     };
+    legacy_state.docking.migrate_remove_toolsets();
     let mut h_before = harness(Some(legacy_state), 1280.0, 1.0);
     if let Ok(img) = h_before.render() {
         let _ = img.save(format!("{dir}/comparison-before-with-sidebar.png"));

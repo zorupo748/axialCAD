@@ -71,12 +71,25 @@ fn missing_commands_menus_tools_and_snap_labels(language: &str) -> Vec<String> {
         sources.insert(*label);
         sources.extend(path.iter().copied());
     }
-    for groups in [crate::palettes::DRAFTING, crate::palettes::MODELING] {
-        for (name, large, small) in groups {
-            sources.insert(*name);
-            sources.extend(large.iter().chain(*small).map(|(_, _, label)| *label));
-        }
-    }
+    sources.extend([
+        "3D Modeling",
+        "Primitives",
+        "Solid",
+        "Boolean",
+        "Box",
+        "Cylinder",
+        "Pyramid",
+        "Sphere",
+        "Torus",
+        "Cone",
+        "Extrude",
+        "Revolve",
+        "Sweep",
+        "Loft",
+        "Union",
+        "Subtract",
+        "Intersect",
+    ]);
     sources.extend(cadcraft_engine::snap::mode::ALL.iter().map(|(_, name)| *name));
     sources.into_iter().filter(|s| !s.is_empty() && !catalog.contains_key(&("", *s))).map(str::to_string).collect()
 }

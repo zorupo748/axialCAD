@@ -86,11 +86,15 @@ impl Xf {
 
 /// What a display list was built from: drawing uid, revision, tessellation band, hatch level of
 /// detail band, lineweight display, document and active viewport view (see [`ensure_list`]).
-type ListKey = (u64, u64, i32, i32, bool, bool, usize, u64);
+type ListKey = (u64, u64, i32, i32, bool, bool, usize, u64, bool);
 
 /// Whether two list keys are for the same drawing content (they may differ only in the view).
 fn same_content(a: &ListKey, b: &ListKey) -> bool {
-    (a.0, a.1, a.4, a.5, a.6, a.7) == (b.0, b.1, b.4, b.5, b.6, b.7)
+    (a.0, a.1, a.4, a.5, a.6, a.7, a.8) == (b.0, b.1, b.4, b.5, b.6, b.7, b.8)
+}
+
+fn spatial_point_overlay(xf: &Xf) -> bool {
+    xf.camera.as_ref().is_some_and(|camera| !camera.is_plan())
 }
 
 /// Embed a 2D plane coordinate `p` into 3D world coordinates for the given drawing plane and offset.
@@ -470,7 +474,9 @@ fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], ctx: &egui::
         s.finish()
     };
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
-    let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, std::sync::Arc::as_ptr(&st.doc) as usize, vp_view);
+    let overlay_points = spatial_point_overlay(xf);
+    let key: ListKey =
+        (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, std::sync::Arc::as_ptr(&st.doc) as usize, vp_view, overlay_points);
     // A background build that finished: use it unless the drawing has changed since it started
     // (or the list was dropped to force a rebuild).
     if let Some(job) = &app.canvas.job {
@@ -518,6 +524,7 @@ fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], ctx: &egui::
         transparency: app.session.settings.transparency_display,
         skip_viewport: split,
         skip_spatial: true,
+        skip_points: overlay_points,
         cancel: None,
     };
     if view_only {
@@ -680,6 +687,7 @@ fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Context) -> Op
             skip_viewport: None,
             transparency,
             skip_spatial: true,
+            skip_points: false,
             cancel: None,
         };
         c.list = cadcraft_render::viewport_content(&st.doc, &st.space, h, area, &opts);
@@ -1270,6 +1278,29 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                     }
                 }
             }
+            cadcraft_doc::EntityKind::Point(p) if p.p.z.abs() > 1e-6 || spatial_point_overlay(xf) => {
+                let view_height = (xf.rect.height() as f64) / xf.scale.max(1e-12);
+                let pdmode = st.doc.header.i64("PDMODE", 0);
+                let pdsize = st.doc.header.f64("PDSIZE", 0.0);
+                let size = cadcraft_render::point::size(pdsize, view_height);
+                let tol = 0.5 / xf.scale.max(1e-12);
+                let fig = cadcraft_render::point::figure(pdmode, size, Vec2::ZERO, p.angle, tol);
+                let sp = xf.to_screen3(p.p);
+                if fig.dot {
+                    painter.rect_filled(Rect::from_center_size(sp, vec2(2.0, 2.0)), 0.0, color);
+                    if look.is_some() {
+                        painter.circle_stroke(sp, 3.0, Stroke::new(1.0, color));
+                    }
+                }
+                if !fig.lines.is_empty() {
+                    // POINT symbols stay in the world XY plane at the entity's real elevation.
+                    let (ax, ay) = (Vec3::X, Vec3::Y);
+                    for l in &fig.lines {
+                        let pts3: Vec<Vec3> = l.iter().map(|pt| p.p + ax * pt.x + ay * pt.y).collect();
+                        draw_spatial_polyline(painter, xf, &pts3, stroke, look.is_some_and(|lk| lk.dashed));
+                    }
+                }
+            }
             cadcraft_doc::EntityKind::Face3d(f) => {
                 let mode = visual_3d_mode(&app.session.settings.vscurrent);
                 let transparency = if app.session.settings.transparency_display {
@@ -1576,6 +1607,7 @@ pub(crate) fn build_3d_mesh(
     let t = Tokens::get();
     let selection_look = Look::selection(&session.settings);
     let preview_look = Look::preview(&session.settings);
+    let camera = session.preview_camera().unwrap_or_else(|| session.camera());
 
     let light = Vec3::new(0.5, 0.5, 0.707).normalized();
 
@@ -1759,6 +1791,34 @@ pub(crate) fn build_3d_mesh(
                     }
                 }
             }
+            cadcraft_doc::EntityKind::Point(p) if p.p.z.abs() > 1e-6 || !camera.is_plan() => {
+                let cam = camera;
+                let view_height = cam.height.max(1e-12);
+                let pdmode = st.doc.header.i64("PDMODE", 0);
+                let pdsize = st.doc.header.f64("PDSIZE", 0.0);
+                let size = cadcraft_render::point::size(pdsize, view_height);
+                let tol = session.pixel_size().max(1e-6);
+                let fig = cadcraft_render::point::figure(pdmode, size, Vec2::ZERO, p.angle, tol);
+                if fig.dot {
+                    let half = session.pixel_size().max(1e-6) * 1.5;
+                    let r = cam.right_dir() * half;
+                    let u = cam.up_dir() * half;
+                    for (a3, b3) in [(p.p - r, p.p + r), (p.p - u, p.p + u)] {
+                        let rel1 = [(a3.x - origin.x) as f32, (a3.y - origin.y) as f32, (a3.z - origin.z) as f32];
+                        let rel2 = [(b3.x - origin.x) as f32, (b3.y - origin.y) as f32, (b3.z - origin.z) as f32];
+                        crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
+                        crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                    }
+                }
+                if !fig.lines.is_empty() {
+                    // Keep the marker in the world XY plane at the entity's real elevation.
+                    let (ax, ay) = (Vec3::X, Vec3::Y);
+                    for l in &fig.lines {
+                        let pts3: Vec<Vec3> = l.iter().map(|pt| p.p + ax * pt.x + ay * pt.y).collect();
+                        push_3d_polyline(&mut m.lines, origin, &pts3, edge_col);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1767,7 +1827,7 @@ pub(crate) fn build_3d_mesh(
 }
 
 pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::Session, painter: &egui::Painter, xf: &Xf) {
-    let cam = session.camera();
+    let cam = xf.camera.unwrap_or_else(|| session.preview_camera().unwrap_or_else(|| session.camera()));
     let mode = visual_3d_mode(&session.settings.vscurrent);
     let target = cam.target;
     let right = cam.right_dir();
@@ -2660,7 +2720,7 @@ fn draw_tracking(p: &egui::Painter, xf: &Xf, acquired: &[snap::tracking::Acquire
 
 /// The rubber-band and snap-adjusted cursor point for the current prompt (the engine's
 /// `Session::snap_cursor`: object snaps, acquiring tracking points, grid, tracking paths, ortho).
-fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context) -> Vec2 {
+fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context, excluded_modes: u32) -> Vec2 {
     let prompt = app.session.current_prompt();
     let wants_point = prompt.as_ref().is_some_and(cadcraft_engine::pointmod::accepts);
     let base = prompt.as_ref().and_then(|p| p.base);
@@ -2681,7 +2741,9 @@ fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context) ->
     let r = if line && app.session.drawing_plane() != cadcraft_geom::DrawingPlane::XY {
         app.session.snap_cursor_without_object_snaps(raw, &q)
     } else if line && prompt.is_some_and(|p| p.base3.is_some()) {
-        app.session.snap_cursor_without_apparent_intersection(raw, &q)
+        app.session.snap_cursor_excluding(raw, &q, excluded_modes | snap::mode::APP)
+    } else if excluded_modes != 0 {
+        app.session.snap_cursor_excluding(raw, &q, excluded_modes)
     } else {
         app.session.snap_cursor(raw, &q)
     };
@@ -3085,22 +3147,49 @@ fn resolve_point_before_apparent_snap(
         return Some((if spatial { p.xy() } else { q_grip }, p));
     }
 
-    // Priority 2: 3D Object Snap (when in 3D camera view)
-    let wants_point = app.session.current_prompt().as_ref().is_some_and(cadcraft_engine::pointmod::accepts);
+    // Priority 2: 3D Object Snap (screen-space projection works in both Plan/Top and 3D views)
+    let prompt_now = app.session.current_prompt();
+    let wants_point = prompt_now.as_ref().is_some_and(cadcraft_engine::pointmod::accepts);
+    let prompt_deferred = prompt_now.as_ref().is_some_and(|p| p.deferred);
     let over = app.session.snap_override();
     let osmode = over.unwrap_or(base_osmode);
     let snap_modes_3d = if app.session.drawing_plane_is_manual() && app.session.drawing_plane() != cadcraft_geom::DrawingPlane::XY {
         snap::mode::END
     } else {
-        snap::mode::END | snap::mode::MID | snap::mode::CEN | snap::mode::NOD
+        snap::mode::END
+            | snap::mode::MID
+            | snap::mode::CEN
+            | snap::mode::NOD
+            | snap::mode::QUA
+            | snap::mode::INS
+            | snap::mode::GCEN
+            | snap::mode::INT
+            | snap::mode::APP
+            | snap::mode::NEA
+            | if prompt_base3.is_some() || prompt_deferred { snap::mode::PER | snap::mode::TAN } else { 0 }
     };
     let is_3d_active = (osmode & snap_modes_3d != 0) && (osmode & snap::mode::OFF == 0);
-    if wants_point && app.session.pending_window.is_none() && is_3d_active && !cam.is_plan() {
+    if wants_point && app.session.pending_window.is_none() && is_3d_active {
         let ap_cam = aperture / xf.scale;
-        let cycle_idx = app.canvas.snap_cycle.map_or(0, |c| c.index);
+        let cycle_idx = if app.canvas.snap_tab {
+            app.canvas.snap_cycle.as_ref().filter(|c| c.anchor.dist(q) <= ap_cam).map_or(1, |c| c.index + 1)
+        } else {
+            app.canvas.snap_cycle.as_ref().filter(|c| c.anchor.dist(q) <= ap_cam).map_or(0, |c| c.index)
+        };
         if let Ok(st) = app.session.state()
-            && let Some(hit3d) = snap::snap_3d_endpoints(&st.doc, &st.edit_space(), &cam, q, ap_cam, osmode & snap_modes_3d, cycle_idx)
+            && let Some(hit3d) = snap::snap_3d_endpoints_with_base_and_deferred(
+                &st.doc,
+                &st.edit_space(),
+                &cam,
+                q,
+                ap_cam,
+                osmode & snap_modes_3d,
+                prompt_base3,
+                prompt_deferred,
+                cycle_idx,
+            )
         {
+            let _ = snap_cycle(app, q, ap_cam);
             let p3 = hit3d.point3.unwrap_or_else(|| Vec3::new(hit3d.point.x, hit3d.point.y, 0.0));
             let at2 = if spatial {
                 p3.xy()
@@ -3117,6 +3206,7 @@ fn resolve_point_before_apparent_snap(
             if wait {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(snap::tracking::DWELL / 4.0));
             }
+            app.session.cursor_deferred = hit3d.deferred;
             app.canvas.snap = Some(hit3d);
             app.canvas.track = None;
             app.canvas.active_axis_3d = None;
@@ -3126,14 +3216,100 @@ fn resolve_point_before_apparent_snap(
         }
     }
 
-    // Priority 2b: Standard 2D snap and tracking
-    let mut eff = effective_point(app, raw2, xf, ctx);
+    // Priority 2b: Standard 2D snap and tracking (modes already checked in 3D are excluded so 2D never invents false hits)
+    let mut eff = effective_point(app, raw2, xf, ctx, snap_modes_3d);
     if !zlock && dyn_frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f)).is_none_or(|e| e.first_locked().is_none()) {
-        override_cursor(app, raw2, xf);
+        override_cursor(app, raw2, xf, snap_modes_3d);
         if (app.session.snap_override().is_some() || snap_cycle(app, raw2, aperture / xf.scale).is_some())
             && let Some(c) = app.canvas.cursor
         {
             eff = c;
+        }
+    }
+
+    // Priority 2c: 3D EXT and 3D PAR tracking (when no explicit OSNAP hit took Priority 2)
+    if wants_point && app.session.pending_window.is_none() && app.canvas.snap.is_none() && (osmode & snap::mode::OFF == 0) {
+        let ap_cam = aperture / xf.scale;
+        let tol_cam = 6.0 / xf.scale;
+        if osmode & snap::mode::PAR != 0
+            && let Some(b3) = prompt_base3
+            && let Ok(st) = app.session.state()
+        {
+            if let Some((at3, dir3)) = snap::par_3d_acquire_dir(&st.doc, &st.edit_space(), &cam, q, ap_cam) {
+                let at2 = if is_world_ucs { plane.coordinates(at3) } else { ucs.to_local(at3).xy() };
+                let (now, shift) = ctx.input(|i| (i.time, i.modifiers.shift));
+                let cand = Some(snap::tracking::Acquired::Parallel { dir: dir3.xy(), at: at2, at3: Some(dir3) });
+                let _ =
+                    app.session.tracking.hover(cand, now, app.session.settings.polar_flags & snap::tracking::polarmode::SHIFT_ACQUIRE != 0, shift);
+            }
+            let par_dirs: Vec<Vec3> = app
+                .session
+                .tracking
+                .acquired
+                .iter()
+                .filter_map(|a| match a {
+                    snap::tracking::Acquired::Parallel { at3: Some(d3), .. } => Some(*d3),
+                    _ => None,
+                })
+                .collect();
+            for d3 in par_dirs {
+                if let Some(p3) = snap::par_3d_line_hit(&cam, q, tol_cam, b3, d3) {
+                    let pt2 = if spatial {
+                        p3.xy()
+                    } else if !is_world_ucs {
+                        ucs.to_local(p3).xy()
+                    } else {
+                        plane.coordinates(p3)
+                    };
+                    app.canvas.active_axis_3d = None;
+                    app.canvas.axis_track_z_zero = false;
+                    app.canvas.parallel_plane_warning = false;
+                    return Some((pt2, p3));
+                }
+            }
+        }
+        if osmode & snap::mode::EXT != 0
+            && let Ok(st) = app.session.state()
+        {
+            let acq3: Vec<Vec3> = app.session.tracking.acquired.iter().filter_map(|a| a.at3()).collect();
+            if let Some((p3, _end3, _dir3)) = snap::ext_3d_ray_hit(&st.doc, &st.edit_space(), &cam, q, tol_cam, &acq3) {
+                let pt2 = if spatial {
+                    p3.xy()
+                } else if !is_world_ucs {
+                    ucs.to_local(p3).xy()
+                } else {
+                    plane.coordinates(p3)
+                };
+                app.canvas.active_axis_3d = None;
+                app.canvas.axis_track_z_zero = false;
+                app.canvas.parallel_plane_warning = false;
+                return Some((pt2, p3));
+            }
+        }
+        if app.session.settings.otrack && app.canvas.track.is_none() {
+            let acq3: Vec<Vec3> = app.session.tracking.acquired.iter().filter_map(|a| a.at3()).collect();
+            for a3 in acq3 {
+                let ucs_a3 = cadcraft_geom::UcsFrame { origin: a3, ..ucs };
+                if let Some(p_plane) = cam.unproject_to_ucs(q, &ucs_a3) {
+                    let delta = p_plane - a3;
+                    for dir in [ucs_a3.x_axis, ucs_a3.y_axis] {
+                        let proj = a3 + dir * delta.dot(dir);
+                        if proj.is_finite() && cam.project_point(proj).dist(q) <= tol_cam {
+                            let pt2 = if spatial {
+                                proj.xy()
+                            } else if !is_world_ucs {
+                                ucs.to_local(proj).xy()
+                            } else {
+                                plane.coordinates(proj)
+                            };
+                            app.canvas.active_axis_3d = None;
+                            app.canvas.axis_track_z_zero = false;
+                            app.canvas.parallel_plane_warning = false;
+                            return Some((pt2, proj));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -3158,6 +3334,21 @@ fn resolve_point_before_apparent_snap(
                 },
                 p3,
             ));
+        } else if let Some(track) = &app.canvas.track {
+            // POLAR and OTRACK follow the UCS plane passing through the 3D anchor (base3 or acquired at3).
+            let anchor3 = track.paths.first().and_then(|path| match path.kind {
+                snap::tracking::PathKind::Polar => prompt_base3,
+                snap::tracking::PathKind::Alignment => {
+                    app.session.tracking.acquired.iter().find(|a| a.at().near(path.from, 1e-6)).and_then(|a| a.at3())
+                }
+                _ => None,
+            });
+            if let Some(a3) = anchor3 {
+                let a3_local = ucs.to_local(a3);
+                ucs.to_world(Vec3::new(eff.x, eff.y, a3_local.z))
+            } else {
+                prompt_point(eff)
+            }
         } else {
             prompt_point(eff)
         };
@@ -4920,7 +5111,7 @@ fn snap_cycle(app: &mut CadApp, raw: Vec2, ap: f64) -> Option<usize> {
 /// The cursor under a one-pick object snap override (`Session::snap_override`: END, NON…) or
 /// while Tab cycles the candidates: the snap of that mode (or the cycled candidate) replaces
 /// what the running snaps found; with none, a running snap no longer holds the cursor.
-fn override_cursor(app: &mut CadApp, raw: Vec2, xf: &Xf) {
+fn override_cursor(app: &mut CadApp, raw: Vec2, xf: &Xf, excluded_modes: u32) {
     if app.session.running.as_ref().is_some_and(|r| r.id == "line") && app.session.drawing_plane() != cadcraft_geom::DrawingPlane::XY {
         app.canvas.snap = None;
         app.canvas.cursor = Some(raw);
@@ -4939,7 +5130,7 @@ fn override_cursor(app: &mut CadApp, raw: Vec2, xf: &Xf) {
     let base = prompt.as_ref().and_then(|p| p.base);
     let deferred = prompt.as_ref().is_some_and(|p| p.deferred);
     let s = &app.session.settings;
-    let mut osmode = over.unwrap_or(s.osmode) | if s.osnaphatch { snap::mode::HATCH } else { 0 };
+    let mut osmode = (over.unwrap_or(s.osmode) & !excluded_modes) | if s.osnaphatch { snap::mode::HATCH } else { 0 };
     if app.session.running.as_ref().is_some_and(|r| r.id == "line") && prompt.as_ref().is_some_and(|p| p.base3.is_some()) {
         osmode &= !snap::mode::APP;
     }
@@ -9028,5 +9219,271 @@ mod hatch_pick_tests {
         orbit_cam.set_view_dir(Vec3::new(0.9, -1.4, 0.6));
         app.session.set_camera(orbit_cam);
         let _ = check_view(&mut app, "arbitrary_orbit");
+    }
+
+    #[test]
+    fn spatial_point_renders_at_projected_3d_position_without_xy_duplicate() {
+        let mut s = cadcraft_engine::Session::new();
+        let p_neg = Vec3::new(25.0, 0.0, -5.0);
+        let p_pos = Vec3::new(10.0, 0.0, 5.0);
+        let p_iso = Vec3::new(40.0, 20.0, 7.0);
+        let p_flat = Vec3::new(0.0, 0.0, 0.0);
+        // Line under p_pos only; p_iso is completely isolated with no line underneath.
+        s.add_entity(cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, 0.0, 5.0), b: p_pos })).unwrap();
+        for p in [p_neg, p_pos, p_iso, p_flat] {
+            s.add_entity(cadcraft_doc::EntityKind::Point(cadcraft_doc::Point { p, angle: 0.0 })).unwrap();
+        }
+
+        // 1. 2D display list with skip_spatial=true must keep ONLY the Z=0 point (no flattened XY duplicate of 3D points).
+        {
+            let st = s.state().unwrap();
+            let flat_list = cadcraft_render::build(
+                &st.doc,
+                &cadcraft_doc::Space::Model,
+                &cadcraft_render::Options { skip_spatial: true, ..cadcraft_render::Options::default() },
+            );
+            assert_eq!(flat_list.prims.len(), 1, "only Z=0 point belongs in flat 2D list");
+            assert_eq!(flat_list.verts, vec![p_flat.xy()]);
+        }
+
+        let mut app = CadApp::new(s, Services::default());
+        app.canvas.zoom_pending = false;
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)));
+        let mut time = 0.0;
+        let mut run_frame = |app: &mut CadApp| {
+            time += 0.05;
+            app.logic(&ctx);
+            let input = egui::RawInput { screen_rect: screen, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+
+        let collect_shapes = |app: &CadApp, xf: &Xf| -> (Vec<Pos2>, Vec<(Pos2, Pos2)>) {
+            let input = egui::RawInput { screen_rect: screen, ..Default::default() };
+            let out = ctx.run_ui(input, |ui| super::draw_spatial_lines(app, ui.painter(), xf));
+            let mut rects = Vec::new();
+            let mut segs = Vec::new();
+            for cs in out.shapes {
+                match cs.shape {
+                    egui::Shape::Rect(r) => rects.push(r.rect.center()),
+                    egui::Shape::Path(p) => {
+                        for w in p.points.windows(2) {
+                            segs.push((w[0], w[1]));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (rects, segs)
+        };
+
+        let mut check_pdmode0 = |app: &mut CadApp, label: &str, check_no_z0_dup: bool| {
+            run_frame(app);
+            let xf = app.canvas.xf.expect("xf");
+            let (rects, _) = collect_shapes(app, &xf);
+            assert_eq!(rects.len(), 3, "{label}: expected 3 visible 3D points for PDMODE=0, got {rects:?}");
+            for p in [p_neg, p_pos, p_iso] {
+                let sp = xf.to_screen3(p);
+                assert!(rects.iter().any(|r| r.distance(sp) < 1e-3), "{label}: missing dot at {sp:?} for {p:?}; got {rects:?}");
+                if check_no_z0_dup {
+                    let sp_z0 = xf.to_screen3(Vec3::new(p.x, p.y, 0.0));
+                    assert!(rects.iter().all(|r| r.distance(sp_z0) > 1.0), "{label}: unexpected flattened XY/Z=0 duplicate at {sp_z0:?} for {p:?}");
+                }
+            }
+            let cam = app.session.camera();
+            let mesh = super::build_3d_mesh(&app.session, cam.target, cam.view_dir(), super::Visual3dMode::Wireframe, None);
+            assert_eq!(mesh.lines.len(), 14 * 16, "{label}: expected 14 vertices in GPU 3D mesh for PDMODE=0");
+        };
+
+        app.session.zoom_extents().unwrap();
+        app.session.execute("view.top", &serde_json::json!({})).unwrap();
+        check_pdmode0(&mut app, "top", false);
+
+        app.session.execute("view.swiso", &serde_json::json!({})).unwrap();
+        check_pdmode0(&mut app, "swiso", true);
+
+        let _ = app.session.zoom_about(0.5, Vec2::new(20.0, 5.0));
+        check_pdmode0(&mut app, "swiso_zoomed", true);
+
+        let mut orbit_cam = app.session.camera();
+        orbit_cam.set_view_dir(Vec3::new(0.8, -1.3, 0.7));
+        app.session.set_camera(orbit_cam);
+        check_pdmode0(&mut app, "arbitrary_orbit", true);
+
+        // 2. PDMODE=1 (deliberately invisible) must emit 0 shapes for 3D points.
+        app.session.cmdline("_pdmode 1").unwrap();
+        run_frame(&mut app);
+        let xf = app.canvas.xf.expect("xf");
+        let (rects_inv, segs_inv) = collect_shapes(&app, &xf);
+        assert!(rects_inv.is_empty() && segs_inv.is_empty(), "PDMODE=1 must be invisible: rects={rects_inv:?} segs={segs_inv:?}");
+        let cam_inv = app.session.camera();
+        let mesh_inv = super::build_3d_mesh(&app.session, cam_inv.target, cam_inv.view_dir(), super::Visual3dMode::Wireframe, None);
+        assert_eq!(mesh_inv.lines.len(), 2 * 16, "PDMODE=1 must emit only the 1 Line (2 verts) in GPU 3D mesh");
+
+        // 3. PDMODE=3 (cross) with PDSIZE=2.0 must emit cross line segments centered at projected 3D position.
+        app.session.cmdline("_pdmode 3").unwrap();
+        app.session.cmdline("_pdsize 2.0").unwrap();
+        run_frame(&mut app);
+        let xf = app.canvas.xf.expect("xf");
+        let (rects_cross, segs_cross) = collect_shapes(&app, &xf);
+        assert!(rects_cross.is_empty(), "PDMODE=3 uses cross lines, not dot");
+        assert_eq!(segs_cross.len(), 6, "3 spatial points * 2 cross strokes = 6 segments");
+        let cam_cross = app.session.camera();
+        let mesh_cross = super::build_3d_mesh(&app.session, cam_cross.target, cam_cross.view_dir(), super::Visual3dMode::Wireframe, None);
+        assert_eq!(mesh_cross.lines.len(), 14 * 16, "PDMODE=3 must emit Line (2) + 6 cross strokes (12) in GPU 3D mesh");
+        for p in [p_neg, p_pos, p_iso] {
+            let sp = xf.to_screen3(p);
+            assert!(segs_cross.iter().any(|(a, b)| a.lerp(*b, 0.5).distance(sp) < 1e-2), "missing cross centered at {sp:?} for {p:?}");
+        }
+    }
+
+    #[test]
+    fn pdmode34_point_marker_stays_in_world_xy_plane() {
+        fn verify_view(app: &mut CadApp, point: Vec3, mut camera: cadcraft_geom::OrbitCamera, scale: f64, pdsize: f64, label: &str) -> (Pos2, f32) {
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0));
+            camera.height = f64::from(rect.height()) / scale;
+            app.session.set_camera(camera);
+            app.session.doc_mut().unwrap().header.set_f64("PDSIZE", pdsize);
+            let xf = Xf { rect, center: camera.target.xy(), scale, camera: Some(camera) };
+            let ctx = egui::Context::default();
+            let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| super::draw_spatial_lines(app, ui.painter(), &xf));
+            output.textures_delta.clear();
+            let center = xf.to_screen3(point);
+            let paths: Vec<Vec<Pos2>> = output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    super::Shape::Path(path) if path.points.len() >= 2 => Some(path.points),
+                    _ => None,
+                })
+                .collect();
+            let cross_paths: Vec<&Vec<Pos2>> =
+                paths.iter().filter(|path| path.len() == 2 && path[0].lerp(path[1], 0.5).distance(center) < 0.05).collect();
+            assert_eq!(cross_paths.len(), 2, "{label}: both cross strokes must meet at projected XYZ {center:?}");
+            let half = pdsize * 0.5;
+            let expected_crosses = [
+                [xf.to_screen3(point - Vec3::X * half), xf.to_screen3(point + Vec3::X * half)],
+                [xf.to_screen3(point - Vec3::Y * half), xf.to_screen3(point + Vec3::Y * half)],
+            ];
+            for path in &cross_paths {
+                let expected_match = expected_crosses.iter().any(|expected| {
+                    (path[0].distance(expected[0]) < 0.05 && path[1].distance(expected[1]) < 0.05)
+                        || (path[0].distance(expected[1]) < 0.05 && path[1].distance(expected[0]) < 0.05)
+                });
+                assert!(expected_match, "{label}: cross strokes must be projections of fixed world XY axes");
+            }
+
+            let figure = cadcraft_render::point::figure(34, pdsize, Vec2::ZERO, 0.0, 0.5 / scale);
+            let Some(world_circle) = figure.lines.iter().find(|line| line.len() > 4) else { panic!("PDMODE 34 must generate a circle") };
+            let expected_circle: Vec<Pos2> = world_circle.iter().map(|q| xf.to_screen3(point + Vec3::X * q.x + Vec3::Y * q.y)).collect();
+            let circles: Vec<&Vec<Pos2>> = paths
+                .iter()
+                .filter(|path| {
+                    path.len() > 4 && path.len() == expected_circle.len() && path.iter().zip(&expected_circle).all(|(a, b)| a.distance(*b) < 0.05)
+                })
+                .collect();
+            assert_eq!(
+                circles.len(),
+                1,
+                "{label}: circle must be the projected world XY circle, got path lengths {:?}",
+                paths.iter().map(Vec::len).collect::<Vec<_>>()
+            );
+            let Some(circle) = circles.first().copied() else { return (center, 0.0) };
+            let bounds =
+                circle.iter().fold((Pos2::new(f32::INFINITY, f32::INFINITY), Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY)), |(min, max), p| {
+                    (Pos2::new(min.x.min(p.x), min.y.min(p.y)), Pos2::new(max.x.max(p.x), max.y.max(p.y)))
+                });
+            let circle_center = bounds.0.lerp(bounds.1, 0.5);
+            assert!((circle_center - center).length() < 1.0, "{label}: circle centre {circle_center:?} is offset from XYZ projection {center:?}");
+            let radius = circle.iter().map(|p| p.distance(center)).sum::<f32>() / circle.len() as f32;
+
+            let mesh = super::build_3d_mesh(&app.session, camera.target, camera.view_dir(), super::Visual3dMode::Wireframe, None);
+            let vertices: Vec<Vec3> = mesh
+                .lines
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .map(|b| {
+                    Vec3::new(
+                        f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 + camera.target.x,
+                        f32::from_le_bytes([b[4], b[5], b[6], b[7]]) as f64 + camera.target.y,
+                        f32::from_le_bytes([b[8], b[9], b[10], b[11]]) as f64 + camera.target.z,
+                    )
+                })
+                .collect();
+            if point.near(Vec3::new(30.0, 0.0, 5.0), 1e-5) {
+                assert!(vertices[..2].iter().any(|p| p.near(point, 1e-5)), "{label}: line endpoint must remain at the Point XYZ");
+            }
+            let crosses = vertices
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .filter(|segment| (segment[0] + segment[1]).dist(point * 2.0) < 1e-5 && ((segment[1] - segment[0]).len() - pdsize).abs() < 1e-5)
+                .count();
+            assert_eq!(crosses, 2, "{label}: GPU mesh cross strokes must meet at the Point XYZ");
+            let cross_segments: Vec<[Vec3; 2]> = vertices
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .filter(|segment| (segment[0] + segment[1]).dist(point * 2.0) < 1e-5 && ((segment[1] - segment[0]).len() - pdsize).abs() < 1e-5)
+                .collect();
+            assert!(
+                cross_segments.iter().all(|segment| segment[0].z == point.z && segment[1].z == point.z),
+                "{label}: GPU glyph vertices must stay in the Point's XY plane"
+            );
+            let aligned_world_axes = cross_segments.iter().all(|segment| {
+                let delta = segment[1] - segment[0];
+                (delta.x.abs() > 0.0 && delta.y.abs() < 1e-5 && delta.z.abs() < 1e-5)
+                    || (delta.y.abs() > 0.0 && delta.x.abs() < 1e-5 && delta.z.abs() < 1e-5)
+            });
+            assert!(aligned_world_axes, "{label}: GPU cross strokes must remain on world X and Y");
+            let marker_vertices: Vec<Vec3> =
+                vertices[2..].iter().copied().filter(|p| p.z == point.z && (p.xy() - point.xy()).len() <= half + 1e-5).collect();
+            assert!(
+                !marker_vertices.is_empty() && marker_vertices.iter().all(|p| (p.xy() - point.xy()).len() <= half + 1e-5),
+                "{label}: GPU circle/cross vertices must stay within the PDSIZE radius in XY"
+            );
+            (center, radius)
+        }
+
+        let point = Vec3::new(30.0, 0.0, 5.0);
+        let zero_point = Vec3::new(10.0, 10.0, 0.0);
+        let mut session = cadcraft_engine::Session::new();
+        session.add_entity(cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(20.0, 0.0, 5.0), b: point })).unwrap();
+        session.add_entity(cadcraft_doc::EntityKind::Point(cadcraft_doc::Point { p: point, angle: 0.0 })).unwrap();
+        session.add_entity(cadcraft_doc::EntityKind::Point(cadcraft_doc::Point { p: zero_point, angle: 0.0 })).unwrap();
+        session.doc_mut().unwrap().header.set_i64("PDMODE", 34);
+        session.doc_mut().unwrap().header.set_f64("PDSIZE", 0.5);
+        let doc = session.doc().unwrap();
+        let flat_list = cadcraft_render::build_entities(
+            doc,
+            doc.model.iter().map(|entity| entity.as_ref()),
+            &cadcraft_render::Options { skip_spatial: true, skip_points: true, ..Default::default() },
+        );
+        assert!(flat_list.prims.is_empty(), "spatial point overlay must omit flattened POINT symbols from the 2D list");
+        let mut app = CadApp::new(session, Services::default());
+
+        let mut top = cadcraft_geom::OrbitCamera::default();
+        top.set_preset("top");
+        let _top_center = verify_view(&mut app, point, top, 30.0, 0.5, "Superior");
+
+        let mut swiso = cadcraft_geom::OrbitCamera::default();
+        swiso.set_preset("swiso");
+        let swiso_center = verify_view(&mut app, point, swiso, 30.0, 0.5, "SW Iso");
+        let _zero_swiso = verify_view(&mut app, zero_point, swiso, 30.0, 0.5, "SW Iso, Point Z=0");
+        let zoom_center = verify_view(&mut app, point, swiso, 60.0, 0.5, "SW Iso zoom");
+
+        swiso.azimuth += 0.41;
+        swiso.elevation -= 0.23;
+        let orbit_center = verify_view(&mut app, point, swiso, 30.0, 0.5, "órbita");
+        let _zero_orbit = verify_view(&mut app, zero_point, swiso, 30.0, 0.5, "órbita, Point Z=0");
+        let larger = verify_view(&mut app, point, swiso, 30.0, 1.0, "PDSIZE 1.0");
+
+        assert!(orbit_center.0.distance(larger.0) < 0.05, "PDSIZE changes around the same projected XYZ centre");
+        assert!((zoom_center.1 - swiso_center.1 * 2.0).abs() < 0.2, "zoom scales around a fixed centre");
+        assert!((larger.1 - orbit_center.1 * 2.0).abs() < 0.2, "PDSIZE scales around a fixed centre");
     }
 }

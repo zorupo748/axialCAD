@@ -3,7 +3,7 @@
 //! A thin shell over [`cadcraft_engine::Session`]: panels read engine state and act through
 //! commands (`app.run(id, params)`) or the command line (`app.cmdline(text)`). Nothing here owns
 //! drawing data. The layout follows the familiar CAD desktop: title and tool bar, file tabs,
-//! Tool Sets on the left, the drawing area with its command line, Layers and Properties on the
+//! The drawing area with its command line, Layers and Properties on the
 //! right, layout tabs and drafting toggles in the status bar.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -13,6 +13,7 @@ pub mod animation;
 pub mod autosave;
 pub mod bedit;
 pub mod canvas;
+pub mod catalog;
 pub mod chrome;
 pub mod clipboard;
 pub mod closing;
@@ -26,6 +27,7 @@ pub mod docking;
 pub mod hatchdlg;
 mod mtext_editor;
 pub mod spacemouse;
+pub mod start_catalog;
 mod text_editor;
 // The External References palette.
 pub mod xrefs;
@@ -76,7 +78,6 @@ pub struct UiState {
     pub docking: docking::Workspace,
 
     pub interface_language: i18n::Preference,
-    pub show_toolsets: bool,
     pub show_ribbon: bool,
     pub ribbon_tab: String,
     pub ribbon_collapsed: bool,
@@ -94,12 +95,6 @@ pub struct UiState {
     /// pointer"), screen readers, recorders and remote desktops track the system cursor and lose it
     /// when it is hidden. Off by default; `CADCRAFT_SYSTEM_CURSOR=1` turns it on at startup.
     pub system_cursor: bool,
-    /// "Drafting" or "Modeling".
-    pub toolset_tab: String,
-    pub collapsed_groups: Vec<String>,
-    /// Tools the user took out of the Tool Sets palette (command ids); each category's gear
-    /// menu puts them back.
-    pub hidden_tools: Vec<String>,
     pub properties_all: bool,
     /// Show an in-window menu bar (platforms without a native menu bar, or on request).
     pub in_window_menu: bool,
@@ -143,6 +138,21 @@ pub struct UiState {
     /// A drawing file pending confirmation or warning to move to trash from the Start page.
     #[serde(skip)]
     pub pending_trash: Option<PendingTrash>,
+    /// Persistent virtual folder catalog for Start page drawings.
+    #[serde(default)]
+    pub catalog: catalog::ModelCatalog,
+    /// Active filter view on the Start page (`All`, `Favorites`, `Unfiled`).
+    #[serde(skip)]
+    pub catalog_view: catalog::CatalogView,
+    /// Selected catalog entry IDs on the Start page for multi-select actions.
+    #[serde(skip)]
+    pub selected_model_ids: Vec<String>,
+    /// Catalog entry IDs currently being dragged to a folder on the Start page.
+    #[serde(skip)]
+    pub dragging_models: Vec<String>,
+    /// Active create/edit folder modal state on the Start page.
+    #[serde(skip)]
+    pub folder_dialog: Option<catalog::FolderDialogState>,
 }
 
 /// A drawing file pending confirmation or warning to move to trash from the Start page.
@@ -200,13 +210,11 @@ impl SaveFormat {
 
 impl Default for UiState {
     fn default() -> Self {
-        let mut docking = docking::Workspace::default();
-        let _ = docking.set_visible(docking::Panel::ToolSets, false);
+        let docking = docking::Workspace::default();
         UiState {
             docking,
 
             interface_language: i18n::Preference::default(),
-            show_toolsets: false,
             show_ribbon: true,
             ribbon_tab: "Home".into(),
             ribbon_collapsed: false,
@@ -220,9 +228,6 @@ impl Default for UiState {
             show_ucs_icon: true,
             show_layer_list: false,
             system_cursor: std::env::var("CADCRAFT_SYSTEM_CURSOR").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false" | "off")),
-            toolset_tab: "Drafting".into(),
-            collapsed_groups: Vec::new(),
-            hidden_tools: Vec::new(),
             properties_all: true,
             in_window_menu: false,
             start_tab: false,
@@ -242,6 +247,11 @@ impl Default for UiState {
             default_templates_dir: None,
             startup_create_drawing: false,
             pending_trash: None,
+            catalog: catalog::ModelCatalog::default(),
+            catalog_view: catalog::CatalogView::default(),
+            selected_model_ids: Vec::new(),
+            dragging_models: Vec::new(),
+            folder_dialog: None,
         }
     }
 }
@@ -533,6 +543,9 @@ impl CadApp {
         if !self.ui.pinned_files.is_empty() {
             prefs["pinnedFiles"] = json!(self.ui.pinned_files);
         }
+        if !self.ui.catalog.is_empty() {
+            prefs["modelCatalog"] = self.ui.catalog.to_json_value();
+        }
         if !self.ui.start_grid_view {
             prefs["startGridView"] = json!(false);
         }
@@ -590,6 +603,10 @@ impl CadApp {
         if let Some(pinned) = v.get("pinnedFiles").and_then(Value::as_array) {
             self.ui.pinned_files = pinned.iter().filter_map(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string).collect();
         }
+        if let Some(cat) = v.get("modelCatalog") {
+            self.ui.catalog = catalog::ModelCatalog::from_json_value(cat);
+        }
+        self.ui.catalog.seed_from_legacy(&self.ui.pinned_files, &self.ui.recent_files);
         if let Some(grid) = v.get("startGridView").and_then(Value::as_bool) {
             self.ui.start_grid_view = grid;
         }
@@ -861,19 +878,66 @@ impl CadApp {
         }
     }
 
-    /// Put `path` first in File ▸ Open Recent and on the Start page.
+    /// Put `path` first in File ▸ Open Recent and on the Start page, and register it in the catalog.
     pub fn remember_recent(&mut self, path: String) {
+        self.ui.catalog.ensure_entry(&path);
         let recent = &mut self.ui.recent_files;
         recent.retain(|p| *p != path);
         recent.insert(0, path);
         recent.truncate(RECENT_FILES);
     }
 
-    /// Remove `path` from recents and pinned files.
+    /// Remove `path` from recents, pinned files, and the Start page catalog (never deletes from disk).
     pub fn forget_recent(&mut self, path: &str) {
         self.ui.recent_files.retain(|p| p != path && !crate::thumbnails::is_same_file(p, path));
         self.ui.pinned_files.retain(|p| p != path && !crate::thumbnails::is_same_file(p, path));
+        self.ui.catalog.remove_by_path(path);
+        self.ui.selected_model_ids.retain(|id| self.ui.catalog.entry_by_id(id).is_some());
         self.thumbnail_textures.retain(|p, _| p != path && !crate::thumbnails::is_same_file(p, path));
+    }
+
+    /// Add `path` explicitly to the Start page catalog (into `folder_id` or Unfiled) without opening it.
+    pub fn catalog_add_drawing(&mut self, path: &str, folder_id: Option<&str>) -> String {
+        self.ui.catalog.add_to_folder(path, folder_id)
+    }
+
+    /// Remove `entry_ids` from the Start page catalog (and recents/pinned), never deleting files from disk.
+    pub fn catalog_remove_entries(&mut self, entry_ids: &[String]) {
+        let removed_paths = self.ui.catalog.remove_entries(entry_ids);
+        for path in &removed_paths {
+            self.ui.recent_files.retain(|p| p != path && !crate::thumbnails::is_same_file(p, path));
+            self.ui.pinned_files.retain(|p| p != path && !crate::thumbnails::is_same_file(p, path));
+            self.thumbnail_textures.retain(|p, _| p != path && !crate::thumbnails::is_same_file(p, path));
+        }
+        self.ui.selected_model_ids.retain(|id| !entry_ids.contains(id));
+    }
+
+    /// Relocate a missing catalog entry to `new_path`, preserving its stable ID, folder, and favorite state.
+    pub fn catalog_relocate_entry(&mut self, entry_id: &str, new_path: &str) -> bool {
+        let Some(old_path) = self.ui.catalog.relocate_entry(entry_id, new_path) else {
+            return false;
+        };
+        let new_str = new_path.trim().to_string();
+        for p in &mut self.ui.pinned_files {
+            if *p == old_path || crate::thumbnails::is_same_file(p, &old_path) {
+                *p = new_str.clone();
+            }
+        }
+        // Deduplicate pinned_files while preserving order.
+        let mut seen_pin = std::collections::HashSet::new();
+        self.ui.pinned_files.retain(|p| seen_pin.insert(p.clone()));
+
+        for p in &mut self.ui.recent_files {
+            if *p == old_path || crate::thumbnails::is_same_file(p, &old_path) {
+                *p = new_str.clone();
+            }
+        }
+        let mut seen_rec = std::collections::HashSet::new();
+        self.ui.recent_files.retain(|p| seen_rec.insert(p.clone()));
+
+        self.thumbnail_textures.remove(&old_path);
+        self.thumbnail_textures.remove(&new_str);
+        true
     }
 
     /// Invalidate in-memory texture handle for `path` after thumbnail PNG update.
@@ -885,7 +949,8 @@ impl CadApp {
     pub fn prune_thumbnail_textures(&mut self) {
         const MAX_TEXTURES: usize = 32;
         if self.thumbnail_textures.len() > MAX_TEXTURES {
-            self.thumbnail_textures.retain(|p, _| self.ui.pinned_files.contains(p) || self.ui.recent_files.contains(p));
+            self.thumbnail_textures
+                .retain(|p, _| self.ui.pinned_files.contains(p) || self.ui.recent_files.contains(p) || self.ui.catalog.entry_by_path(p).is_some());
         }
     }
 
@@ -1077,9 +1142,6 @@ impl CadApp {
         }
         if self.ui.show_file_tabs {
             chrome::file_tabs(self, ui);
-        }
-        if has_doc && !self.ui.show_toolsets {
-            palettes::toolsets_strip(self, ui);
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
             if has_doc {

@@ -95,13 +95,14 @@ fn an_open_menu_keeps_the_os_cursor_visible_over_the_drawing() {
 #[test]
 fn docked_palettes_keep_the_os_cursor_visible() {
     let mut harness = harness();
-    harness.state_mut().ui.show_toolsets = true;
     harness.run_steps(3);
     hover_canvas(&mut harness);
     assert_eq!(cursor(&harness), egui::CursorIcon::None);
 
-    // The Tool Sets palette docked left of the drawing.
-    harness.hover_at(egui::pos2(100.0, 300.0));
+    // The Layers palette remains available outside the drawing.
+    harness.state_mut().run("ui.panel.layers", serde_json::json!({})).unwrap();
+    harness.run_steps(3);
+    harness.hover_at(egui::pos2(900.0, 300.0));
     harness.run_steps(3);
     assert_ne!(cursor(&harness), egui::CursorIcon::None, "moving to a palette restores the OS cursor");
 }

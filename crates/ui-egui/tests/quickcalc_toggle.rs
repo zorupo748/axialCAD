@@ -95,31 +95,29 @@ fn window_menu_toggle_preserves_calculator_history_and_command_line_input() {
 fn toggle_restores_floating_or_docked_location_without_hiding_other_panels() {
     for floating in [false, true] {
         let mut app = CadApp::new(Session::default(), Services::default());
-        app.ui.show_toolsets = true;
         app.run("ui.panel.quickcalc", Value::Null).unwrap();
+        app.run("ui.panel.layers", Value::Null).unwrap();
         let params = if floating {
             json!({"operation":"float", "panel":"quickCalc", "rect":[80,120,360,480]})
         } else {
-            json!({"operation":"move", "panel":"quickCalc", "target":"toolSets", "zone":"center"})
+            json!({"operation":"move", "panel":"quickCalc", "target":"layers", "zone":"center"})
         };
         app.run("ui.dock", params).unwrap();
-        let layout = app.ui.docking.layout.clone();
+        let location = app.ui.docking.layout.location(&Panel::QuickCalc).unwrap();
         app.run("ui.toggle.quickcalc", json!({})).unwrap();
         assert!(!app.ui.docking.layout.contains(&Panel::QuickCalc));
-        for panel in [Panel::Canvas, Panel::ToolSets] {
+        for panel in [Panel::Canvas, Panel::Layers] {
             assert!(app.ui.docking.layout.contains(&panel));
         }
-        assert!(!app.ui.docking.layout.contains(&Panel::Layers));
         assert!(!app.ui.docking.layout.contains(&Panel::Properties));
         app.run("ui.toggle.quickcalc", json!({})).unwrap();
-        assert_eq!(app.ui.docking.layout, layout);
+        assert_eq!(app.ui.docking.layout.location(&Panel::QuickCalc).unwrap(), location);
     }
 }
 
 #[test]
 fn explicit_opens_still_reveal_and_calculations_do_not_open_the_palette() {
     let mut app = CadApp::new(Session::default(), Services::default());
-    app.ui.show_toolsets = true;
     let value = app.run("cal", json!({"expr":"2+3"})).unwrap();
     assert_eq!(value["value"], 5.0);
     assert!(app.cmdline(r#"quickcalc {"expr":"2+3"}"#).is_none());
@@ -131,8 +129,9 @@ fn explicit_opens_still_reveal_and_calculations_do_not_open_the_palette() {
         assert!(app.cmdline(command).is_none());
         assert_eq!(app.ui.docking.layout, layout, "{command} must not toggle an open palette");
     }
-    app.run("ui.dock", json!({"operation":"move", "panel":"quickCalc", "target":"toolSets", "zone":"center"})).unwrap();
-    app.run("ui.dock", json!({"operation":"activate", "panel":"toolSets"})).unwrap();
+    app.run("ui.panel.layers", Value::Null).unwrap();
+    app.run("ui.dock", json!({"operation":"move", "panel":"quickCalc", "target":"layers", "zone":"center"})).unwrap();
+    app.run("ui.dock", json!({"operation":"activate", "panel":"layers"})).unwrap();
     app.run("ui.panel.quickcalc", Value::Null).unwrap();
     let mut workspace = app.ui.docking.clone();
     workspace.reveal_panel(Panel::QuickCalc).unwrap();

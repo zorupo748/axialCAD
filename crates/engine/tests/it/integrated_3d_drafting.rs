@@ -324,12 +324,8 @@ fn test_deferred_snap_preserves_a_captured_3d_endpoint() {
     s.set_drawing_plane(DrawingPlane::XZ);
     s.set_drawing_plane_offset(-4.0);
     s.start("line").unwrap();
-    s.input(Input::Deferred(Deferred {
-        mode: snap_mode::PER,
-        curve: SnapCurve::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) },
-        at: Vec2::new(3.0, 2.0),
-    }))
-    .unwrap();
+    s.input(Input::Deferred(Deferred::new(snap_mode::PER, SnapCurve::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) }, Vec2::new(3.0, 2.0))))
+        .unwrap();
     let captured = Vec3::new(8.0, -4.0, 5.0);
     s.input(Input::Point3(captured)).unwrap();
     s.input(Input::Enter).unwrap();

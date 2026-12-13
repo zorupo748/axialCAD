@@ -1,7 +1,7 @@
 //! Integration tests for the Ribbon top panel (cinta de opciones superior).
 //! Verifies ribbon visibility, tab switching, collapsing, command routing,
 //! workspace persistence, responsive rendering with narrow windows,
-//! and coexistence with Tool Sets and palettes.
+//! and retention of the ribbon's 3D modeling commands.
 
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services, menus, ribbon};
@@ -105,35 +105,32 @@ fn ribbon_renders_in_normal_and_narrow_windows() {
 }
 
 #[test]
-fn toolsets_and_ribbon_coexist_independently() {
-    let mut app = CadApp::new(Session::default(), Services::default());
-
-    // Ribbon is visible by default while Tool Sets is hidden to maximize drawing space
-    assert!(app.ui.show_ribbon);
-    assert!(!app.ui.show_toolsets);
-
-    // Show Tool Sets: both are now visible simultaneously
-    app.run("ui.toggle.toolsets", json!({ "on": true })).unwrap();
-    assert!(app.ui.show_toolsets);
-    assert!(app.ui.show_ribbon);
-
-    // Hide Tool Sets: ribbon remains visible
-    app.run("ui.toggle.toolsets", json!({ "on": false })).unwrap();
-    assert!(!app.ui.show_toolsets);
-    assert!(app.ui.show_ribbon);
-
-    // Hide Ribbon: Tool Sets can be restored
-    app.run("ui.toggle.ribbon", json!({ "on": false })).unwrap();
-    assert!(!app.ui.show_ribbon);
-
-    app.run("ui.toggle.toolsets", json!({ "on": true })).unwrap();
-    assert!(app.ui.show_toolsets);
-    assert!(!app.ui.show_ribbon);
-
-    // Restore both
-    app.run("ui.toggle.ribbon", json!({ "on": true })).unwrap();
-    assert!(app.ui.show_ribbon);
-    assert!(app.ui.show_toolsets);
+fn modeling_3d_ribbon_preserves_old_command_mappings() {
+    let tab = ribbon::TABS.iter().find(|tab| tab.id == "Modeling3D").unwrap();
+    assert_eq!(tab.label, "3D Modeling");
+    let mut ids = Vec::new();
+    for panel in tab.panels {
+        for item in panel.items {
+            if let ribbon::RibbonItem::Large { id, .. } = item {
+                ids.push(*id);
+            }
+        }
+    }
+    assert_eq!(
+        ids,
+        ["box", "cylinder", "pyramid", "sphere", "torus", "cone", "extrude", "revolve", "sweep", "loft", "union", "subtract", "intersect"]
+    );
+    let active = ["cylinder", "sphere", "extrude", "union", "subtract", "intersect"];
+    for id in active {
+        let spec = cadcraft_engine::find_command(id).unwrap();
+        assert!(spec.interactive.is_some(), "{id} retains its prior interactive entry point");
+        assert!(ribbon::is_command_available(&Session::default(), id), "{id} remains enabled");
+    }
+    for id in ["box", "pyramid", "torus", "cone", "revolve", "sweep", "loft"] {
+        assert!(!ribbon::is_command_available(&Session::default(), id), "{id} was unavailable in the old panel");
+    }
+    assert!(!menus::is_ui_command("ui.toggle.toolsets"));
+    assert_eq!(cadcraft_ui_egui::i18n::tr("es", "3D Modeling"), "Modelado 3D");
 }
 
 #[test]
@@ -214,6 +211,10 @@ fn audit_all_ribbon_commands() {
                      ui_list: &mut Vec<String>,
                      ok_list: &mut Vec<String>,
                      err_list: &mut Vec<String>| {
+        if !ribbon::is_command_available(&app.session, cmd) {
+            ok_list.push(format!("{tab} > {panel}: {cmd} (unavailable, as in the former Tool Sets panel)"));
+            return;
+        }
         let before_log_len = app.session.log.len();
         let running_before = app.session.running.is_some();
         if running_before {

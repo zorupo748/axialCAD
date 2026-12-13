@@ -285,6 +285,43 @@ pub const TABS: &[RibbonTab] = &[
         ],
     },
     RibbonTab {
+        id: "Modeling3D",
+        label: "3D Modeling",
+        panels: &[
+            RibbonPanel {
+                title: "Primitives",
+                items: &[
+                    RibbonItem::Large { icon: Icon::Blocks, id: "box", label: "Box", tip: "Box" },
+                    RibbonItem::Large { icon: Icon::Circle, id: "cylinder", label: "Cylinder", tip: "Cylinder" },
+                    RibbonItem::Large { icon: Icon::Polygon, id: "pyramid", label: "Pyramid", tip: "Pyramid" },
+                    RibbonItem::Large { icon: Icon::Ellipse, id: "sphere", label: "Sphere", tip: "Sphere" },
+                    RibbonItem::Large { icon: Icon::Donut, id: "torus", label: "Torus", tip: "Torus" },
+                    RibbonItem::Large { icon: Icon::Arc, id: "cone", label: "Cone", tip: "Cone" },
+                ],
+                more: &[],
+            },
+            RibbonPanel {
+                title: "Solid",
+                items: &[
+                    RibbonItem::Large { icon: Icon::Extend, id: "extrude", label: "Extrude", tip: "Extrude" },
+                    RibbonItem::Large { icon: Icon::Rotate, id: "revolve", label: "Revolve", tip: "Revolve" },
+                    RibbonItem::Large { icon: Icon::Spline, id: "sweep", label: "Sweep", tip: "Sweep" },
+                    RibbonItem::Large { icon: Icon::Offset, id: "loft", label: "Loft", tip: "Loft" },
+                ],
+                more: &[],
+            },
+            RibbonPanel {
+                title: "Boolean",
+                items: &[
+                    RibbonItem::Large { icon: Icon::Join, id: "union", label: "Union", tip: "Union" },
+                    RibbonItem::Large { icon: Icon::Trim, id: "subtract", label: "Subtract", tip: "Subtract" },
+                    RibbonItem::Large { icon: Icon::Region, id: "intersect", label: "Intersect", tip: "Intersect" },
+                ],
+                more: &[],
+            },
+        ],
+    },
+    RibbonTab {
         id: "Insert",
         label: "Insert",
         panels: &[
@@ -489,10 +526,12 @@ pub const TABS: &[RibbonTab] = &[
                         CompactItem::Button { icon: Icon::Gear, id: "ui.toggle.quickcalc", label: "QuickCalc", tip: "QuickCalc Calculator" },
                         CompactItem::Button { icon: Icon::Blocks, id: "ui.dialog.blocks", label: "Blocks", tip: "Blocks Palette" },
                     ]),
-                    RibbonItem::CompactColumn(&[
-                        CompactItem::Button { icon: Icon::Menu, id: "ui.toggle.toolsets", label: "Tool Sets", tip: "Tool Sets Panel" },
-                        CompactItem::Button { icon: Icon::Text, id: "ui.toggle.cmdline", label: "Command Line", tip: "Command Line" },
-                    ]),
+                    RibbonItem::CompactColumn(&[CompactItem::Button {
+                        icon: Icon::Text,
+                        id: "ui.toggle.cmdline",
+                        label: "Command Line",
+                        tip: "Command Line",
+                    }]),
                 ],
                 more: &[],
             },
@@ -1749,22 +1788,25 @@ mod tests {
         };
 
         for tab in TABS {
+            let is_known_or_legacy_disabled = |id: &str| {
+                is_known(id) || (tab.id == "Modeling3D" && matches!(id, "box" | "pyramid" | "torus" | "cone" | "revolve" | "sweep" | "loft"))
+            };
             for panel in tab.panels {
                 for item in panel.items {
                     match item {
                         RibbonItem::Large { id, .. } => {
-                            assert!(is_known(id), "command '{id}' in tab '{}' is known", tab.id);
+                            assert!(is_known_or_legacy_disabled(id), "command '{id}' in tab '{}' is known", tab.id);
                         }
                         RibbonItem::SplitButton { id, menu, .. } => {
-                            assert!(is_known(id), "split command '{id}' in tab '{}' is known", tab.id);
+                            assert!(is_known_or_legacy_disabled(id), "split command '{id}' in tab '{}' is known", tab.id);
                             for (m_cmd, _, _) in *menu {
-                                assert!(is_known(m_cmd), "split menu command '{m_cmd}' in tab '{}' is known", tab.id);
+                                assert!(is_known_or_legacy_disabled(m_cmd), "split menu command '{m_cmd}' in tab '{}' is known", tab.id);
                             }
                         }
                         RibbonItem::LargeDropdown { id, menu, .. } => {
-                            assert!(is_known(id), "command '{id}' in tab '{}' is known", tab.id);
+                            assert!(is_known_or_legacy_disabled(id), "command '{id}' in tab '{}' is known", tab.id);
                             for (m_cmd, _, _) in *menu {
-                                assert!(is_known(m_cmd), "menu command '{m_cmd}' in tab '{}' is known", tab.id);
+                                assert!(is_known_or_legacy_disabled(m_cmd), "menu command '{m_cmd}' in tab '{}' is known", tab.id);
                             }
                         }
                         RibbonItem::MediumGrid { cols } => {
@@ -1772,12 +1814,16 @@ mod tests {
                                 for mi in *col {
                                     match mi {
                                         MediumItem::Button { id, .. } => {
-                                            assert!(is_known(id), "medium command '{id}' in tab '{}' is known", tab.id);
+                                            assert!(is_known_or_legacy_disabled(id), "medium command '{id}' in tab '{}' is known", tab.id);
                                         }
                                         MediumItem::Dropdown { id, menu, .. } => {
-                                            assert!(is_known(id), "medium dropdown command '{id}' in tab '{}' is known", tab.id);
+                                            assert!(is_known_or_legacy_disabled(id), "medium dropdown command '{id}' in tab '{}' is known", tab.id);
                                             for (m_cmd, _, _) in *menu {
-                                                assert!(is_known(m_cmd), "medium menu command '{m_cmd}' in tab '{}' is known", tab.id);
+                                                assert!(
+                                                    is_known_or_legacy_disabled(m_cmd),
+                                                    "medium menu command '{m_cmd}' in tab '{}' is known",
+                                                    tab.id
+                                                );
                                             }
                                         }
                                     }
@@ -1788,12 +1834,16 @@ mod tests {
                             for ci in *compact_items {
                                 match ci {
                                     CompactItem::Button { id, .. } | CompactItem::IconOnly { id, .. } => {
-                                        assert!(is_known(id), "compact command '{id}' in tab '{}' is known", tab.id);
+                                        assert!(is_known_or_legacy_disabled(id), "compact command '{id}' in tab '{}' is known", tab.id);
                                     }
                                     CompactItem::Dropdown { id, menu, .. } => {
-                                        assert!(is_known(id), "compact command '{id}' in tab '{}' is known", tab.id);
+                                        assert!(is_known_or_legacy_disabled(id), "compact command '{id}' in tab '{}' is known", tab.id);
                                         for (m_cmd, _, _) in *menu {
-                                            assert!(is_known(m_cmd), "compact menu command '{m_cmd}' in tab '{}' is known", tab.id);
+                                            assert!(
+                                                is_known_or_legacy_disabled(m_cmd),
+                                                "compact menu command '{m_cmd}' in tab '{}' is known",
+                                                tab.id
+                                            );
                                         }
                                     }
                                 }
@@ -1801,14 +1851,14 @@ mod tests {
                         }
                         RibbonItem::IconColumn(icon_items) => {
                             for ii in *icon_items {
-                                assert!(is_known(ii.id), "icon command '{}' in tab '{}' is known", ii.id, tab.id);
+                                assert!(is_known_or_legacy_disabled(ii.id), "icon command '{}' in tab '{}' is known", ii.id, tab.id);
                             }
                         }
                         RibbonItem::LayersControl | RibbonItem::PropertiesControl => {}
                     }
                 }
                 for (cmd, _, _) in panel.more {
-                    assert!(is_known(cmd), "more command '{cmd}' in panel '{}' is known", panel.title);
+                    assert!(is_known_or_legacy_disabled(cmd), "more command '{cmd}' in panel '{}' is known", panel.title);
                 }
             }
         }

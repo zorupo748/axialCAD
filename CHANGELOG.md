@@ -5,27 +5,27 @@
 ### Añadido
 
 - Transformaciones de sólidos 3D: rotación, escalado uniforme positivo y espejado plano.
-- Métricas analíticas para sólidos transformados y mejoras de visualización 3D con sombreados y profundidad.
-- Supervisión de un proceso local de puente OAuth para MCP.
+- Métricas para sólidos transformados, mejoras de visualización 3D con sombreado y profundidad, orificios pasantes coplanares y mayor seguridad transaccional en operaciones booleanas.
+- Supervisión de un proceso local de puente OAuth para MCP y panel MCP unificado.
+- Tutorial MCP opcional de siete pasos, con clave de emparejamiento oculta por defecto y preferencias persistentes.
+- Catálogo persistente de dibujos con carpetas virtuales, vistas de favoritos y sin carpeta, búsqueda, selección múltiple y arrastrar y soltar.
+- Captura y seguimiento 3D ampliados para objetos con coordenada Z distinta de cero, conservando XYZ en las capturas NOD y los comandos ID/DIST.
+- Pestaña «Modelado 3D» en la cinta para las primitivas, extrusiones, barridos y operaciones booleanas; se retira «Conjuntos de herramientas» y sus controles laterales.
 
 ### Cambiado
 
-- Mejoras en operaciones booleanas de sólidos, incluidos orificios pasantes coplanares y conservación del historial cuando una operación falla.
-- Validación reforzada de sólidos, transformaciones y mallas.
-- Mejoras de fiabilidad en el arranque y las pruebas del puente MCP.
+- Mejoras en la validación de sólidos, transformaciones, mallas y el arranque/pruebas del puente MCP.
+- La escala uniforme 3D se aplica en X, Y y Z respecto al punto base, también durante la vista previa interactiva.
+- Se conserva el acceso a las herramientas de modelado desde la cinta sin depender del panel heredado.
 
 ### Corregido
 
-- El comando `SCALE` aplica ahora una escala uniforme en X, Y y Z respecto al punto base. Antes, las alturas Z podían permanecer sin escalar. La corrección también se aplica al cálculo de la vista previa interactiva.
+- El símbolo de Point mantiene su centro en la proyección de su XYZ; el círculo y la cruz conservan la orientación visual especificada en la representación 3D.
+- El comando `SCALE` aplica la escala en Z; la corrección también se refleja en la vista previa.
 - Eliminado un auxiliar de pruebas sin uso que bloqueaba Clippy.
 
-### Verificación y limitaciones
+### Verificación y límites conocidos
 
-- Según el informe del agente, la CI completa superó sus siete etapas, con 3273 pruebas satisfactorias, sobre el código posteriormente recogido en el commit `cbdbd3d`.
-- Aceptación geométrica MCP completada para el caso de la tienda sobre el binario de aceptación anterior, incluido deshacer y rehacer.
-- Aceptación manual de la candidata actual pendiente.
-- Comprobación visual interactiva de `SCALE` pendiente.
-- Detectada una colisión de puerto cuando `--control` y el panel MCP intentan utilizar el mismo puerto; corrección pendiente.
-- Propuesta una mejora del procedimiento de sustitución del binario de aceptación para comprobar antes los procesos activos.
-
-Los detalles y el alcance de las verificaciones se recogen en [la nota técnica de aceptación](docs/qa-scale-3d.md).
+- Según los registros guardados de la candidata previa, `fmt`, Clippy, `layers`, `assets` y `wasm` terminaron correctamente; las pruebas integrales registraron fallos pendientes en consultas geométricas y proyección de puntos. Se volverán a ejecutar para esta consolidación y se informará su resultado por separado.
+- La aceptación visual del Point y la sesión OAuth externa requieren verificación interactiva; no se consideran demostradas por estas pruebas automatizadas.
+- `INT` 3D cubre intersecciones segmento-segmento; las intersecciones 3D curva-curva siguen limitadas. `Spline` sigue siendo planar en `cadcraft_geom`.

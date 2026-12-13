@@ -27,14 +27,8 @@ fn config_dir_from(platform: &str, get: impl Fn(&str) -> Option<OsString>) -> Op
 
 fn snapshot(ui: &UiState) -> Result<Value, String> {
     ui.docking.validate()?;
-    if !matches!(ui.toolset_tab.as_str(), "Drafting" | "Modeling") {
-        return Err("toolsetTab must be Drafting or Modeling".into());
-    }
     if ui.ribbon_tab.len() > 64 {
         return Err("ribbonTab exceeds the workspace size limit".into());
-    }
-    if ui.collapsed_groups.len() > 64 || ui.collapsed_groups.iter().any(|name| name.len() > 256) {
-        return Err("collapsedGroups exceeds the workspace size limit".into());
     }
     if ui.history_lines > 12 {
         return Err("historyLines must be between 0 and 12".into());
@@ -42,7 +36,6 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
     Ok(json!({
         "sidebarMigrated": true,
         "docking": ui.docking,
-        "showToolsets": ui.show_toolsets,
         "showPalettes": ui.show_palettes,
         "showToolbar": ui.show_toolbar,
         "showFileTabs": ui.show_file_tabs,
@@ -54,8 +47,6 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "showRibbon": ui.show_ribbon,
         "ribbonTab": ui.ribbon_tab,
         "ribbonCollapsed": ui.ribbon_collapsed,
-        "toolsetTab": ui.toolset_tab,
-        "collapsedGroups": ui.collapsed_groups,
         "propertiesAll": ui.properties_all,
         "inWindowMenu": ui.in_window_menu,
         "historyLines": ui.history_lines,
@@ -87,6 +78,7 @@ fn read(path: &Path) -> Result<Option<UiState>, String> {
     if let Some(docking) = docking
         && let Ok(mut docking) = serde_json::from_value::<cadcraft_ui_egui::docking::Workspace>(docking)
     {
+        docking.migrate_remove_toolsets();
         if workspace.get("sidebarMigrated").is_none() {
             docking.migrate_remove_sidebar();
         }
@@ -96,8 +88,7 @@ fn read(path: &Path) -> Result<Option<UiState>, String> {
     }
     ui.show_palettes = ui.docking.layout.contains(&cadcraft_ui_egui::docking::Panel::Layers)
         || ui.docking.layout.contains(&cadcraft_ui_egui::docking::Panel::Properties);
-    // If the saved workspace predates ribbon support, default ribbon to shown
-    // while preserving custom left columns, toolsets, and other palettes.
+    // If the saved workspace predates ribbon support, default ribbon to shown.
     if workspace.get("showRibbon").is_none() {
         ui.show_ribbon = true;
     }
@@ -138,6 +129,25 @@ fn write(path: &Path, workspace: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn has_legacy_toolsets(path: Option<&Path>) -> bool {
+    fn contains_panel(value: &Value) -> bool {
+        match value {
+            Value::String(value) => value == "toolSets",
+            Value::Array(values) => values.iter().any(contains_panel),
+            Value::Object(values) => values.values().any(contains_panel),
+            _ => false,
+        }
+    }
+    let Some(path) = path else { return false };
+    let Ok(bytes) = fs::read(path) else { return false };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { return false };
+    let Some(workspace) = value.get("workspace") else { return false };
+    workspace.get("showToolsets").and_then(Value::as_bool) == Some(true)
+        || workspace.get("toolsetTab").is_some()
+        || workspace.get("collapsedGroups").is_some()
+        || workspace.get("docking").is_some_and(contains_panel)
+}
+
 impl Workspace {
     pub fn load() -> (Self, Option<UiState>, Option<String>) {
         Self::at(crate::config_dir().map(|root| root.join("workspace.json")))
@@ -148,7 +158,8 @@ impl Workspace {
         match result {
             Ok(ui) => {
                 let initial = ui.as_ref().cloned().unwrap_or_default();
-                (Self { path, last_attempt: snapshot(&initial).ok(), read_failed: false, pending_write_error: None }, ui, None)
+                let last_attempt = if has_legacy_toolsets(path.as_deref()) { None } else { snapshot(&initial).ok() };
+                (Self { path, last_attempt, read_failed: false, pending_write_error: None }, ui, None)
             }
             Err(error) => (
                 Self { path, last_attempt: None, read_failed: true, pending_write_error: None },
@@ -235,8 +246,6 @@ mod tests {
         let ui = UiState {
             show_palettes: false,
             show_command_line: false,
-            toolset_tab: "Modeling".into(),
-            collapsed_groups: vec!["Solid".into()],
             history_lines: 5,
             dialog: Some("layers".into()),
             start_tab: true,
@@ -262,7 +271,6 @@ mod tests {
 
     #[test]
     fn docked_floating_and_hidden_panels_survive_native_workspace_file_reload() {
-        use cadcraft_ui_egui::docking::Panel;
         let directory = temp_dir();
         let path = directory.join("workspace.json");
         let (mut store, _, _) = Workspace::at(Some(path.clone()));
@@ -270,16 +278,47 @@ mod tests {
         let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::default(), Default::default());
         app.run("ui.dock", json!({"operation":"float", "panel":"layers", "rect":[120,90,340,410]})).unwrap();
         ui.docking = app.ui.docking;
-        ui.docking.set_visible(Panel::ToolSets, false).unwrap();
-        ui.show_toolsets = false;
         store.save_if_changed(&ui).unwrap();
         let (_, reloaded, error) = Workspace::at(Some(path));
         assert!(error.is_none());
-        let mut reloaded = reloaded.unwrap();
+        let reloaded = reloaded.unwrap();
         assert_eq!(serde_json::to_value(&reloaded.docking).unwrap(), serde_json::to_value(&ui.docking).unwrap());
-        reloaded.docking.set_visible(Panel::ToolSets, true).unwrap();
-        assert!(reloaded.docking.layout.contains(&Panel::ToolSets));
         assert_eq!(reloaded.docking.layout.floating[0].rect, [120.0, 90.0, 340.0, 410.0]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn expanded_toolsets_in_saved_profile_are_removed_and_stay_removed_after_reload() {
+        use cadcraft_ui_egui::docking::Panel;
+        let directory = temp_dir();
+        let path = directory.join("workspace.json");
+        let mut saved = snapshot(&UiState::default()).unwrap();
+        saved["showToolsets"] = Value::Bool(true);
+        saved["docking"]["layout"]["root"] = json!({
+            "Split": {
+                "axis": "Horizontal",
+                "size": {"FixedFirst": 220.0},
+                "first": {"Tabs": {"panels": ["toolSets"], "active": 0}},
+                "second": {"Tabs": {"panels": ["canvas"], "active": 0}}
+            }
+        });
+        write(&path, &saved).unwrap();
+
+        let (mut store, loaded, error) = Workspace::at(Some(path.clone()));
+        assert!(error.is_none());
+        let loaded = loaded.unwrap();
+        assert!(!loaded.docking.layout.contains(&Panel::ToolSets));
+        assert!(loaded.docking.layout.contains(&Panel::Canvas));
+        assert_eq!(loaded.docking.layout.root, UiState::default().docking.layout.root);
+
+        store.save_on_exit(&loaded).unwrap();
+        let (_, restarted, error) = Workspace::at(Some(path.clone()));
+        assert!(error.is_none());
+        let restarted = restarted.unwrap();
+        assert!(!restarted.docking.layout.contains(&Panel::ToolSets));
+        assert!(restarted.docking.layout.contains(&Panel::Canvas));
+        let cleaned: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(cleaned["workspace"].get("showToolsets").is_none());
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -291,7 +330,6 @@ mod tests {
             b"{invalid".to_vec(),
             vec![b' '; MAX_BYTES as usize + 1],
             br#"{"version":2,"workspace":{}}"#.to_vec(),
-            br#"{"version":1,"workspace":{"toolsetTab":"unknown"}}"#.to_vec(),
             br#"{"version":1,"workspace":{"historyLines":18446744073709551615}}"#.to_vec(),
         ] {
             fs::write(&path, &bytes).unwrap();
@@ -313,7 +351,7 @@ mod tests {
             json!({"layout":false,"hidden":[]}),
             json!({"layout":{"root":null,"floating":[]},"hidden":[["futurePanel",{}]]}),
         ] {
-            let workspace = json!({"showToolbar":false,"showPalettes":false,"toolsetTab":"Modeling", "collapsedGroups":["Draw"], "historyLines":7,"docking":docking});
+            let workspace = json!({"showToolbar":false,"showPalettes":false,"historyLines":7,"docking":docking});
             assert!(serde_json::from_value::<UiState>(workspace.clone()).is_err(), "runtime state must stay strict");
             fs::write(&path, serde_json::to_vec(&json!({"version":1,"workspace":workspace})).unwrap()).unwrap();
             let (_, restored, error) = Workspace::at(Some(path.clone()));
@@ -321,8 +359,6 @@ mod tests {
             let restored = restored.unwrap();
             assert!(!restored.show_toolbar);
             assert!(!restored.show_palettes);
-            assert_eq!(restored.toolset_tab, "Modeling");
-            assert_eq!(restored.collapsed_groups, ["Draw"]);
             assert_eq!(restored.history_lines, 7);
             assert_eq!(serde_json::to_value(restored.docking).unwrap(), serde_json::to_value(UiState::default().docking).unwrap());
         }
@@ -337,7 +373,7 @@ mod tests {
         let mut ui = UiState { show_palettes: true, ..Default::default() };
         store.save_if_changed(&ui).unwrap();
         let good = fs::read(&path).unwrap();
-        ui.collapsed_groups = vec!["x".repeat(257)];
+        ui.ribbon_tab = "x".repeat(65);
         assert!(store.save_if_changed(&ui).is_err());
         assert_eq!(fs::read(&path).unwrap(), good);
         fs::remove_dir_all(directory).unwrap();
