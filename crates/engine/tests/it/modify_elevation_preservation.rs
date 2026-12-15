@@ -46,9 +46,7 @@ fn join_and_explode_preserve_z_elevation() {
     let mut s = Session::new();
     let j1 = s.execute("line", &json!({ "points": [[10.0, 160.0, 40.0], [30.0, 160.0, 40.0]] })).unwrap();
     let j2 = s.execute("line", &json!({ "points": [[30.0, 160.0, 40.0], [50.0, 160.0, 40.0]] })).unwrap();
-    let jr = s
-        .execute("join", &json!({ "handles": [j1["handles"][0], j2["handles"][0]] }))
-        .unwrap();
+    let jr = s.execute("join", &json!({ "handles": [j1["handles"][0], j2["handles"][0]] })).unwrap();
     let jh = h_of(&jr, "handle");
     let EntityKind::LwPolyline(pl) = &s.doc().unwrap().entity(jh).unwrap().kind else { panic!("expected LwPolyline") };
     assert!((pl.elevation - 40.0).abs() < 1e-9);
@@ -73,9 +71,7 @@ fn splinedit_close_preserves_elevation() {
         .unwrap();
     let sh = sr["handle"].as_str().unwrap();
     s.execute("splinedit", &json!({ "handle": sh, "option": "close" })).unwrap();
-    let EntityKind::Spline(sp) = &s.doc().unwrap().entity(Handle::parse_hex(sh).unwrap()).unwrap().kind else {
-        panic!("expected Spline")
-    };
+    let EntityKind::Spline(sp) = &s.doc().unwrap().entity(Handle::parse_hex(sh).unwrap()).unwrap().kind else { panic!("expected Spline") };
     assert!((sp.elevation - 30.0).abs() < 1e-9);
     assert!(sp.closed);
 }
