@@ -57,6 +57,13 @@ pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
                         }
                     }
                 }
+                if let EntityKind::LwPolyline(pl) = kind
+                    && (e.common.extrusion - cadcraft_geom::Vec3::Z).len() > 1e-12
+                {
+                    for q in &mut pts {
+                        *q = cadcraft_geom::Mat4::ocs_to_wcs(e.common.extrusion, cadcraft_geom::Vec3::new(q.x, q.y, pl.elevation)).xy();
+                    }
+                }
                 out.push(pts);
             }
             // A pattern hatch is also picked on its drawn pattern strokes, not only its boundary.

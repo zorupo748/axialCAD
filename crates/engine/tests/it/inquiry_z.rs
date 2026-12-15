@@ -66,7 +66,8 @@ fn a_mirrored_contours_elevation_is_down_z() {
     let h = add(&mut s, contour(25.0));
     s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion = Vec3::new(0.0, 0.0, -1.0)).unwrap();
     s.cmdline("zoom e").ok();
-    assert!((z(&mut s, [40.0, 55.0]) + 25.0).abs() < 1e-9);
+    // Under extrusion (0, 0, -1), OCS (40, 55) is at WCS (-40, 55).
+    assert!((z(&mut s, [-40.0, 55.0]) + 25.0).abs() < 1e-9);
 }
 
 #[test]
