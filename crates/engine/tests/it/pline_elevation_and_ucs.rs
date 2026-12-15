@@ -34,8 +34,8 @@ fn interactive_pline_point3_preserves_elevation_sets_base3_and_rejects_non_copla
     s.input(Input::Point3(Vec3::new(10.0, 20.0, 100.0))).unwrap();
     assert_eq!(s.current_prompt().unwrap().base3, Some(Vec3::new(10.0, 20.0, 100.0)));
 
-    let err = s.input(Input::Point3(Vec3::new(20.0, 20.0, 125.0))).unwrap_err();
-    assert!(err.to_string().contains("coplanar"));
+    s.input(Input::Point3(Vec3::new(20.0, 20.0, 125.0))).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("coplanar")), "expected coplanar error in log: {:?}", s.log);
 
     s.input(Input::Point3(Vec3::new(20.0, 20.0, 100.0))).unwrap();
     s.input(Input::Point3(Vec3::new(20.0, 30.0, 100.0))).unwrap();
