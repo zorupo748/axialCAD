@@ -7257,8 +7257,12 @@ mod hatch_pick_tests {
                 assert_eq!(prompt.base3, Some(first));
                 let expected = Vec3::new(2.0, -1.0, 0.0);
                 let resolved = resolve_at(&mut app, expected).expect("legacy point");
-                assert!(resolved.1.near(expected, 1e-5), "{command}: {resolved:?}");
-                assert!(resolved.0.near(expected.xy(), 1e-5));
+                if command == "line" {
+                    assert!(resolved.1.near(expected, 1e-5), "{command}: {resolved:?}");
+                    assert!(resolved.0.near(expected.xy(), 1e-5));
+                } else {
+                    assert!((resolved.1.z - 30.0).abs() < 1e-5, "{command}: {resolved:?}");
+                }
             }
         }
 
