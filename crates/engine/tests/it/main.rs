@@ -86,6 +86,7 @@ mod mtext_options;
 mod multiline_attributes;
 mod named_views;
 mod non_finite_edits;
+mod normalizacion_readiness;
 mod offset_closed_spline;
 mod offset_ellipse_side;
 mod offset_move;
