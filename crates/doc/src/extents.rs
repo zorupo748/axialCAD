@@ -646,4 +646,43 @@ mod tests {
         assert!((pb3.min.y - 0.0).abs() < 1e-9 && (pb3.max.y - 4.0).abs() < 1e-9);
         assert!((pb3.min.z - 0.0).abs() < 1e-9 && (pb3.max.z - 3.0).abs() < 1e-9);
     }
+
+    #[test]
+    fn mirrored_ellipse_oracle() {
+        let d = Drawing::default();
+        let center = Vec3::new(1.0, 2.0, 3.0);
+        let major = Vec3::new(6.0, 8.0, 0.0); // |major| = 10
+        let ratio = 0.5;
+        let extrusion = Vec3::new(0.0, 0.0, -1.0);
+        let start = 0.0;
+        let end = std::f64::consts::FRAC_PI_2;
+
+        let mut el = Entity::new(crate::Handle(10), EntityKind::Ellipse(crate::Ellipse { center, major, ratio, start, end }));
+        el.common.extrusion = extrusion;
+
+        // 1. Normal & semi-axes: minor = (n x major).normalized() * (|major| * ratio) = (4, -3, 0).
+        let n = extrusion.normalized();
+        assert!(n.near(Vec3::new(0.0, 0.0, -1.0), 1e-12));
+        let minor = n.cross(major).normalized() * (major.len() * ratio);
+        assert!(minor.near(Vec3::new(4.0, -3.0, 0.0), 1e-12));
+
+        // 2. Parameter sense & endpoints: P(t) = center + major*cos(t) + minor*sin(t)
+        //    Sweeps clockwise in XY (right-hand rule around n = (0, 0, -1)).
+        let p_start = center + major * start.cos() + minor * start.sin();
+        let p_end = center + major * end.cos() + minor * end.sin();
+        assert!(p_start.near(Vec3::new(7.0, 10.0, 3.0), 1e-12));
+        assert!(p_end.near(Vec3::new(5.0, -1.0, 3.0), 1e-12));
+
+        // 3. Analytical bounds over t in [0, pi/2]:
+        //    x(t) = 1 + 6 cos(t) + 4 sin(t) -> interior max at tan(t) = 4/6 => 1 + sqrt(52)
+        //    y(t) = 2 + 8 cos(t) - 3 sin(t) -> monotone on [0, pi/2] => [-1, 10]
+        let b3 = entity_bounds3(&d, &el);
+        let expected_x_max = 1.0 + 6.0_f64.hypot(4.0);
+        assert!((b3.min.x - 5.0).abs() < 1e-9);
+        assert!((b3.max.x - expected_x_max).abs() < 1e-9);
+        assert!((b3.min.y - (-1.0)).abs() < 1e-9);
+        assert!((b3.max.y - 10.0).abs() < 1e-9);
+        assert!((b3.min.z - 3.0).abs() < 1e-9);
+        assert!((b3.max.z - 3.0).abs() < 1e-9);
+    }
 }

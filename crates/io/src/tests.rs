@@ -2790,3 +2790,47 @@ fn test_solid3d_dxf_roundtrip() {
     assert_eq!(s.recipe.features.len(), 1);
     assert!(matches!(s.recipe.features[0].op, FeatureOp::Box { .. }));
 }
+
+#[test]
+fn mirrored_ellipse_dxf_dwg_persistence_oracle() {
+    let mut d = Drawing::default();
+    let center = Vec3::new(1.0, 2.0, 3.0);
+    let major = Vec3::new(6.0, 8.0, 0.0);
+    let ratio = 0.5;
+    let extrusion = Vec3::new(0.0, 0.0, -1.0);
+    let mut common = Common::default();
+    common.extrusion = extrusion;
+
+    d.add(
+        &Space::Model,
+        common,
+        EntityKind::Ellipse(Ellipse {
+            center,
+            major,
+            ratio,
+            start: 0.0,
+            end: std::f64::consts::FRAC_PI_2,
+        }),
+    )
+    .unwrap();
+
+    let expected_x_max = 1.0 + 6.0_f64.hypot(4.0);
+    for filename in ["mirrored_ellipse.dxf", "mirrored_ellipse.dwg"] {
+        let bytes = write(&d, filename).unwrap();
+        let back = read(&bytes, filename).unwrap();
+        let ent = back.model.iter().find(|e| matches!(e.kind, EntityKind::Ellipse(_))).expect(filename);
+        assert!(ent.common.extrusion.near(extrusion, 1e-6), "{filename}: extrusion {:?}", ent.common.extrusion);
+        let EntityKind::Ellipse(el) = &ent.kind else { unreachable!() };
+        assert!(el.center.near(center, 1e-6), "{filename}: center {:?}", el.center);
+        assert!(el.major.near(major, 1e-6), "{filename}: major {:?}", el.major);
+        assert!((el.ratio - ratio).abs() < 1e-6, "{filename}: ratio {}", el.ratio);
+
+        let b3 = cadcraft_doc::entity_bounds3(&back, ent);
+        assert!((b3.min.x - 5.0).abs() < 1e-6, "{filename}: min.x {}", b3.min.x);
+        assert!((b3.max.x - expected_x_max).abs() < 1e-6, "{filename}: max.x {}", b3.max.x);
+        assert!((b3.min.y - (-1.0)).abs() < 1e-6, "{filename}: min.y {}", b3.min.y);
+        assert!((b3.max.y - 10.0).abs() < 1e-6, "{filename}: max.y {}", b3.max.y);
+        assert!((b3.min.z - 3.0).abs() < 1e-6, "{filename}: min.z {}", b3.min.z);
+        assert!((b3.max.z - 3.0).abs() < 1e-6, "{filename}: max.z {}", b3.max.z);
+    }
+}
