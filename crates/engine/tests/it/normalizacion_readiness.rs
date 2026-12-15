@@ -334,11 +334,21 @@ fn normalizacion_alzado_planta_perfil_seccion_pdf() {
     s.script("layout\nn\nA3-VISTAS\n").unwrap();
     s.execute("mview", &json!({ "layout": "A3-VISTAS", "p1": [10, 10], "p2": [400, 280], "scale": 0.5 })).unwrap();
 
-    // 7. Export to PDF and verify
+    // 7. Export Model to PDF and verify
     let doc = s.doc().unwrap();
     let pdf_bytes = cadcraft_io::write(doc, "normalizacion_vistas.pdf").unwrap();
     assert!(pdf_bytes.starts_with(b"%PDF-"), "expected PDF header");
     assert!(pdf_bytes.len() > 1000, "expected non-trivial PDF output, got {} bytes", pdf_bytes.len());
     let pdf_str = String::from_utf8_lossy(&pdf_bytes);
     assert!(pdf_str.contains("%%EOF"), "expected PDF EOF marker");
+
+    // 8. Export A3-VISTAS layout at 1:2 (scale 0.5) via `cadcraft_io::pdf::pdf`
+    let layout_bytes = cadcraft_io::pdf::pdf(
+        doc,
+        &cadcraft_engine::doc::Space::Paper("A3-VISTAS".into()),
+        &cadcraft_io::pdf::PdfOptions { scale: Some(0.5), ..Default::default() },
+    )
+    .unwrap();
+    assert!(layout_bytes.starts_with(b"%PDF-"), "expected A3-VISTAS PDF header");
+    assert!(layout_bytes.len() > 1000, "expected non-trivial A3-VISTAS PDF output, got {} bytes", layout_bytes.len());
 }
