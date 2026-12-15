@@ -3050,7 +3050,7 @@ fn resolve_point_before_apparent_snap(
         && is_near_plan_or_oblique;
     let plane = if is_auto_oblique_line { cadcraft_geom::DrawingPlane::XY } else { app.session.drawing_plane() };
     let continuation_offset = if is_auto_oblique_line { 0.0 } else { app.session.drawing_plane_offset_for(prompt_base3) };
-    let fixed_plane = prompt.and_then(|prompt| prompt.point_plane);
+    let fixed_plane = prompt.as_ref().and_then(|prompt| prompt.point_plane);
     let shifted_ucs = if (spatial || prompt_base3.is_some()) && !is_world_ucs && !app.session.drawing_plane_offset_is_manual() {
         prompt_base3.map(|base| cadcraft_geom::UcsFrame { origin: ucs.origin + ucs.z_axis * ucs.to_local(base).z, ..ucs })
     } else {
@@ -3374,8 +3374,8 @@ fn resolve_point_before_apparent_snap(
         return Some((if spatial { eff3.xy() } else { eff }, eff3));
     }
 
-    // Priority 3: 3D Axis Snapping (ORTHO 3D) or legacy Z-LOCK
-    if prompt_base.is_some() && !cam.is_plan() {
+    // Priority 3: 3D Axis Snapping (ORTHO 3D) or legacy Z-LOCK (skip opposite-corner prompts like RECTANG)
+    if prompt_base.is_some() && !cam.is_plan() && !prompt.is_some_and(|p| p.corner) {
         if zlock {
             let z = cam.unproject_vertical_z(q, base3);
             let eff3 = Vec3::new(base3.x, base3.y, z);
@@ -8830,6 +8830,35 @@ mod hatch_pick_tests {
 
         let cursor2 = app.canvas.cursor.expect("cursor must be set");
         assert!((cursor2.x - 50.0).abs() < 1e-2 && (cursor2.y - 50.0).abs() < 1e-2, "cursor2={cursor2:?}");
+    }
+
+    #[test]
+    fn test_rectang_elevated_with_ortho_on_in_isometric_view() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("view.swiso", &json!({})).unwrap();
+        app.session.settings.orthomode = true;
+
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        let mut time = 0.0;
+        let mut frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            app.logic(&ctx);
+            let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, Vec::new());
+
+        app.session.start("rectang").unwrap();
+        app.session.input(cadcraft_engine::Input::Point3(Vec3::new(0.0, 0.0, 100.0))).unwrap();
+
+        let xf = app.canvas.xf.expect("xf must be set");
+        let screen_pos = xf.to_screen3(Vec3::new(50.0, 30.0, 100.0));
+        frame(&mut app, vec![egui::Event::PointerMoved(screen_pos)]);
+
+        let cursor2 = app.canvas.cursor.expect("cursor must be set");
+        assert!((cursor2.x - 50.0).abs() < 1e-2 && (cursor2.y - 30.0).abs() < 1e-2, "ORTHO must not collapse RECTANG in 3D: cursor2={cursor2:?}");
     }
 
     #[test]
