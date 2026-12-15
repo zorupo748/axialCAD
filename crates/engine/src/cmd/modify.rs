@@ -2219,9 +2219,7 @@ pub(crate) fn fillet_lines(
         let c_3d = ucs.to_world(c.to3(l1a.z));
         let t1_3d = ucs.to_world(t1.to3(l1a.z));
         let t2_3d = ucs.to_world(t2.to3(l1a.z));
-        let ocs = cadcraft_geom::Mat4::ocs(ucs.z_axis);
-        let ocs_x = Vec3::new(ocs.m[0][0], ocs.m[0][1], ocs.m[0][2]);
-        let ocs_y = Vec3::new(ocs.m[1][0], ocs.m[1][1], ocs.m[1][2]);
+        let (ocs_x, ocs_y, _) = cadcraft_geom::Mat4::ocs_basis(ucs.z_axis);
         let ocs_ang = |pt: Vec3| -> f64 {
             let d = pt - c_3d;
             d.dot(ocs_y).atan2(d.dot(ocs_x))

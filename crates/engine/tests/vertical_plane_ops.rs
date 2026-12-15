@@ -1,6 +1,6 @@
 use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_engine::Session;
-use cadcraft_geom::{UcsFrame, Vec3};
+use cadcraft_geom::{Mat4, UcsFrame, Vec3};
 use serde_json::json;
 
 fn approx3(a: Vec3, b: Vec3) -> bool {
@@ -78,6 +78,15 @@ fn fillet_vertical_ucs() {
         EntityKind::Arc(a) => {
             assert!(approx3(a.center, Vec3::new(505.0, 25.0, -125.0)), "got center={:?}", a.center);
             assert!((a.radius - 5.0).abs() < 1e-6);
+            assert!(approx3(arc_ent.common.extrusion, Vec3::new(1.0, 0.0, 0.0)));
+            let sweep = (a.end - a.start).rem_euclid(std::f64::consts::TAU);
+            assert!((sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-6, "got sweep={sweep}");
+            assert!((sweep * a.radius - 5.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+            let (ox, oy, _) = Mat4::ocs_basis(arc_ent.common.extrusion);
+            let p_start = a.center + (ox * a.start.cos() + oy * a.start.sin()) * a.radius;
+            let p_end = a.center + (ox * a.end.cos() + oy * a.end.sin()) * a.radius;
+            let ends_match = (approx3(p_start, b1) && approx3(p_end, b2)) || (approx3(p_start, b2) && approx3(p_end, b1));
+            assert!(ends_match, "arc endpoints {p_start:?}, {p_end:?} did not match trimmed line ends {b1:?}, {b2:?}");
         }
         other => panic!("expected Arc, got {other:?}"),
     }
@@ -157,4 +166,67 @@ fn rotate_scale_mirror_vertical_ucs() {
     let (ma, mb) = line_pts(&s, h);
     assert!(approx3(ma, Vec3::new(505.0, 0.0, 0.0)));
     assert!(approx3(mb, Vec3::new(505.0, 20.0, 0.0)), "got mb={mb:?}");
+}
+
+fn check_fillet_in_ucs(ucs: UcsFrame) {
+    let mut s = Session::new();
+    s.set_ucs(ucs).unwrap();
+
+    let r1 = s.execute("line", &json!({ "points": [[10, 20, 5], [40, 20, 5]] })).unwrap();
+    let r2 = s.execute("line", &json!({ "points": [[40, 20, 5], [40, 50, 5]] })).unwrap();
+    let h1 = first_handle(&r1);
+    let h2 = first_handle(&r2);
+
+    let fil = s.execute("fillet", &json!({ "h1": h1.hex(), "p1": [30, 20, 5], "h2": h2.hex(), "p2": [40, 40, 5], "radius": 5.0 })).unwrap();
+    let arc_h = first_handle(&fil);
+
+    let (_, b1) = line_pts(&s, h1);
+    let (_, b2) = line_pts(&s, h2);
+    let expected_center = ucs.to_world(Vec3::new(35.0, 25.0, 5.0));
+    let expected_b1 = ucs.to_world(Vec3::new(35.0, 20.0, 5.0));
+    let expected_b2 = ucs.to_world(Vec3::new(40.0, 25.0, 5.0));
+    assert!(approx3(b1, expected_b1), "got b1={b1:?}, expected {expected_b1:?}");
+    assert!(approx3(b2, expected_b2), "got b2={b2:?}, expected {expected_b2:?}");
+
+    let arc_ent = s.doc().unwrap().entity(arc_h).unwrap();
+    let EntityKind::Arc(a) = &arc_ent.kind else {
+        panic!("expected Arc");
+    };
+    assert!(approx3(a.center, expected_center), "got center={:?}, expected {expected_center:?}", a.center);
+    assert!((a.radius - 5.0).abs() < 1e-6);
+    assert!(approx3(arc_ent.common.extrusion, ucs.z_axis));
+
+    let sweep = (a.end - a.start).rem_euclid(std::f64::consts::TAU);
+    assert!((sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-6, "expected 90 deg sweep, got {sweep}");
+
+    let (ox, oy, _) = Mat4::ocs_basis(arc_ent.common.extrusion);
+    let p_start = a.center + (ox * a.start.cos() + oy * a.start.sin()) * a.radius;
+    let p_end = a.center + (ox * a.end.cos() + oy * a.end.sin()) * a.radius;
+    let ends_match = (approx3(p_start, b1) && approx3(p_end, b2)) || (approx3(p_start, b2) && approx3(p_end, b1));
+    assert!(ends_match, "arc endpoints {p_start:?}, {p_end:?} did not match {b1:?}, {b2:?}");
+}
+
+#[test]
+fn fillet_arc_planes_xy_xz_yz_tilted() {
+    // XY plane (WCS)
+    check_fillet_in_ucs(UcsFrame::world());
+    // XZ plane (normal = -Y)
+    check_fillet_in_ucs(UcsFrame {
+        origin: Vec3::new(0.0, 100.0, 0.0),
+        x_axis: Vec3::X,
+        y_axis: Vec3::Z,
+        z_axis: Vec3::new(0.0, -1.0, 0.0),
+    });
+    // YZ plane (normal = +X)
+    check_fillet_in_ucs(UcsFrame {
+        origin: Vec3::new(500.0, 0.0, 0.0),
+        x_axis: Vec3::new(0.0, 0.0, -1.0),
+        y_axis: Vec3::Y,
+        z_axis: Vec3::X,
+    });
+    // Tilted plane
+    let z = Vec3::new(1.0, 1.0, 1.0).normalized();
+    let x = Vec3::Z.cross(z).normalized();
+    let y = z.cross(x).normalized();
+    check_fillet_in_ucs(UcsFrame { origin: Vec3::new(10.0, 20.0, 30.0), x_axis: x, y_axis: y, z_axis: z });
 }
