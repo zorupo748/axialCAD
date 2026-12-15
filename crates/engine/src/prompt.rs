@@ -139,7 +139,9 @@ impl Prompt {
         self
     }
     pub fn base3_opt(mut self, p: Option<Vec3>) -> Self {
-        self.base = p.map(|pt| pt.xy());
+        if let Some(pt) = p {
+            self.base = Some(pt.xy());
+        }
         self.base3 = p;
         self
     }
