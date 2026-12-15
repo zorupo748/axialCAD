@@ -143,3 +143,67 @@ fn ttr_and_ttt_preserve_ucs_orientation_and_elevation() {
     assert!(cttt.center.near(ucs.to_world2(Vec2::new(2.0, 2.0)), 1e-9));
     assert!((cttt.radius - 2.0).abs() < 1e-9);
 }
+
+#[test]
+fn circle_variants_preserve_z_and_reject_negative_diameter() {
+    let mut s = Session::new();
+
+    // A: circle.cd preserves Z
+    let res = s.execute("circle.cd", &json!({ "center": [10.0, 20.0, 30.0], "diameter": 12.0 })).expect("circle.cd");
+    let e = s.doc().unwrap().entity(handle_of(&res)).unwrap();
+    let EntityKind::Circle(ref c) = e.kind else {
+        panic!("expected Circle");
+    };
+    assert!(c.center.near(Vec3::new(10.0, 20.0, 30.0), 1e-9));
+    assert!((c.radius - 6.0).abs() < 1e-9);
+
+    // B: circle.cd rejects negative diameter
+    assert!(s.execute("circle.cd", &json!({ "center": [0.0, 0.0, 0.0], "diameter": -20.0 })).is_err());
+    assert!(s.execute("circle.cd", &json!({ "center": [0.0, 0.0, 0.0], "diameter": 0.0 })).is_err());
+}
+
+#[test]
+fn circle_2p_rejects_non_coplanar_3d_points() {
+    let mut s = Session::new();
+    let err = s.execute("circle", &json!({ "p1": [260.0, 60.0, 30.0], "p2": [280.0, 60.0, 40.0] }));
+    assert!(err.is_err(), "2P with distinct Z in active UCS should be rejected");
+}
+
+#[test]
+fn circle_3p_with_distinct_z_computes_true_3d_circle() {
+    let mut s = Session::new();
+    let p1 = Vec3::new(300.0, 100.0, 20.0);
+    let p2 = Vec3::new(310.0, 100.0, 30.0);
+    let p3 = Vec3::new(300.0, 110.0, 40.0);
+
+    let res = s.execute("circle.3p", &json!({ "p1": [300.0, 100.0, 20.0], "p2": [310.0, 100.0, 30.0], "p3": [300.0, 110.0, 40.0] })).expect("circle.3p 3D");
+    let e = s.doc().unwrap().entity(handle_of(&res)).unwrap();
+    let EntityKind::Circle(ref c) = e.kind else {
+        panic!("expected Circle");
+    };
+
+    // Circle must pass through all 3 3D points
+    assert!((c.center.dist(p1) - c.radius).abs() < 1e-9);
+    assert!((c.center.dist(p2) - c.radius).abs() < 1e-9);
+    assert!((c.center.dist(p3) - c.radius).abs() < 1e-9);
+
+    // Normal must be perpendicular to the plane of the 3 points
+    assert!((p2 - p1).dot(e.common.extrusion).abs() < 1e-9);
+    assert!((p3 - p1).dot(e.common.extrusion).abs() < 1e-9);
+    assert!((c.center - p1).dot(e.common.extrusion).abs() < 1e-9);
+}
+
+#[test]
+fn point_2d_respects_custom_ucs() {
+    let mut s = Session::new();
+    let ucs = tilted_ucs();
+    s.set_ucs(ucs).unwrap();
+
+    let res = s.execute("point", &json!({ "at": [5.0, 7.0] })).expect("point 2d");
+    let h = Handle::parse_hex(res["handles"][0].as_str().unwrap()).unwrap();
+    let e = s.doc().unwrap().entity(h).unwrap();
+    let EntityKind::Point(ref pt) = e.kind else {
+        panic!("expected Point");
+    };
+    assert!(pt.p.near(ucs.to_world2(Vec2::new(5.0, 7.0)), 1e-9));
+}

@@ -158,8 +158,9 @@ fn run_pline(s: &mut Session, p: &Value) -> Result<Value> {
     added(s.add_entity(k)?)
 }
 
-fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
     let ucs = s.ucs();
+    let mut extrusion = ucs.z_axis;
     let (center_wcs, r) = if let Some(center3) = point3_param(p, "center") {
         let r = match size_param("circle", p, "radius", false)? {
             Some(r) => r,
@@ -178,13 +179,29 @@ fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
     ) {
         match point3_param(p, "p3").or_else(|| point_param(p, "p3").map(|q| Vec3::new(q.x, q.y, 0.0))) {
             Some(c3) => {
-                let ci = Circle::from_3_points(a.xy(), b.xy(), c3.xy()).ok_or_else(|| bad("circle", "points are collinear"))?;
-                (ucs.to_world(Vec3::new(ci.center.x, ci.center.y, a.z)), ci.radius)
+                let w1 = ucs.to_world(a);
+                let w2 = ucs.to_world(b);
+                let w3 = ucs.to_world(c3);
+                let a_vec = w2 - w1;
+                let b_vec = w3 - w1;
+                let n_raw = a_vec.cross(b_vec);
+                let n_len = n_raw.len();
+                if !(n_len > 1e-12 && n_len.is_finite()) {
+                    return Err(bad("circle", "points are collinear"));
+                }
+                let normal = n_raw / n_len;
+                let denom = 2.0 * n_raw.dot(n_raw);
+                let center_wcs = w1 + (n_raw.cross(a_vec) * b_vec.dot(b_vec) + b_vec.cross(n_raw) * a_vec.dot(a_vec)) / denom;
+                let r = center_wcs.dist(w1);
+                extrusion = normal;
+                (center_wcs, r)
             }
             None => {
+                if (a.z - b.z).abs() > 1e-6 {
+                    return Err(bad("circle", "2-point circle requires coplanar points in the active UCS (equal Z)"));
+                }
                 let ci = Circle::from_2_points(a.xy(), b.xy());
-                let z = (a.z + b.z) * 0.5;
-                (ucs.to_world(Vec3::new(ci.center.x, ci.center.y, z)), ci.radius)
+                (ucs.to_world(Vec3::new(ci.center.x, ci.center.y, a.z)), ci.radius)
             }
         }
     } else {
@@ -193,7 +210,7 @@ fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
     if !(r > 1e-12 && r.is_finite()) {
         return Err(bad("circle", "radius must be positive"));
     }
-    let hd = s.add_entity_with_extrusion(cadcraft_doc::EntityKind::Circle(cadcraft_doc::Circle { center: center_wcs, radius: r }), ucs.z_axis)?;
+    let hd = s.add_entity_with_extrusion(cadcraft_doc::EntityKind::Circle(cadcraft_doc::Circle { center: center_wcs, radius: r }), extrusion)?;
     s.doc_mut()?.header.set_f64("CIRCLERAD", r);
     added(hd)
 }
@@ -265,13 +282,14 @@ fn run_ellipse(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_point(s: &mut Session, p: &Value) -> Result<Value> {
-    let pts = match point3_param(p, "at") {
+    let ucs = s.ucs();
+    let pts = match point3_param(p, "at").or_else(|| point_param(p, "at").map(|q| Vec3::new(q.x, q.y, 0.0))) {
         Some(a) => vec![a],
         None => points3_param(p, "points").ok_or_else(|| bad("point", "`at` or `points` is required"))?,
     };
     let mut hs = Vec::new();
     for q in pts {
-        hs.push(s.add_entity(EntityKind::Point(Point { p: q, angle: 0.0 }))?.hex());
+        hs.push(s.add_entity(EntityKind::Point(Point { p: ucs.to_world(q), angle: 0.0 }))?.hex());
     }
     Ok(json!({ "handles": hs }))
 }

@@ -533,22 +533,7 @@ fn add_circle_in_ucs(s: &mut Session, center_ucs: Vec2, radius: f64) -> Result<H
 }
 
 fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
-    let c = if let (Some(c), Some(d)) = (point_param(p, "center"), p.get("diameter").and_then(Value::as_f64)) {
-        Circle::new(c, d / 2.0)
-    } else if let (Some(a), Some(b)) = (point_param(p, "p1"), point_param(p, "p2")) {
-        match point_param(p, "p3") {
-            Some(c3) => Circle::from_3_points(a, b, c3).ok_or_else(|| bad("circle", "points are collinear"))?,
-            None => Circle::from_2_points(a, b),
-        }
-    } else {
-        return Err(bad("circle", "give {center, diameter}, {p1, p2} or {p1, p2, p3}"));
-    };
-    if !(c.radius > 1e-12 && c.radius.is_finite()) {
-        return Err(bad("circle", "radius must be positive"));
-    }
-    let h = add_circle_in_ucs(s, c.center, c.radius)?;
-    s.doc_mut()?.header.set_f64("CIRCLERAD", c.radius);
-    added(h)
+    super::draw::run_circle(s, p)
 }
 
 // ---------------- tangent circles ----------------
