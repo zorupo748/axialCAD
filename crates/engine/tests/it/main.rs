@@ -96,6 +96,7 @@ mod plan_and_views;
 mod pline_arc_xline_options;
 mod plot_styles;
 mod point_modifiers;
+mod point_ray_xline_validation;
 mod post_command_passes;
 mod prompt_keywords;
 mod props_bad_lineweight;
