@@ -222,6 +222,41 @@ fn has_mixed_solid_and_planar(doc: &cadcraft_doc::Drawing, hs: &[Handle], copy: 
     false
 }
 
+fn rotate_point_3d(p: Vec3, pivot: Vec3, unit_axis: Vec3, cos_a: f64, sin_a: f64) -> Vec3 {
+    let v = p - pivot;
+    pivot + v * cos_a + unit_axis.cross(v) * sin_a + unit_axis * (unit_axis.dot(v) * (1.0 - cos_a))
+}
+
+fn rotate_kind_3d(kind: &mut EntityKind, pivot: Vec3, axis: Vec3, angle_rad: f64) {
+    if is_wcs_z_axis(axis) {
+        kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad));
+        return;
+    }
+    let unit_axis = axis.normalized();
+    let (sin_a, cos_a) = angle_rad.sin_cos();
+    let rot = |p: Vec3| rotate_point_3d(p, pivot, unit_axis, cos_a, sin_a);
+    match kind {
+        EntityKind::Line(l) => {
+            l.a = rot(l.a);
+            l.b = rot(l.b);
+        }
+        EntityKind::Circle(c) => c.center = rot(c.center),
+        EntityKind::Arc(a) => a.center = rot(a.center),
+        EntityKind::Point(p) => p.p = rot(p.p),
+        EntityKind::Ray(r) => {
+            let end = rot(r.base + r.dir);
+            r.base = rot(r.base);
+            r.dir = (end - r.base).normalized();
+        }
+        EntityKind::XLine(x) => {
+            let end = rot(x.base + x.dir);
+            x.base = rot(x.base);
+            x.dir = (end - x.base).normalized();
+        }
+        _ => kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad)),
+    }
+}
+
 pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, axis: Vec3, angle_rad: f64, copy: bool) -> Result<Vec<Handle>> {
     if !pivot.is_finite() || !axis.is_finite() || !angle_rad.is_finite() || axis.len() <= 1e-12 {
         return Err(bad("rotate", "pivot, axis, and angle must be finite with a non-zero axis"));
@@ -245,7 +280,6 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
         }
     }
 
-    let m = Mat3::rotate_about(pivot.xy(), angle_rad);
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     for &h in hs {
@@ -257,7 +291,7 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
             if let Some(rotated) = rotated_solids.get(&h) {
                 ne.kind = EntityKind::Solid3d(rotated.clone());
             } else {
-                ne.kind.transform(&m);
+                rotate_kind_3d(&mut ne.kind, pivot, axis, angle_rad);
             }
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
@@ -272,7 +306,7 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
                 let rotated = rotated.clone();
                 d.modify_entity(h, |e| e.kind = EntityKind::Solid3d(rotated.clone()))?;
             } else {
-                d.modify_entity(h, |e| e.kind.transform(&m))?;
+                d.modify_entity(h, |e| rotate_kind_3d(&mut e.kind, pivot, axis, angle_rad))?;
             }
             out.push(h);
         }
@@ -359,6 +393,38 @@ fn mirror_mat3_from_plane(origin: Vec2, unit_normal: Vec3) -> Mat3 {
     Mat3 { a: 1.0 - 2.0 * nx * nx, b: -2.0 * nx * ny, c: -2.0 * nx * ny, d: 1.0 - 2.0 * ny * ny, e: two_d * nx, f: two_d * ny }
 }
 
+fn mirror_point_3d(p: Vec3, origin: Vec3, unit_normal: Vec3) -> Vec3 {
+    p - unit_normal * (2.0 * (p - origin).dot(unit_normal))
+}
+
+fn mirror_kind_3d(kind: &mut EntityKind, origin: Vec3, unit_normal: Vec3, m2d: &Mat3) {
+    if unit_normal.z.abs() <= 1e-12 {
+        kind.transform(m2d);
+        return;
+    }
+    let mir = |p: Vec3| mirror_point_3d(p, origin, unit_normal);
+    match kind {
+        EntityKind::Line(l) => {
+            l.a = mir(l.a);
+            l.b = mir(l.b);
+        }
+        EntityKind::Circle(c) => c.center = mir(c.center),
+        EntityKind::Arc(a) => a.center = mir(a.center),
+        EntityKind::Point(p) => p.p = mir(p.p),
+        EntityKind::Ray(r) => {
+            let end = mir(r.base + r.dir);
+            r.base = mir(r.base);
+            r.dir = (end - r.base).normalized();
+        }
+        EntityKind::XLine(x) => {
+            let end = mir(x.base + x.dir);
+            x.base = mir(x.base);
+            x.dir = (end - x.base).normalized();
+        }
+        _ => kind.transform(m2d),
+    }
+}
+
 /// Mirror `hs` across the vertical WCS plane passing through `(a.x, a.y, 0)` with unit normal
 /// `normal` (perpendicular to `a -> b`), preparing and validating every solid and planar candidate
 /// atomically before mutating the drawing.
@@ -385,7 +451,7 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
                 prepared.insert(h, EntityKind::Solid3d(candidate));
             } else {
                 let mut candidate = ent.kind.clone();
-                candidate.transform(&m);
+                mirror_kind_3d(&mut candidate, origin, unit_normal, &m);
                 if !crate::finite::is_finite(&candidate) {
                     return Err(bad(
                         "mirror",
@@ -534,15 +600,18 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_rotate(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let base = point_req("rotate", p, "base")?;
+    let base = point3_opt_z_req("rotate", p, "base")?;
+    let ucs = s.ucs();
+    let pivot = ucs.to_world(base);
     let a = f64_req("rotate", p, "angle")?.to_radians();
-    let r = rotate_entities_3d(s, &hs, Vec3::new(base.x, base.y, 0.0), Vec3::Z, a, bool_or(p, "copy", false))?;
+    let r = rotate_entities_3d(s, &hs, pivot, ucs.z_axis, a, bool_or(p, "copy", false))?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
 fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let base3 = point3_opt_z_req("scale", p, "base")?;
+    let base_local = point3_opt_z_req("scale", p, "base")?;
+    let base3 = s.ucs().to_world(base_local);
     let f = f64_req("scale", p, "factor")?;
     if !f.is_finite() || f <= 0.0 {
         return Err(bad("scale", "factor must be positive"));
@@ -553,13 +622,26 @@ fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let a = point3_opt_z_req("mirror", p, "p1")?.xy();
-    let b = point3_opt_z_req("mirror", p, "p2")?.xy();
-    let Some(normal) = mirror_line_vertical_normal(a, b) else {
-        return Err(bad("mirror", "mirror line points coincide or overflow"));
+    let ucs = s.ucs();
+    let a_local = point3_opt_z_req("mirror", p, "p1")?;
+    let b_local = point3_opt_z_req("mirror", p, "p2")?;
+    let a3 = ucs.to_world(a_local);
+    let b3 = ucs.to_world(b_local);
+    let normal = if (ucs.z_axis - Vec3::Z).len() <= 1e-12 {
+        let Some(n) = mirror_line_vertical_normal(a3.xy(), b3.xy()) else {
+            return Err(bad("mirror", "mirror line points coincide or overflow"));
+        };
+        n
+    } else {
+        let d = b3 - a3;
+        let n = d.cross(ucs.z_axis);
+        let Some(n) = cadcraft_doc::solid3d::normalize_mirror_normal(n) else {
+            return Err(bad("mirror", "mirror line points coincide or overflow"));
+        };
+        n
     };
     let erase_src = bool_or(p, "erase", false);
-    let r = mirror_entities_3d(s, &hs, a, b, normal, !erase_src)?;
+    let r = mirror_entities_3d(s, &hs, a3.xy(), b3.xy(), normal, !erase_src)?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
@@ -971,24 +1053,28 @@ fn offsettable(k: &EntityKind) -> bool {
     )
 }
 
-/// Offset an entity by `dist` towards `side`. Returns the new geometry.
-pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2) -> Option<EntityKind> {
+/// Offset an entity by `dist` towards `side` (in `ucs` XY coordinates). Returns the new geometry.
+pub(crate) fn offset_kind_ucs(k: &EntityKind, dist: f64, side: Vec2, ucs: &cadcraft_geom::UcsFrame) -> Option<EntityKind> {
     match k {
         EntityKind::Line(l) => {
-            let ln = Line::new(l.a.xy(), l.b.xy());
+            let la = ucs.to_local(l.a);
+            let lb = ucs.to_local(l.b);
+            let ln = Line::new(la.xy(), lb.xy());
             let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
             let o = ln.offset(dist * sgn);
-            Some(line3(o.a.to3(l.a.z), o.b.to3(l.b.z)))
+            Some(line3(ucs.to_world(o.a.to3(la.z)), ucs.to_world(o.b.to3(lb.z))))
         }
         EntityKind::Circle(c) => {
-            let inside = side.dist(c.center.xy()) < c.radius;
+            let c_local = ucs.to_local(c.center);
+            let inside = side.dist(c_local.xy()) < c.radius;
             let r = if inside { c.radius - dist } else { c.radius + dist };
             (r > 1e-12).then_some(EntityKind::Circle(cadcraft_doc::Circle { center: c.center, radius: r }))
         }
         EntityKind::Arc(a) => {
-            let inside = side.dist(a.center.xy()) < a.radius;
+            let a_local = ucs.to_local(a.center);
+            let inside = side.dist(a_local.xy()) < a.radius;
             let r = if inside { a.radius - dist } else { a.radius + dist };
-            (r > 1e-12).then(|| with_z(arc(&Arc::new(a.center.xy(), r, a.start, a.end)), a.center.z))
+            (r > 1e-12).then_some(EntityKind::Arc(cadcraft_doc::Arc { center: a.center, radius: r, start: a.start, end: a.end }))
         }
         EntityKind::Ellipse(e) => {
             // Approximate with a polyline offset of the tessellation.
@@ -1152,7 +1238,8 @@ fn run_offset(s: &mut Session, p: &Value) -> Result<Value> {
     let dist = f64_req("offset", p, "distance")?;
     let side = point_req("offset", p, "side")?;
     let e = s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| bad("offset", "no such object"))?;
-    let k = offset_kind(&e.kind, dist.abs(), side).ok_or_else(|| bad("offset", "cannot offset that object"))?;
+    let ucs = s.ucs();
+    let k = offset_kind_ucs(&e.kind, dist.abs(), side, &ucs).ok_or_else(|| bad("offset", "cannot offset that object"))?;
     let current_layer = match str_param(p, "layer").map(str::to_ascii_lowercase).as_deref() {
         None | Some("source") => false,
         Some("current") => true,
@@ -1205,9 +1292,19 @@ fn cutting_entities<'a>(s: &'a Session, edges: Edges<'a>, exclude: Handle) -> Re
 
 /// All primitives of the cutting edges (excluding `exclude`).
 fn edge_segments(s: &Session, edges: Edges, exclude: Handle) -> Result<Vec<Segment>> {
+    let ucs = s.ucs();
     let mut out = Vec::new();
     for e in cutting_entities(s, edges, exclude)? {
-        if edges.implied
+        if let EntityKind::Line(l) = &e.kind {
+            let la = ucs.to_local(l.a).xy();
+            let lb = ucs.to_local(l.b).xy();
+            if edges.implied {
+                let d = (lb - la).normalized();
+                out.push(Segment::Line(Line::new(la - d * 1e8, lb + d * 1e8)));
+            } else {
+                out.push(Segment::Line(Line::new(la, lb)));
+            }
+        } else if edges.implied
             && let Some(segs) = implied_edge(&e.kind)
         {
             out.extend(segs);
@@ -1319,7 +1416,8 @@ fn trim_geometry_impl(s: &Session, h: Handle, pick: Vec2, edges: Edges, click: O
             let (tp, raw_ts) = if let Some(click) = click {
                 trim_projection::line_hits(s, &e, l, click, edges, false)?
             } else {
-                let ln = Line::new(l.a.xy(), l.b.xy());
+                let ucs = s.ucs();
+                let ln = Line::new(ucs.to_local(l.a).xy(), ucs.to_local(l.b).xy());
                 if ln.a.dist(ln.b) <= 1e-12 {
                     return Err(EngineError::Other("Degenerate projection: the line has no usable length in XY.".into()));
                 }
@@ -1971,7 +2069,10 @@ fn extend_geometry(s: &Session, h: Handle, pick: Vec2, edges: Edges, click: Opti
                 }
                 return Ok(if from_b { (line3(l.a, end), Some(line3(l.b, end))) } else { (line3(end, l.b), Some(line3(end, l.a))) });
             }
-            let (a, b) = (l.a.xy(), l.b.xy());
+            let ucs = s.ucs();
+            let la = ucs.to_local(l.a);
+            let lb = ucs.to_local(l.b);
+            let (a, b) = (la.xy(), lb.xy());
             let from_b = pick.dist(b) < pick.dist(a);
             let (fixed, end) = if from_b { (a, b) } else { (b, a) };
             let dir = (end - fixed).normalized();
@@ -1983,7 +2084,8 @@ fn extend_geometry(s: &Session, h: Handle, pick: Vec2, edges: Edges, click: Opti
                 .filter(|x| (*x - end).dot(dir) > 1e-9)
                 .min_by(|x, y| x.dist(end).total_cmp(&y.dist(end)));
             let np = best.ok_or_else(|| EngineError::Other("Object does not intersect an edge.".into()))?;
-            if from_b { line(a, np) } else { line(np, b) }
+            let np_3d = ucs.to_world(np.to3(if from_b { lb.z } else { la.z }));
+            if from_b { line3(l.a, np_3d) } else { line3(np_3d, l.b) }
         }
         EntityKind::Arc(a) => {
             // EXTEND of an arc still resolves hits in XY, even for direct picks.
@@ -2062,21 +2164,28 @@ pub(crate) fn fillet_lines(
     let d = s.doc()?;
     let e1 = d.entity(h1).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
     let e2 = d.entity(h2).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
-    let (Some(l1), Some(l2)) = (as_line(&e1), as_line(&e2)) else {
+    let (Some(l1_3d), Some(l2_3d)) = (match &e1.kind { EntityKind::Line(l) => Some(l), _ => None }, match &e2.kind { EntityKind::Line(l) => Some(l), _ => None }) else {
         if chamfer.is_none() {
             return super::modify2::fillet_curves(s, h1, p1, h2, p2, radius);
         }
         return Err(EngineError::Other(CHAMFER_LINES_ONLY.into()));
     };
+    let ucs = s.ucs();
+    let l1a = ucs.to_local(l1_3d.a);
+    let l1b = ucs.to_local(l1_3d.b);
+    let l2a = ucs.to_local(l2_3d.a);
+    let l2b = ucs.to_local(l2_3d.b);
+    let l1 = Line::new(l1a.xy(), l1b.xy());
+    let l2 = Line::new(l2a.xy(), l2b.xy());
     let (x, _, _) = line_line_infinite(l1.a, l1.b, l2.a, l2.b).ok_or_else(|| EngineError::Other("Lines are parallel.".into()))?;
     // Keep the far end on the picked side of the corner.
-    let keep = |l: &Line, p: Vec2| -> Vec2 {
+    let keep = |l: &Line, za: f64, zb: f64, p: Vec2| -> (Vec2, f64) {
         let ta = (l.a - x).dot(p - x);
         let tb = (l.b - x).dot(p - x);
-        if ta >= tb { l.a } else { l.b }
+        if ta >= tb { (l.a, za) } else { (l.b, zb) }
     };
-    let k1 = keep(&l1, p1);
-    let k2 = keep(&l2, p2);
+    let (k1, k1_z) = keep(&l1, l1a.z, l1b.z, p1);
+    let (k2, k2_z) = keep(&l2, l2a.z, l2b.z, p2);
     let u1 = (k1 - x).normalized();
     let u2 = (k2 - x).normalized();
     let mut new_arc = None;
@@ -2096,19 +2205,37 @@ pub(crate) fn fillet_lines(
         let c = x + bis * (radius / half.sin());
         let a1 = c.angle_to(t1);
         let a2 = c.angle_to(t2);
-        let ar = if ccw_sweep(a1, a2) <= std::f64::consts::PI { Arc::new(c, radius, a1, a2) } else { Arc::new(c, radius, a2, a1) };
-        new_arc = Some(ar);
+        let (sa, ea) = if ccw_sweep(a1, a2) <= std::f64::consts::PI { (a1, a2) } else { (a2, a1) };
+        let c_3d = ucs.to_world(c.to3(l1a.z));
+        let t1_3d = ucs.to_world(t1.to3(l1a.z));
+        let t2_3d = ucs.to_world(t2.to3(l1a.z));
+        let ocs = cadcraft_geom::Mat4::ocs(ucs.z_axis);
+        let ocs_x = Vec3::new(ocs.m[0][0], ocs.m[0][1], ocs.m[0][2]);
+        let ocs_y = Vec3::new(ocs.m[1][0], ocs.m[1][1], ocs.m[1][2]);
+        let ocs_ang = |pt: Vec3| -> f64 {
+            let d = pt - c_3d;
+            d.dot(ocs_y).atan2(d.dot(ocs_x))
+        };
+        let (oa1, oa2) = if (sa - a1).abs() < 1e-12 { (ocs_ang(t1_3d), ocs_ang(t2_3d)) } else { (ocs_ang(t2_3d), ocs_ang(t1_3d)) };
+        new_arc = Some((c_3d, oa1, oa2));
         (t1, t2)
     };
-    let common = e1.common.clone();
+    let k1_3d = ucs.to_world(k1.to3(k1_z));
+    let k2_3d = ucs.to_world(k2.to3(k2_z));
+    let t1_3d = ucs.to_world(t1.to3(l1a.z));
+    let t2_3d = ucs.to_world(t2.to3(l2a.z));
+    let mut common = e1.common.clone();
     let doc = s.doc_mut()?;
-    doc.modify_entity(h1, |e| e.kind = line(k1, t1))?;
-    doc.modify_entity(h2, |e| e.kind = line(k2, t2))?;
+    doc.modify_entity(h1, |e| e.kind = line3(k1_3d, t1_3d))?;
+    doc.modify_entity(h2, |e| e.kind = line3(k2_3d, t2_3d))?;
     let space = s.space();
     let doc = s.doc_mut()?;
     let extra = match (chamfer, new_arc) {
-        (Some(_), _) if !t1.near(t2, 1e-12) => Some(line(t1, t2)),
-        (None, Some(a)) => Some(arc(&a)),
+        (Some(_), _) if !t1.near(t2, 1e-12) => Some(line3(t1_3d, t2_3d)),
+        (None, Some((c_3d, oa1, oa2))) => {
+            common.extrusion = ucs.z_axis;
+            Some(EntityKind::Arc(cadcraft_doc::Arc { center: c_3d, radius, start: oa1, end: oa2 }))
+        }
         _ => None,
     };
     if let Some(k) = extra {
@@ -2512,6 +2639,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     if hs.iter().any(|h| super::curves::is_locked(s, *h)) {
         return Err(EngineError::Other("An object is on a locked layer.".into()));
     }
+    let ucs = s.ucs();
     let d = s.doc()?;
     let mut segs: Vec<Segment> = Vec::new();
     // Source entity of each segment in `segs`, so only entities that end up in the chain are removed.
@@ -2523,12 +2651,15 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
         common.get_or_insert_with(|| e.common.clone());
         match &e.kind {
             EntityKind::Line(l) => {
-                elev.get_or_insert(l.a.z);
-                segs.push(Segment::Line(Line::new(l.a.xy(), l.b.xy())));
+                let la = ucs.to_local(l.a);
+                let lb = ucs.to_local(l.b);
+                elev.get_or_insert(la.z);
+                segs.push(Segment::Line(Line::new(la.xy(), lb.xy())));
             }
             EntityKind::Arc(a) => {
-                elev.get_or_insert(a.center.z);
-                segs.push(Segment::Arc { arc: Arc::new(a.center.xy(), a.radius, a.start, a.end), ccw: true });
+                let ac = ucs.to_local(a.center);
+                elev.get_or_insert(ac.z);
+                segs.push(Segment::Arc { arc: Arc::new(ac.xy(), a.radius, a.start, a.end), ccw: true });
             }
             EntityKind::LwPolyline(p) if !p.closed => {
                 elev.get_or_insert(p.elevation);
@@ -3511,7 +3642,7 @@ impl Interactive for OffsetM {
                                 .fold(f64::INFINITY, f64::min)
                         }
                     };
-                    match offset_kind(&e.kind, dist, p) {
+                    match offset_kind_ucs(&e.kind, dist, p, &s.ucs()) {
                         Some(k) => {
                             let before = s.state()?.doc.clone();
                             let (erase, current) = offset_options(s);
@@ -3541,7 +3672,7 @@ impl Interactive for OffsetM {
             Some(x) => x,
             None => crate::select::entity_distance(d, e, c, 1e-3),
         };
-        offset_kind(&e.kind, dist, c).into_iter().collect()
+        offset_kind_ucs(&e.kind, dist, c, &s.ucs()).into_iter().collect()
     }
 }
 
@@ -3894,7 +4025,15 @@ fn fillet_corner(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2: Vec2, r:
     let chamfer = match cut {
         None => None,
         Some(c) => {
-            let l = |h| d.entity(h).and_then(|e| as_line(e)).ok_or_else(|| EngineError::Other(CHAMFER_LINES_ONLY.into()));
+            let ucs = s.ucs();
+            let l = |h| {
+                d.entity(h)
+                    .and_then(|e| match &e.kind {
+                        EntityKind::Line(ln) => Some(Line::new(ucs.to_local(ln.a).xy(), ucs.to_local(ln.b).xy())),
+                        _ => None,
+                    })
+                    .ok_or_else(|| EngineError::Other(CHAMFER_LINES_ONLY.into()))
+            };
             let (l1, l2) = (l(h1)?, l(h2)?);
             let (x, _, _) = line_line_infinite(l1.a, l1.b, l2.a, l2.b).ok_or_else(|| EngineError::Other("Lines are parallel.".into()))?;
             // The direction along each line towards its picked side.
@@ -3903,30 +4042,6 @@ fn fillet_corner(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2: Vec2, r:
         }
     };
     let made = fillet_lines(s, h1, p1, h2, p2, r, chamfer)?;
-    let elev = k1.as_ref().and_then(|k| match k {
-        EntityKind::Line(l) => Some(l.a.z),
-        EntityKind::Arc(a) => Some(a.center.z),
-        _ => None,
-    });
-    if let Some(z) = elev.filter(|z| z.abs() > 1e-12) {
-        let apply_z = |k: &mut EntityKind| match k {
-            EntityKind::Line(l) => {
-                l.a.z = z;
-                l.b.z = z;
-            }
-            EntityKind::Arc(a) => a.center.z = z,
-            _ => {}
-        };
-        let doc = s.doc_mut()?;
-        if trim {
-            for h in [h1, h2] {
-                let _ = doc.modify_entity(h, |e| apply_z(&mut e.kind));
-            }
-        }
-        if let Some(mh) = made {
-            let _ = doc.modify_entity(mh, |e| apply_z(&mut e.kind));
-        }
-    }
     if !trim {
         let doc = s.doc_mut()?;
         for (h, k) in [(h1, k1), (h2, k2)] {
