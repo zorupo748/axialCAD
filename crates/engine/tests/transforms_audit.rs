@@ -28,14 +28,7 @@ struct Fixtures {
 
 impl Fixtures {
     fn all(&self) -> Vec<String> {
-        vec![
-            self.line.hex(),
-            self.circle.hex(),
-            self.arc.hex(),
-            self.pline.hex(),
-            self.ellipse.hex(),
-            self.spline.hex(),
-        ]
+        vec![self.line.hex(), self.circle.hex(), self.arc.hex(), self.pline.hex(), self.ellipse.hex(), self.spline.hex()]
     }
 }
 
@@ -45,33 +38,13 @@ fn setup_fixtures() -> (Session, Fixtures) {
     let doc = s.doc_mut().unwrap();
 
     let h_line = doc.new_handle();
-    let line = Entity::new(
-        h_line,
-        EntityKind::Line(Line {
-            a: Vec3::new(0.0, 0.0, 5.0),
-            b: Vec3::new(4.0, 0.0, 5.0),
-        }),
-    );
+    let line = Entity::new(h_line, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 5.0), b: Vec3::new(4.0, 0.0, 5.0) }));
 
     let h_circle = doc.new_handle();
-    let circle = Entity::new(
-        h_circle,
-        EntityKind::Circle(Circle {
-            center: Vec3::new(2.0, 2.0, 5.0),
-            radius: 3.0,
-        }),
-    );
+    let circle = Entity::new(h_circle, EntityKind::Circle(Circle { center: Vec3::new(2.0, 2.0, 5.0), radius: 3.0 }));
 
     let h_arc = doc.new_handle();
-    let arc = Entity::new(
-        h_arc,
-        EntityKind::Arc(Arc {
-            center: Vec3::new(5.0, 1.0, 5.0),
-            radius: 2.0,
-            start: 0.0,
-            end: FRAC_PI_2,
-        }),
-    );
+    let arc = Entity::new(h_arc, EntityKind::Arc(Arc { center: Vec3::new(5.0, 1.0, 5.0), radius: 2.0, start: 0.0, end: FRAC_PI_2 }));
 
     let h_pline = doc.new_handle();
     let pline = Entity::new(
@@ -102,15 +75,7 @@ fn setup_fixtures() -> (Session, Fixtures) {
     );
 
     let h_spline = doc.new_handle();
-    let mut sp = Spline::from_control(
-        vec![
-            Vec2::new(0.0, 0.0),
-            Vec2::new(1.0, 2.0),
-            Vec2::new(3.0, 2.0),
-            Vec2::new(4.0, 0.0),
-        ],
-        3,
-    );
+    let mut sp = Spline::from_control(vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0), Vec2::new(3.0, 2.0), Vec2::new(4.0, 0.0)], 3);
     sp.weights = vec![1.0, 1.5, 1.5, 1.0];
     sp.closed = true;
     let spline = Entity::new(h_spline, EntityKind::Spline(sp));
@@ -123,17 +88,7 @@ fn setup_fixtures() -> (Session, Fixtures) {
     st.push(ellipse);
     st.push(spline);
 
-    (
-        s,
-        Fixtures {
-            line: h_line,
-            circle: h_circle,
-            arc: h_arc,
-            pline: h_pline,
-            ellipse: h_ellipse,
-            spline: h_spline,
-        },
-    )
+    (s, Fixtures { line: h_line, circle: h_circle, arc: h_arc, pline: h_pline, ellipse: h_ellipse, spline: h_spline })
 }
 
 #[test]

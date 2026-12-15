@@ -680,11 +680,7 @@ fn vertical_ucs_ellipse_and_spline_bounds_and_properties() {
         "execute",
         json!({"command": "ucs", "params": {"option": "3point", "origin": [500, 0, 0], "x_axis": [500, 0, -1], "y_pt": [500, 1, 0]}}),
     );
-    let el = tool(
-        &mut s,
-        "execute",
-        json!({"command": "ellipse", "params": {"center": [-40, 50, 5], "major": [20, 0, 0], "ratio": 0.5}}),
-    );
+    let el = tool(&mut s, "execute", json!({"command": "ellipse", "params": {"center": [-40, 50, 5], "major": [20, 0, 0], "ratio": 0.5}}));
     let el_handle = el["handle"].as_str().unwrap().to_string();
 
     let sp = tool(
