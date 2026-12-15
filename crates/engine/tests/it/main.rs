@@ -106,6 +106,7 @@ mod qdim_modes;
 mod query_entities;
 mod quickcalc;
 mod recent_commands;
+mod rectang_elevation;
 mod rectang_ortho;
 mod refedit;
 mod region;

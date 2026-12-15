@@ -1638,7 +1638,8 @@ fn rect_kind_ucs(
 /// Draws a rectangle from the JSON form: `p1` is a corner, or the centre when `center` is
 /// true, and the size comes from `p2`, `dimensions` or `area` plus `length`/`breadth`.
 pub(crate) fn run_rectang2(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = point_req("rectang", p, "p1")?;
+    let a3 = point3_req("rectang", p, "p1")?;
+    let a = a3.xy();
     // Centre mode: `p1` is the rectangle's centre, so the rectangle spans it evenly.
     let centered = bool_or(p, "center", false);
     let rot = f64_or(p, "rotation", 0.0).to_radians();
@@ -1683,7 +1684,8 @@ pub(crate) fn run_rectang2(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("rectang", "rectangle has no area"));
     }
     let first = if centered { a - Vec2::new(w / 2.0, h / 2.0).rotate(rot) } else { a };
-    let (k, normal) = rect_kind_ucs(&s.ucs(), first, w, h, rot, fillet, ch, width, f64_or(p, "elevation", 0.0));
+    let elevation = p.get("elevation").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(a3.z);
+    let (k, normal) = rect_kind_ucs(&s.ucs(), first, w, h, rot, fillet, ch, width, elevation);
     let hd = s.add_entity_with_extrusion(k, normal)?;
     let th = f64_or(p, "thickness", 0.0);
     if th != 0.0 {
@@ -1720,6 +1722,7 @@ pub(crate) struct RectM2 {
     chamfer: (f64, f64),
     width: f64,
     elevation: f64,
+    elevation_explicit: bool,
     thickness: f64,
     rotation: f64,
     dims: Option<(f64, f64)>,
@@ -1824,7 +1827,10 @@ impl Interactive for RectM2 {
                 RAsk::Chamfer2 => self.chamfer.1 = val(&i, self.chamfer.1)?.max(0.0),
                 RAsk::Fillet => self.fillet = val(&i, self.fillet)?.max(0.0),
                 RAsk::Width => self.width = val(&i, self.width)?.max(0.0),
-                RAsk::Elevation => self.elevation = val(&i, self.elevation)?,
+                RAsk::Elevation => {
+                    self.elevation = val(&i, self.elevation)?;
+                    self.elevation_explicit = true;
+                }
                 RAsk::Thickness => self.thickness = val(&i, self.thickness)?,
                 RAsk::Area => {
                     let v = val(&i, if self.area > 0.0 { self.area } else { 100.0 })?;
@@ -1910,10 +1916,14 @@ impl Interactive for RectM2 {
                 }
             },
             Input::Point3(p3) => {
-                let p = s.ucs().to_local(p3).xy();
+                let p_local = s.ucs().to_local(p3);
+                let p = p_local.xy();
                 match self.first {
                     None => {
                         self.first = Some(p);
+                        if !self.elevation_explicit {
+                            self.elevation = p_local.z;
+                        }
                         Ok(Step::Continue)
                     }
                     Some(_) => {
