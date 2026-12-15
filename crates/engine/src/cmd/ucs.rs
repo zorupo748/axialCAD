@@ -1867,10 +1867,7 @@ mod tests {
 
         let _ = s.cmdline("1,0,0");
         assert!(s.prompting());
-        assert_eq!(
-            s.current_prompt().expect("xy-plane prompt").message,
-            "Specify point on the XY plane with positive Y value:"
-        );
+        assert_eq!(s.current_prompt().expect("xy-plane prompt").message, "Specify point on the XY plane with positive Y value:");
 
         let _ = s.cmdline("0,1,0");
         assert!(!s.prompting());
@@ -1880,8 +1877,7 @@ mod tests {
     #[test]
     fn scp_still_accepts_world_keyword() {
         let mut s = Session::new();
-        s.execute("ucs.3point", &json!({ "origin": [5.0, 0.0, 0.0], "x_axis": [6.0, 0.0, 0.0], "y_pt": [5.0, 0.0, 1.0] }))
-            .expect("set custom ucs");
+        s.execute("ucs.3point", &json!({ "origin": [5.0, 0.0, 0.0], "x_axis": [6.0, 0.0, 0.0], "y_pt": [5.0, 0.0, 1.0] })).expect("set custom ucs");
         assert!(!s.ucs().is_world());
 
         let _ = s.cmdline("scp");

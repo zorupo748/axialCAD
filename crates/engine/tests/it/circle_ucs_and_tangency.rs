@@ -176,7 +176,8 @@ fn circle_3p_with_distinct_z_computes_true_3d_circle() {
     let p2 = Vec3::new(310.0, 100.0, 30.0);
     let p3 = Vec3::new(300.0, 110.0, 40.0);
 
-    let res = s.execute("circle.3p", &json!({ "p1": [300.0, 100.0, 20.0], "p2": [310.0, 100.0, 30.0], "p3": [300.0, 110.0, 40.0] })).expect("circle.3p 3D");
+    let res =
+        s.execute("circle.3p", &json!({ "p1": [300.0, 100.0, 20.0], "p2": [310.0, 100.0, 30.0], "p3": [300.0, 110.0, 40.0] })).expect("circle.3p 3D");
     let e = s.doc().unwrap().entity(handle_of(&res)).unwrap();
     let EntityKind::Circle(ref c) = e.kind else {
         panic!("expected Circle");
