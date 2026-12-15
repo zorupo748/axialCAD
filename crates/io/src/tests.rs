@@ -2798,8 +2798,7 @@ fn mirrored_ellipse_dxf_dwg_persistence_oracle() {
     let major = Vec3::new(6.0, 8.0, 0.0);
     let ratio = 0.5;
     let extrusion = Vec3::new(0.0, 0.0, -1.0);
-    let mut common = Common::default();
-    common.extrusion = extrusion;
+    let common = Common { extrusion, ..Common::default() };
 
     d.add(&Space::Model, common, EntityKind::Ellipse(Ellipse { center, major, ratio, start: 0.0, end: std::f64::consts::FRAC_PI_2 })).unwrap();
 
@@ -2809,7 +2808,7 @@ fn mirrored_ellipse_dxf_dwg_persistence_oracle() {
         let back = read(&bytes, filename).unwrap();
         let ent = back.model.iter().find(|e| matches!(e.kind, EntityKind::Ellipse(_))).expect(filename);
         assert!(ent.common.extrusion.near(extrusion, 1e-6), "{filename}: extrusion {:?}", ent.common.extrusion);
-        let EntityKind::Ellipse(el) = &ent.kind else { unreachable!() };
+        let EntityKind::Ellipse(el) = &ent.kind else { panic!("expected Ellipse") };
         assert!(el.center.near(center, 1e-6), "{filename}: center {:?}", el.center);
         assert!(el.major.near(major, 1e-6), "{filename}: major {:?}", el.major);
         assert!((el.ratio - ratio).abs() < 1e-6, "{filename}: ratio {}", el.ratio);
