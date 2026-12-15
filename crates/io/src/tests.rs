@@ -2801,18 +2801,7 @@ fn mirrored_ellipse_dxf_dwg_persistence_oracle() {
     let mut common = Common::default();
     common.extrusion = extrusion;
 
-    d.add(
-        &Space::Model,
-        common,
-        EntityKind::Ellipse(Ellipse {
-            center,
-            major,
-            ratio,
-            start: 0.0,
-            end: std::f64::consts::FRAC_PI_2,
-        }),
-    )
-    .unwrap();
+    d.add(&Space::Model, common, EntityKind::Ellipse(Ellipse { center, major, ratio, start: 0.0, end: std::f64::consts::FRAC_PI_2 })).unwrap();
 
     let expected_x_max = 1.0 + 6.0_f64.hypot(4.0);
     for filename in ["mirrored_ellipse.dxf", "mirrored_ellipse.dwg"] {
