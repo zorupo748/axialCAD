@@ -2164,7 +2164,16 @@ pub(crate) fn fillet_lines(
     let d = s.doc()?;
     let e1 = d.entity(h1).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
     let e2 = d.entity(h2).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
-    let (Some(l1_3d), Some(l2_3d)) = (match &e1.kind { EntityKind::Line(l) => Some(l), _ => None }, match &e2.kind { EntityKind::Line(l) => Some(l), _ => None }) else {
+    let (Some(l1_3d), Some(l2_3d)) = (
+        match &e1.kind {
+            EntityKind::Line(l) => Some(l),
+            _ => None,
+        },
+        match &e2.kind {
+            EntityKind::Line(l) => Some(l),
+            _ => None,
+        },
+    ) else {
         if chamfer.is_none() {
             return super::modify2::fillet_curves(s, h1, p1, h2, p2, radius);
         }

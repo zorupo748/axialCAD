@@ -39,9 +39,7 @@ fn cone_section_and_development_synthetic_exercise() {
     s.set_ucs(UcsFrame::new(origin, x_dir, y_dir, z_dir)).unwrap();
 
     // Construct an ellipse in the tilted cutting plane (synthetic section curve).
-    let el = s
-        .execute("ellipse", &json!({ "center": [0.0, 0.0, 0.0], "major": [12.0, 0.0, 0.0], "ratio": 0.75 }))
-        .unwrap();
+    let el = s.execute("ellipse", &json!({ "center": [0.0, 0.0, 0.0], "major": [12.0, 0.0, 0.0], "ratio": 0.75 })).unwrap();
     let eh = cadcraft_engine::doc::Handle::parse_hex(el["handle"].as_str().unwrap()).unwrap();
     let e_ent = s.doc().unwrap().entity(eh).unwrap();
     let EntityKind::Ellipse(ell) = &e_ent.kind else { panic!("expected Ellipse") };
@@ -94,9 +92,7 @@ fn spatial_projections_xy_xz_yz_synthetic_exercise() {
 
     // Copy 3D segment using 3D displacement.
     s.set_ucs(UcsFrame::world()).unwrap();
-    let cp = s
-        .execute("copy", &json!({ "handles": [ab["handles"][0]], "delta": [0.0, 0.0, 25.0] }))
-        .unwrap();
+    let cp = s.execute("copy", &json!({ "handles": [ab["handles"][0]], "delta": [0.0, 0.0, 25.0] })).unwrap();
     let ch = cadcraft_engine::doc::Handle::parse_hex(cp["handles"][0].as_str().unwrap()).unwrap();
     let EntityKind::Line(l) = &s.doc().unwrap().entity(ch).unwrap().kind else { panic!("expected Line") };
     assert_near(l.a.z, 40.0, "copied 3D line a.z");
