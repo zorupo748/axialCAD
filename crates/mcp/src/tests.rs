@@ -652,7 +652,11 @@ fn render_metadata_resilience() {
 #[test]
 fn mcp_ucs_circle_bounds_extents_and_window_query() {
     let mut s = Server::new(Box::new(Headless::default()));
-    tool(&mut s, "execute", json!({"command": "ucs", "params": {"option": "3point", "origin": [500, 0, 0], "x_axis": [500, 0, -1], "y_pt": [500, 1, 0]}}));
+    tool(
+        &mut s,
+        "execute",
+        json!({"command": "ucs", "params": {"option": "3point", "origin": [500, 0, 0], "x_axis": [500, 0, -1], "y_pt": [500, 1, 0]}}),
+    );
     let created = tool(&mut s, "execute", json!({"command": "circle", "params": {"center": [-32, 182], "radius": 2}}));
     let handle = created["handle"].as_str().unwrap().to_string();
     tool(&mut s, "execute", json!({"command": "ucs", "params": {"option": "world"}}));

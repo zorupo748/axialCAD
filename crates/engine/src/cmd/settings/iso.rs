@@ -1,7 +1,7 @@
 //! Isometric drafting commands: ISODRAFT (isometric snap style on with a plane, or back to
 //! orthographic), ISOPLANE (the current plane; F5 cycles it) and ELLIPSE's Isocircle option.
 
-use crate::cmd::{point3_param, point_param};
+use crate::cmd::{point_param, point3_param};
 use cadcraft_geom::{Ellipse, Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -120,7 +120,9 @@ impl Interactive for IsoplaneM {
 /// (default: the current isometric plane).
 pub(crate) fn run_isocircle(s: &mut Session, p: &Value) -> Result<Value> {
     let c = p.get("isocircle").ok_or_else(|| bad("ellipse", "`isocircle` is required"))?;
-    let center = point3_param(c, "center").or_else(|| point_param(c, "center").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad("ellipse", "`center` is required"))?;
+    let center = point3_param(c, "center")
+        .or_else(|| point_param(c, "center").map(|q| Vec3::new(q.x, q.y, 0.0)))
+        .ok_or_else(|| bad("ellipse", "`center` is required"))?;
     let r = match c.get("diameter") {
         Some(_) => f64_req("ellipse", c, "diameter")? / 2.0,
         None => f64_req("ellipse", c, "radius")?,

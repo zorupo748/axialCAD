@@ -569,7 +569,10 @@ mod tests {
         let mut pl = Entity::new(
             crate::Handle(3),
             EntityKind::LwPolyline(LwPolyline {
-                vertices: vec![cadcraft_geom::PolyVertex { p: Vec2::new(0.0, 0.0), ..Default::default() }, cadcraft_geom::PolyVertex { p: Vec2::new(4.0, 3.0), ..Default::default() }],
+                vertices: vec![
+                    cadcraft_geom::PolyVertex { p: Vec2::new(0.0, 0.0), ..Default::default() },
+                    cadcraft_geom::PolyVertex { p: Vec2::new(4.0, 3.0), ..Default::default() },
+                ],
                 closed: false,
                 const_width: 0.0,
                 elevation: 10.0,

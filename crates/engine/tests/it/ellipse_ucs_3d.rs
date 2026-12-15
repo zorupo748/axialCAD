@@ -77,22 +77,14 @@ fn ellipse_axis_and_arc_ucs_3d() {
     set_ucs_tilted(&mut s);
     let ucs = s.ucs();
 
-    s.execute(
-        "ellipse.axis",
-        &json!({ "p1": [-4.0, 0.0, 2.5], "p2": [4.0, 0.0, 2.5], "p3": [0.0, 2.0, 2.5] }),
-    )
-    .unwrap();
+    s.execute("ellipse.axis", &json!({ "p1": [-4.0, 0.0, 2.5], "p2": [4.0, 0.0, 2.5], "p3": [0.0, 2.0, 2.5] })).unwrap();
     let (el, ext) = last_ellipse(&s);
     assert_vec3_near(ext, ucs.z_axis, "ellipse.axis tilted extrusion");
     assert_vec3_near(el.center, ucs.to_world(Vec3::new(0.0, 0.0, 2.5)), "ellipse.axis center");
     assert_vec3_near(el.major, ucs.x_axis * 4.0, "ellipse.axis major");
     assert!((el.ratio - 0.5).abs() < 1e-9);
 
-    s.execute(
-        "ellipse.arc",
-        &json!({ "center": [1.0, 1.0, 3.0], "major": [5.0, 0.0, 0.0], "ratio": 0.4, "start": 0.0, "end": 90.0 }),
-    )
-    .unwrap();
+    s.execute("ellipse.arc", &json!({ "center": [1.0, 1.0, 3.0], "major": [5.0, 0.0, 0.0], "ratio": 0.4, "start": 0.0, "end": 90.0 })).unwrap();
     let (el, ext) = last_ellipse(&s);
     assert_vec3_near(ext, ucs.z_axis, "ellipse.arc tilted extrusion");
     assert_vec3_near(el.center, ucs.to_world(Vec3::new(1.0, 1.0, 3.0)), "ellipse.arc center");

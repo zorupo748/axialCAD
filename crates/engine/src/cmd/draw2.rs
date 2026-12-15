@@ -1014,7 +1014,9 @@ fn run_ellipse_axis(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_ellipse_arc(s: &mut Session, p: &Value) -> Result<Value> {
     let (mut e, z) = if let Some(c) = point3_param(p, "center").or_else(|| point_param(p, "center").map(|q| Vec3::new(q.x, q.y, 0.0))) {
-        let m = point3_param(p, "major").or_else(|| point_param(p, "major").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad("ellipse.arc", "`major` is required"))?;
+        let m = point3_param(p, "major")
+            .or_else(|| point_param(p, "major").map(|q| Vec3::new(q.x, q.y, 0.0)))
+            .ok_or_else(|| bad("ellipse.arc", "`major` is required"))?;
         if m.z.abs() > 1e-6 {
             return Err(bad("ellipse.arc", "major axis must lie in the active UCS plane"));
         }

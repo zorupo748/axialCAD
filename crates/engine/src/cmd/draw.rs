@@ -341,8 +341,12 @@ fn run_ellipse(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("isocircle").is_some() {
         return super::settings::iso::run_isocircle(s, p);
     }
-    let c = point3_param(p, "center").or_else(|| point_param(p, "center").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad("ellipse", "`center` is required"))?;
-    let m = point3_param(p, "major").or_else(|| point_param(p, "major").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad("ellipse", "`major` is required"))?;
+    let c = point3_param(p, "center")
+        .or_else(|| point_param(p, "center").map(|q| Vec3::new(q.x, q.y, 0.0)))
+        .ok_or_else(|| bad("ellipse", "`center` is required"))?;
+    let m = point3_param(p, "major")
+        .or_else(|| point_param(p, "major").map(|q| Vec3::new(q.x, q.y, 0.0)))
+        .ok_or_else(|| bad("ellipse", "`major` is required"))?;
     if m.z.abs() > 1e-6 {
         return Err(bad("ellipse", "major axis must lie in the active UCS plane"));
     }
@@ -1611,8 +1615,13 @@ impl Interactive for EllipseM {
             (false, 1) => Prompt::new("Specify other endpoint of axis", Accept::POINT).base3_opt(first3).base_opt(first2),
             (true, 0) => Prompt::new("Specify center of ellipse", Accept::POINT),
             (true, 1) => Prompt::new("Specify endpoint of axis", Accept::POINT).base3_opt(first3).base_opt(first2),
-            _ if self.rotation => Prompt::new("Specify rotation around major axis", Accept::POINT_OR_NUMBER).base3_opt(axis_center.map(|x| x.0)).base_opt(axis_center.map(|x| x.1)),
-            _ => Prompt::new("Specify distance to other axis", Accept::POINT_OR_NUMBER).kw(&["Rotation"]).base3_opt(axis_center.map(|x| x.0)).base_opt(axis_center.map(|x| x.1)),
+            _ if self.rotation => Prompt::new("Specify rotation around major axis", Accept::POINT_OR_NUMBER)
+                .base3_opt(axis_center.map(|x| x.0))
+                .base_opt(axis_center.map(|x| x.1)),
+            _ => Prompt::new("Specify distance to other axis", Accept::POINT_OR_NUMBER)
+                .kw(&["Rotation"])
+                .base3_opt(axis_center.map(|x| x.0))
+                .base_opt(axis_center.map(|x| x.1)),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

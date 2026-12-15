@@ -3,15 +3,14 @@
 //! and DXF/DWG roundtrip.
 
 use cadcraft_doc::{EntityKind, Space, entity_bounds};
+use cadcraft_engine::Session;
 use cadcraft_engine::select;
 use cadcraft_engine::snap::{self, mode};
-use cadcraft_engine::Session;
 use cadcraft_geom::{Bounds2, Vec2, Vec3};
 use serde_json::json;
 
 fn snap_at(s: &Session, p: Vec2, modes: u32) -> Option<(Vec2, u32)> {
-    snap::osnap(s.doc().unwrap(), &Space::Model, p + Vec2::new(0.02, -0.015), 0.25, modes, None, false)
-        .map(|h| (h.point, h.mode))
+    snap::osnap(s.doc().unwrap(), &Space::Model, p + Vec2::new(0.02, -0.015), 0.25, modes, None, false).map(|h| (h.point, h.mode))
 }
 
 #[test]
@@ -78,17 +77,11 @@ fn ellipse_selection_window_crossing_and_cursor() {
     let half_y = ((a * phi.sin()).powi(2) + (b * phi.cos()).powi(2)).sqrt();
 
     // Tightly enclosing window selects it.
-    let tight = Bounds2::new(
-        Vec2::new(cx - half_x - 0.01, cy - half_y - 0.01),
-        Vec2::new(cx + half_x + 0.01, cy + half_y + 0.01),
-    );
+    let tight = Bounds2::new(Vec2::new(cx - half_x - 0.01, cy - half_y - 0.01), Vec2::new(cx + half_x + 0.01, cy + half_y + 0.01));
     assert_eq!(select::select_window(d, &Space::Model, tight, false).len(), 1);
 
     // Clipping right edge by 0.05 fails Window, succeeds Crossing.
-    let clipped = Bounds2::new(
-        Vec2::new(cx - half_x - 0.01, cy - half_y - 0.01),
-        Vec2::new(cx + half_x - 0.05, cy + half_y + 0.01),
-    );
+    let clipped = Bounds2::new(Vec2::new(cx - half_x - 0.01, cy - half_y - 0.01), Vec2::new(cx + half_x - 0.05, cy + half_y + 0.01));
     assert_eq!(select::select_window(d, &Space::Model, clipped, false).len(), 0);
     assert_eq!(select::select_window(d, &Space::Model, clipped, true).len(), 1);
 
