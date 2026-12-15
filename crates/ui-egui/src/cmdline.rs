@@ -652,10 +652,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
         let active_idx = app.cmd.sug_index.min(sug.len() - 1);
         let rh = 20.0;
         let lr = Rect::from_min_size(
-            pos2(
-                bar.left() + 24.0,
-                bar.top() - 6.0 - rh * sug.len() as f32 - (if lines.is_empty() { 0.0 } else { 16.0 * lines.len() as f32 + 6.0 }),
-            ),
+            pos2(bar.left() + 24.0, bar.top() - 6.0 - rh * sug.len() as f32 - (if lines.is_empty() { 0.0 } else { 16.0 * lines.len() as f32 + 6.0 })),
             vec2((bar.width() - 24.0).max(0.0), rh * sug.len() as f32),
         );
         p.rect_filled(lr, 3.0, t.list_bg);
@@ -1005,13 +1002,7 @@ mod autocomplete_tests {
     fn send_key(app: &mut CadApp, key: Key) {
         let ctx = egui::Context::default();
         let mut raw = egui::RawInput::default();
-        raw.events.push(egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        });
+        raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
         let mut out = ctx.run_ui(raw, |_| {
             keyboard(app, &ctx);
         });
@@ -1054,6 +1045,41 @@ mod autocomplete_tests {
         assert!(open_suggestions(&app).is_empty());
 
         send_key(&mut app, Key::ArrowUp);
+        assert_eq!(app.cmd.buffer, "CIRCLE");
+    }
+
+    #[test]
+    fn scp_enter_starts_3point_ucs_supports_world_keyword_and_escape_cancels() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.cmdline("SCP");
+        assert!(app.session.prompting(), "SCP should start 3-point UCS prompt");
+
+        app.cmdline("World");
+        assert!(!app.session.prompting(), "World keyword should complete UCS command");
+
+        app.cmdline("SCP");
+        assert!(app.session.prompting());
+        send_key(&mut app, Key::Escape);
+        assert!(!app.session.prompting(), "Escape should cancel active 3-point UCS prompt");
+    }
+
+    #[test]
+    fn autocomplete_escape_preserves_up_and_down_history() {
+        let mut app = CadApp::new(cadcraft_engine::Session::empty(), crate::Services::default());
+        app.cmd.history = vec!["LINE".to_string(), "CIRCLE".to_string()];
+        app.cmd.buffer = "rec".to_string();
+        assert!(!open_suggestions(&app).is_empty());
+
+        send_key(&mut app, Key::Escape);
+        assert!(app.cmd.sug_closed);
+        assert_eq!(app.cmd.buffer, "rec");
+        assert!(!app.session.prompting());
+
+        send_key(&mut app, Key::ArrowUp);
+        assert_eq!(app.cmd.buffer, "CIRCLE");
+        send_key(&mut app, Key::ArrowUp);
+        assert_eq!(app.cmd.buffer, "LINE");
+        send_key(&mut app, Key::ArrowDown);
         assert_eq!(app.cmd.buffer, "CIRCLE");
     }
 
