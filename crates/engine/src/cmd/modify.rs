@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::helpers::*;
 use super::machines::{SelOutcome, SelectPhase, number};
 use super::trimextend::{self, TrimM};
-use super::{CommandSpec, bad, bool_or, f64_or, f64_req, point_param, point_req, points_param, str_param, targets};
+use super::{CommandSpec, bad, bool_or, f64_or, f64_req, point3_param, point_param, point_req, points_param, str_param, targets};
 use crate::select::{SelectKind, SelectMode};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -501,19 +501,23 @@ fn run_erase(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "erased": n }))
 }
 
-fn delta_of(cmd: &str, p: &Value) -> Result<Vec2> {
-    if let Some(d) = point_param(p, "delta") {
+fn point3_or_2(p: &Value, key: &str) -> Option<Vec3> {
+    point3_param(p, key).or_else(|| point_param(p, key).map(|q| q.to3(0.0)))
+}
+
+fn delta_of(cmd: &str, p: &Value) -> Result<Vec3> {
+    if let Some(d) = point3_or_2(p, "delta") {
         return Ok(d);
     }
-    let a = point_req(cmd, p, "from")?;
-    let b = point_req(cmd, p, "to")?;
+    let a = point3_or_2(p, "from").ok_or_else(|| bad(cmd, "`from` ([x, y] or [x, y, z]) is required"))?;
+    let b = point3_or_2(p, "to").ok_or_else(|| bad(cmd, "`to` ([x, y] or [x, y, z]) is required"))?;
     Ok(b - a)
 }
 
 fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let d = delta_of("move", p)?;
-    let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
+    let moved = translate_entities_3d(s, &hs, d, false)?;
     Ok(json!({ "moved": moved.len() }))
 }
 
@@ -523,7 +527,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let n = p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 10_000);
     let mut out = Vec::new();
     for k in 1..=n {
-        out.extend(transform_entities(s, &hs, &Mat3::translate(d * k as f64), true)?.into_iter().map(|h| h.hex()));
+        out.extend(translate_entities_3d(s, &hs, d * k as f64, true)?.into_iter().map(|h| h.hex()));
     }
     Ok(json!({ "handles": out }))
 }
@@ -593,12 +597,11 @@ fn add_mline_vertex_hits(d: &cadcraft_doc::Drawing, space: &cadcraft_doc::Space,
 }
 
 /// Move the vertices of `e` that lie inside any of the areas `wins` by `d` (STRETCH).
-fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
+fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec3) {
     let inside = |p: Vec2| wins.iter().any(|a| a.contains(p));
     let mv = |p: &mut cadcraft_geom::Vec3| {
         if inside(p.xy()) {
-            p.x += d.x;
-            p.y += d.y;
+            *p = *p + d;
         }
     };
     match &mut e.kind {
@@ -609,7 +612,7 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
         EntityKind::LwPolyline(pl) => {
             for v in &mut pl.vertices {
                 if inside(v.p) {
-                    v.p += d;
+                    v.p += d.xy();
                 }
             }
         }
@@ -617,8 +620,7 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
         EntityKind::Arc(a) => {
             // Arcs keep their shape: move when the centre is inside.
             if inside(a.center.xy()) {
-                a.center.x += d.x;
-                a.center.y += d.y;
+                a.center = a.center + d;
             }
         }
         EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(mv),
@@ -631,7 +633,7 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
         k => {
             let g = k.grips();
             if g.first().is_some_and(|p| inside(*p)) {
-                k.transform(&Mat3::translate(d));
+                k.translate_3d(d);
             }
         }
     }
@@ -650,7 +652,7 @@ fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     // A fence marks no area: the objects it crosses move whole.
     if let Some(fence) = listed("fence", 2)? {
         let hs = crate::select::select_fence(s.doc()?, &space, &fence);
-        let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
+        let moved = translate_entities_3d(s, &hs, d, false)?;
         return Ok(json!({ "stretched": moved.len() }));
     }
     let (mut hs, area) = if let Some(poly) = listed("polygon", 3)? {
@@ -852,7 +854,7 @@ impl StretchM {
         for h in self.objs.iter().filter(|h| !self.whole.contains(h)) {
             let locked = doc.entity(*h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
             if !locked {
-                doc.modify_entity(*h, |e| stretch_entity(e, &self.windows, d))?;
+                doc.modify_entity(*h, |e| stretch_entity(e, &self.windows, d.to3(0.0)))?;
             }
         }
         s.set_selection(Vec::new());
@@ -941,7 +943,7 @@ impl Interactive for StretchM {
                         if self.whole.contains(&e.handle) {
                             e.kind.transform(&m);
                         } else {
-                            stretch_entity(&mut e, &self.windows, delta);
+                            stretch_entity(&mut e, &self.windows, delta.to3(0.0));
                         }
                         e.kind
                     })

@@ -1039,13 +1039,26 @@ pub(crate) fn align_matrix(s1: Vec2, d1: Vec2, pair2: Option<(Vec2, Vec2)>, scal
     m
 }
 
+fn point3_or_2(p: &Value, key: &str) -> Option<cadcraft_geom::Vec3> {
+    point3_param(p, key).or_else(|| point_param(p, key).map(|q| q.to3(0.0)))
+}
+
 fn run_align(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let s1 = point_req("align", p, "s1")?;
-    let d1 = point_req("align", p, "d1")?;
-    let pair2 = point_param(p, "s2").zip(point_param(p, "d2"));
-    let m = align_matrix(s1, d1, pair2, bool_or(p, "scale", false));
-    let r = super::modify::transform_entities(s, &hs, &m, false)?;
+    let s1 = point3_or_2(p, "s1").ok_or_else(|| bad("align", "`s1` ([x, y] or [x, y, z]) is required"))?;
+    let d1 = point3_or_2(p, "d1").ok_or_else(|| bad("align", "`d1` ([x, y] or [x, y, z]) is required"))?;
+    let pair2 = point3_or_2(p, "s2").zip(point3_or_2(p, "d2"));
+    let r = if let Some((s2, d2)) = pair2 {
+        let m = align_matrix(s1.xy(), d1.xy(), Some((s2.xy(), d2.xy())), bool_or(p, "scale", false));
+        let moved = super::modify::transform_entities(s, &hs, &m, false)?;
+        let dz = d1.z - s1.z;
+        if dz.abs() > 1e-12 {
+            super::modify::translate_entities_3d(s, &hs, cadcraft_geom::Vec3::new(0.0, 0.0, dz), false)?;
+        }
+        moved
+    } else {
+        super::modify::translate_entities_3d(s, &hs, d1 - s1, false)?
+    };
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 

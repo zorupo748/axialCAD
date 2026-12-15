@@ -427,3 +427,79 @@ fn arbitrary_ucs_move_does_not_double_transform() {
         _ => panic!("expected line"),
     }
 }
+
+#[test]
+fn mcp_repro_move_3d_delta_preserves_z() {
+    let mut s = Session::new();
+    let res = s.execute("line", &json!({ "points": [[20.0, 20.0, 40.0], [50.0, 20.0, 60.0]] })).unwrap();
+    let h = Handle::parse_hex(res["handles"][0].as_str().unwrap()).unwrap();
+    s.execute("move", &json!({ "handles": [h.hex()], "delta": [10.0, 15.0, 20.0] })).unwrap();
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Line(l) => {
+            assert!(approx3(l.a, Vec3::new(30.0, 35.0, 60.0)), "l.a = {:?}", l.a);
+            assert!(approx3(l.b, Vec3::new(60.0, 35.0, 80.0)), "l.b = {:?}", l.b);
+        }
+        _ => panic!("expected line"),
+    }
+}
+
+#[test]
+fn mcp_repro_copy_3d_delta_preserves_z() {
+    let mut s = Session::new();
+    let res = s.execute("line", &json!({ "points": [[20.0, 20.0, 40.0], [50.0, 20.0, 60.0]] })).unwrap();
+    let h = Handle::parse_hex(res["handles"][0].as_str().unwrap()).unwrap();
+    let cp = s.execute("copy", &json!({ "handles": [h.hex()], "delta": [0.0, 0.0, 30.0] })).unwrap();
+    let h_copy = Handle::parse_hex(cp["handles"][0].as_str().unwrap()).unwrap();
+    match &s.doc().unwrap().entity(h_copy).unwrap().kind {
+        EntityKind::Line(l) => {
+            assert!(approx3(l.a, Vec3::new(20.0, 20.0, 70.0)), "l.a = {:?}", l.a);
+            assert!(approx3(l.b, Vec3::new(50.0, 20.0, 90.0)), "l.b = {:?}", l.b);
+        }
+        _ => panic!("expected line"),
+    }
+}
+
+#[test]
+fn mcp_repro_align_3d_preserves_z() {
+    let mut s = Session::new();
+    let res = s.execute("line", &json!({ "points": [[20.0, 250.0, 40.0], [50.0, 250.0, 40.0]] })).unwrap();
+    let h = Handle::parse_hex(res["handles"][0].as_str().unwrap()).unwrap();
+    s.execute(
+        "align",
+        &json!({
+            "handles": [h.hex()],
+            "s1": [20.0, 250.0, 40.0],
+            "d1": [20.0, 260.0, 70.0]
+        }),
+    )
+    .unwrap();
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Line(l) => {
+            assert!(approx3(l.a, Vec3::new(20.0, 260.0, 70.0)), "l.a = {:?}", l.a);
+            assert!(approx3(l.b, Vec3::new(50.0, 260.0, 70.0)), "l.b = {:?}", l.b);
+        }
+        _ => panic!("expected line"),
+    }
+}
+
+#[test]
+fn mcp_repro_stretch_3d_delta_preserves_z() {
+    let mut s = Session::new();
+    let res = s.execute("line", &json!({ "points": [[80.0, 250.0, 40.0], [110.0, 250.0, 40.0]] })).unwrap();
+    let h = Handle::parse_hex(res["handles"][0].as_str().unwrap()).unwrap();
+    s.execute(
+        "stretch",
+        &json!({
+            "window": [[105.0, 245.0], [115.0, 255.0]],
+            "delta": [10.0, 5.0, 20.0]
+        }),
+    )
+    .unwrap();
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Line(l) => {
+            assert!(approx3(l.a, Vec3::new(80.0, 250.0, 40.0)), "l.a = {:?}", l.a);
+            assert!(approx3(l.b, Vec3::new(120.0, 255.0, 60.0)), "l.b = {:?}", l.b);
+        }
+        _ => panic!("expected line"),
+    }
+}
