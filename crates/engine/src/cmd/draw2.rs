@@ -333,7 +333,7 @@ impl Interactive for SeqM {
     fn name(&self) -> &'static str {
         self.v.name()
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         if let Some((st, _)) = self.cont {
             return Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT).base(st);
         }
@@ -498,7 +498,7 @@ impl Interactive for ArcContinueM {
         }
         Ok(Step::Continue)
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT).base_opt(self.from.map(|f| f.0))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -852,7 +852,7 @@ impl Interactive for DivideM {
     fn name(&self) -> &'static str {
         if self.measure { "MEASURE" } else { "DIVIDE" }
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         match self.phase {
             DivPhase::Object => Prompt::new(if self.measure { "Select object to measure" } else { "Select object to divide" }, Accept::POINT),
             DivPhase::Value => {
@@ -1092,7 +1092,7 @@ impl Interactive for RevcloudM {
         s.echo(format!("Minimum arc length: {0:.4}   Maximum arc length: {0:.4}   Style: Normal   Type: {t}", self.arc_len));
         Ok(Step::Continue)
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         if self.asking_arc {
             return Prompt::new("Specify minimum length of arc", Accept::NUMBER).default(format!("{:.4}", self.arc_len));
         }
@@ -1250,7 +1250,7 @@ impl Interactive for WipeoutM {
     fn name(&self) -> &'static str {
         "WIPEOUT"
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         match (self.phase, self.pts.len()) {
             (1, _) => Prompt::new("Select a closed polyline", Accept::POINT),
             (2, _) => Prompt::new("Erase polyline?", curves::KW).kw(&["Yes", "No"]).default("No"),
@@ -1774,7 +1774,7 @@ impl Interactive for RectM2 {
     }
     /// Asks for the pending option's value, or for the first and second points; in centre mode
     /// the first prompt asks for the centre instead of a corner.
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         let num = |m: &str, d: f64| Prompt::new(m, Accept::NUMBER).default(format!("{d:.4}"));
         if let Some(a) = self.asking {
             return match a {
@@ -1803,7 +1803,10 @@ impl Interactive for RectM2 {
                 let msg = if self.center { "Specify center point for rectangle" } else { "Specify first corner point" };
                 Prompt::new(msg, Accept::POINT).kw(&["Chamfer", "CEnter", "Elevation", "Fillet", "Thickness", "Width"])
             }
-            Some(p) => Prompt::new("Specify other corner point", Accept::POINT).kw(&["Area", "Dimensions", "Rotation"]).corner(p),
+            Some(p) => {
+                let pr = Prompt::new("Specify other corner point", Accept::POINT).kw(&["Area", "Dimensions", "Rotation"]).corner(p);
+                if self.elevation.abs() > 1e-12 { pr.base3(s.ucs().to_world(Vec3::new(p.x, p.y, self.elevation))) } else { pr }
+            }
         }
     }
     /// Consumes one input: option keywords (`Center` only switches the first point's meaning
@@ -2118,7 +2121,7 @@ impl Interactive for HelixM {
         s.echo(format!("Number of turns = {:.4}     Twist=CCW", self.turns()));
         Ok(Step::Continue)
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         match self.asking {
             1 => return Prompt::new("Enter number of turns", Accept::NUMBER).default(format!("{:.4}", self.turns())),
             2 => return Prompt::new("Enter twist direction of helix", curves::KW).kw(&["CW", "CCW"]).default("CCW"),
@@ -2274,7 +2277,7 @@ impl Interactive for SplineCvM {
         s.echo(format!("Current settings: Method=CV   Degree={}", self.degree.unwrap_or(3)));
         Ok(Step::Continue)
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         if self.asking_degree {
             return Prompt::new("Enter degree of spline", Accept::NUMBER).default(self.degree.unwrap_or(3).to_string());
         }
@@ -2427,7 +2430,7 @@ impl Interactive for CenterM {
         s.set_selection(Vec::new());
         Ok(Step::Continue)
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         match (self.mark, self.first) {
             (true, _) => Prompt::new("Select circle or arc to add center mark", Accept::POINT),
             (false, None) => Prompt::new("Select first line", Accept::POINT),

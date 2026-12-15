@@ -8709,6 +8709,66 @@ mod hatch_pick_tests {
     }
 
     #[test]
+    fn test_rectang_elevated_preview_and_commit_follow_cursor_in_isometric_view() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("view.swiso", &json!({})).unwrap();
+
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        let mut time = 0.0;
+        let mut frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            app.logic(&ctx);
+            let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+
+        frame(&mut app, Vec::new());
+
+        app.session.start("rectang").unwrap();
+        app.session.input(cadcraft_engine::Input::Point3(Vec3::new(0.0, 0.0, 100.0))).unwrap();
+
+        let xf = app.canvas.xf.expect("xf must be set");
+        let target3 = Vec3::new(50.0, 50.0, 100.0);
+        let screen_pos = xf.to_screen3(target3);
+        frame(&mut app, vec![egui::Event::PointerMoved(screen_pos)]);
+
+        let cursor2 = app.canvas.cursor.expect("cursor must be set");
+        assert!((cursor2.x - 50.0).abs() < 1e-3 && (cursor2.y - 50.0).abs() < 1e-3, "cursor2={cursor2:?}");
+
+        let preview = app.session.preview(cursor2);
+        assert_eq!(preview.len(), 1);
+        let cadcraft_doc::EntityKind::LwPolyline(prev_pl) = &preview[0].kind else {
+            panic!("expected LwPolyline preview");
+        };
+        assert!((prev_pl.elevation - 100.0).abs() < 1e-6);
+
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerButton { pos: screen_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton {
+                    pos: screen_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+
+        let ent = app.session.doc().unwrap().model.iter().last().expect("committed rectangle");
+        let cadcraft_doc::EntityKind::LwPolyline(pl) = &ent.kind else {
+            panic!("expected LwPolyline");
+        };
+        assert!((pl.elevation - 100.0).abs() < 1e-6);
+        assert_eq!(pl.vertices.len(), prev_pl.vertices.len());
+        for (a, b) in pl.vertices.iter().zip(prev_pl.vertices.iter()) {
+            assert!((a.p - b.p).len() < 1e-3, "committed {:?} != preview {:?}", a.p, b.p);
+        }
+    }
+
+    #[test]
     fn test_non_finite_point_rejected_without_creating_entity_or_advancing_base() {
         let mut app = CadApp::new(Session::new(), Services::default());
         app.session.execute("view.swiso", &json!({})).unwrap();
