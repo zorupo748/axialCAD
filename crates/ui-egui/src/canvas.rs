@@ -3051,7 +3051,7 @@ fn resolve_point_before_apparent_snap(
     let plane = if is_auto_oblique_line { cadcraft_geom::DrawingPlane::XY } else { app.session.drawing_plane() };
     let continuation_offset = if is_auto_oblique_line { 0.0 } else { app.session.drawing_plane_offset_for(prompt_base3) };
     let fixed_plane = prompt.and_then(|prompt| prompt.point_plane);
-    let shifted_ucs = if spatial && !is_world_ucs && !app.session.drawing_plane_offset_is_manual() {
+    let shifted_ucs = if (spatial || prompt_base3.is_some()) && !is_world_ucs && !app.session.drawing_plane_offset_is_manual() {
         prompt_base3.map(|base| cadcraft_geom::UcsFrame { origin: ucs.origin + ucs.z_axis * ucs.to_local(base).z, ..ucs })
     } else {
         None
@@ -3071,7 +3071,7 @@ fn resolve_point_before_apparent_snap(
         };
         let r2 = if spatial {
             pp.map_or(raw_world, Vec3::xy)
-        } else if line_prompt {
+        } else if line_prompt || prompt_base3.is_some() {
             pp.map_or(raw_world, |p| plane.coordinates(p))
         } else {
             raw_world
@@ -8766,6 +8766,70 @@ mod hatch_pick_tests {
         for (a, b) in pl.vertices.iter().zip(prev_pl.vertices.iter()) {
             assert!((a.p - b.p).len() < 1e-3, "committed {:?} != preview {:?}", a.p, b.p);
         }
+    }
+
+    #[test]
+    fn test_rectang_elevated_in_custom_ucs_projects_onto_elevated_ucs_plane() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("view.swiso", &json!({})).unwrap();
+        let a = std::f64::consts::FRAC_PI_4;
+        let x_axis = Vec3::new(a.cos(), a.sin(), 0.0);
+        let y_axis = Vec3::new(-a.sin(), a.cos(), 0.0);
+        let ucs = cadcraft_geom::UcsFrame::new(Vec3::new(10.0, 20.0, 30.0), x_axis, y_axis, Vec3::Z);
+        app.session.set_ucs(ucs).unwrap();
+
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        let mut time = 0.0;
+        let mut frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            app.logic(&ctx);
+            let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, Vec::new());
+
+        app.session.start("rectang").unwrap();
+        let p1_world = ucs.to_world(Vec3::new(0.0, 0.0, 50.0));
+        app.session.input(cadcraft_engine::Input::Point3(p1_world)).unwrap();
+
+        let xf = app.canvas.xf.expect("xf must be set");
+        let p2_world = ucs.to_world(Vec3::new(40.0, 25.0, 50.0));
+        let screen_pos = xf.to_screen3(p2_world);
+        frame(&mut app, vec![egui::Event::PointerMoved(screen_pos)]);
+
+        let cursor2 = app.canvas.cursor.expect("cursor must be set");
+        assert!((cursor2.x - 40.0).abs() < 1e-2 && (cursor2.y - 25.0).abs() < 1e-2, "cursor2={cursor2:?}");
+    }
+
+    #[test]
+    fn test_rectang_elevated_polar_tracking_uses_elevated_plane_in_isometric_view() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("view.swiso", &json!({})).unwrap();
+        app.session.execute("setvar", &json!({ "name": "POLARMODE", "value": 1 })).unwrap();
+
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        let mut time = 0.0;
+        let mut frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            app.logic(&ctx);
+            let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, Vec::new());
+
+        app.session.start("rectang").unwrap();
+        app.session.input(cadcraft_engine::Input::Point3(Vec3::new(0.0, 0.0, 100.0))).unwrap();
+
+        let xf = app.canvas.xf.expect("xf must be set");
+        let screen_pos = xf.to_screen3(Vec3::new(50.0, 50.0, 100.0));
+        frame(&mut app, vec![egui::Event::PointerMoved(screen_pos)]);
+
+        let cursor2 = app.canvas.cursor.expect("cursor must be set");
+        assert!((cursor2.x - 50.0).abs() < 1e-2 && (cursor2.y - 50.0).abs() < 1e-2, "cursor2={cursor2:?}");
     }
 
     #[test]
