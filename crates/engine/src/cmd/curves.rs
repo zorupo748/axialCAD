@@ -24,6 +24,79 @@ pub fn pick_at(s: &Session, p: Vec2) -> Option<Handle> {
     crate::select::pick(s.doc().ok()?, &space, p, pick_aperture(s))
 }
 
+/// 3D spatial pick in WCS: finds the closest curve (`Line`, `Ray`, `XLine`, `Circle`, `Arc`, `LwPolyline`)
+/// within `pick_aperture(s)` of `p_wcs`, avoiding WCS-XY collapse on vertical/tilted planes.
+pub fn pick_at_3d(s: &Session, p_wcs: Vec3) -> Option<Handle> {
+    let doc = s.doc().ok()?;
+    let space = s.space();
+    let tol = pick_aperture(s);
+    let mut best: Option<(f64, Handle)> = None;
+    let mut consider = |d: f64, h: Handle| {
+        if d <= tol && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, h));
+        }
+    };
+    for e in doc.entities_in(&space) {
+        match &e.kind {
+            EntityKind::Line(l) => {
+                let ab = l.b - l.a;
+                let len2 = ab.len_sq();
+                let t = if len2 > 1e-24 { ((p_wcs - l.a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                consider((l.a + ab * t).dist(p_wcs), e.handle);
+            }
+            EntityKind::Ray(r) => {
+                let d = r.dir.normalized();
+                let t = (p_wcs - r.base).dot(d).max(0.0);
+                consider((r.base + d * t).dist(p_wcs), e.handle);
+            }
+            EntityKind::XLine(x) => {
+                let d = x.dir.normalized();
+                let t = (p_wcs - x.base).dot(d);
+                consider((x.base + d * t).dist(p_wcs), e.handle);
+            }
+            EntityKind::Circle(c) => {
+                let n = e.common.extrusion.normalized();
+                let dz = (p_wcs - c.center).dot(n);
+                let in_plane = (p_wcs - c.center) - n * dz;
+                let dr = (in_plane.len() - c.radius).abs();
+                consider((dz * dz + dr * dr).sqrt(), e.handle);
+            }
+            EntityKind::Arc(a) => {
+                let n = e.common.extrusion.normalized();
+                let ocs_p = cadcraft_geom::Mat4::wcs_to_ocs(n, p_wcs);
+                let ocs_c = cadcraft_geom::Mat4::wcs_to_ocs(n, a.center);
+                let dz = ocs_p.z - ocs_c.z;
+                let ga = cadcraft_geom::Arc::new(ocs_c.xy(), a.radius, a.start_angle, a.end_angle);
+                let dr = ga.dist_to_point(ocs_p.xy());
+                consider((dz * dz + dr * dr).sqrt(), e.handle);
+            }
+            EntityKind::LwPolyline(pl) => {
+                let n = e.common.extrusion.normalized();
+                let ocs_p = cadcraft_geom::Mat4::wcs_to_ocs(n, p_wcs);
+                let dz = ocs_p.z - pl.elevation;
+                let mut min_2d = f64::INFINITY;
+                for i in 0..pl.vertices.len() {
+                    let j = (i + 1) % pl.vertices.len();
+                    if j == 0 && !pl.closed {
+                        break;
+                    }
+                    let a = pl.vertices[i].p;
+                    let b = pl.vertices[j].p;
+                    let ab = b - a;
+                    let len2 = ab.len_sq();
+                    let t = if len2 > 1e-24 { ((ocs_p.xy() - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                    min_2d = min_2d.min((a + ab * t).dist(ocs_p.xy()));
+                }
+                if min_2d.is_finite() {
+                    consider((dz * dz + min_2d * min_2d).sqrt(), e.handle);
+                }
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, h)| h)
+}
+
 pub fn entity(s: &Session, h: Handle) -> Result<Entity> {
     s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))
 }
