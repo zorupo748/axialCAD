@@ -102,7 +102,7 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
         }
         match &e.kind {
             EntityKind::Line(l) => {
-                o.insert("length".into(), json!(l.a.xy().dist(l.b.xy())));
+                o.insert("length".into(), json!(l.a.dist(l.b)));
                 o.insert("angle".into(), json!(l.a.xy().angle_to(l.b.xy()).to_degrees()));
             }
             EntityKind::Circle(c) => {
@@ -114,6 +114,15 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
                 o.insert("arcLength".into(), json!(a.radius * cadcraft_geom::ccw_sweep(a.start, a.end)));
                 o.insert("totalAngle".into(), json!(cadcraft_geom::ccw_sweep(a.start, a.end).to_degrees()));
             }
+            EntityKind::Ellipse(el) => {
+                let major_r = el.major.len();
+                let minor_r = major_r * el.ratio;
+                o.insert("majorRadius".into(), json!(major_r));
+                o.insert("minorRadius".into(), json!(minor_r));
+                if (el.end - el.start).abs() >= cadcraft_geom::TAU - 1e-9 {
+                    o.insert("area".into(), json!(cadcraft_geom::PI * major_r * minor_r));
+                }
+            }
             EntityKind::LwPolyline(p) => {
                 let pl = cadcraft_geom::Polyline { vertices: p.vertices.clone(), closed: p.closed };
                 o.insert("elevation".into(), json!(p.elevation));
@@ -121,6 +130,11 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
                 if p.closed {
                     o.insert("area".into(), json!(pl.area().abs()));
                 }
+            }
+            EntityKind::Polyline3d(p) => {
+                let path = p.path_3d();
+                let length: f64 = path.windows(2).map(|w| w[0].dist(w[1])).sum();
+                o.insert("length".into(), json!(length));
             }
             EntityKind::Spline(s) => {
                 o.insert("elevation".into(), json!(s.elevation));
@@ -1558,5 +1572,63 @@ mod tests {
         assert_eq!(s.doc().unwrap().entity(unlocked).unwrap().common.color, cadcraft_color::Color::Index(3));
         s.undo().unwrap();
         assert!(!s.state().unwrap().is_dirty());
+    }
+
+    #[test]
+    fn spatial_properties_3d_entities() {
+        let mut s = Session::new();
+        let approx = |actual: f64, expected: f64| {
+            assert!((actual - expected).abs() < 1e-6, "expected {expected}, got {actual}");
+        };
+
+        // 1. Vertical line (zero XY projection)
+        let vline = s.execute("line", &json!({"points": [[505, 25, -10], [505, 25, -50]]})).unwrap();
+        let vline_h = vline["handles"][0].as_str().unwrap();
+        let vp = s.execute("properties", &json!({"handles": [vline_h]})).unwrap();
+        approx(vp["objects"][0]["length"].as_f64().unwrap(), 40.0);
+
+        // 2. Spatial chamfer line (YZ diagonal)
+        let cline = s.execute("line", &json!({"points": [[505, 20, -185], [505, 25, -190]]})).unwrap();
+        let cline_h = cline["handles"][0].as_str().unwrap();
+        let cp = s.execute("properties", &json!({"handles": [cline_h]})).unwrap();
+        approx(cp["objects"][0]["length"].as_f64().unwrap(), 50.0_f64.sqrt());
+
+        // 3. 3D inclined line (3-4-12-13)
+        let iline = s.execute("line", &json!({"points": [[0, 0, 0], [3, 4, 12]]})).unwrap();
+        let iline_h = iline["handles"][0].as_str().unwrap();
+        let ip = s.execute("properties", &json!({"handles": [iline_h]})).unwrap();
+        approx(ip["objects"][0]["length"].as_f64().unwrap(), 13.0);
+
+        // 4. Vertical UCS for Circle, Arc, Ellipse, LwPolyline
+        s.execute("ucs", &json!({"option": "3point", "origin": [500, 0, 0], "x_axis": [500, 0, -1], "y_pt": [500, 1, 0]})).unwrap();
+
+        let circ = s.execute("circle", &json!({"center": [0, 0, 5], "radius": 10.0})).unwrap();
+        let circ_p = s.execute("properties", &json!({"handles": [circ["handle"].as_str().unwrap()]})).unwrap();
+        approx(circ_p["objects"][0]["diameter"].as_f64().unwrap(), 20.0);
+        approx(circ_p["objects"][0]["circumference"].as_f64().unwrap(), 10.0 * cadcraft_geom::TAU);
+        approx(circ_p["objects"][0]["area"].as_f64().unwrap(), 100.0 * cadcraft_geom::PI);
+
+        let arc = s.execute("arc", &json!({"center": [0, 0, 5], "radius": 10.0, "start": 0.0, "end": 90.0})).unwrap();
+        let arc_p = s.execute("properties", &json!({"handles": [arc["handle"].as_str().unwrap()]})).unwrap();
+        approx(arc_p["objects"][0]["arcLength"].as_f64().unwrap(), 10.0 * std::f64::consts::FRAC_PI_2);
+        approx(arc_p["objects"][0]["totalAngle"].as_f64().unwrap(), 90.0);
+
+        let el = s.execute("ellipse", &json!({"center": [-40, 50, 5], "major": [20, 0, 0], "ratio": 0.5})).unwrap();
+        let el_p = s.execute("properties", &json!({"handles": [el["handle"].as_str().unwrap()]})).unwrap();
+        approx(el_p["objects"][0]["majorRadius"].as_f64().unwrap(), 20.0);
+        approx(el_p["objects"][0]["minorRadius"].as_f64().unwrap(), 10.0);
+        approx(el_p["objects"][0]["area"].as_f64().unwrap(), cadcraft_geom::PI * 20.0 * 10.0);
+
+        let lwp = s.execute("pline", &json!({"points": [[0, 0], [10, 0], [10, 5], [0, 5]], "closed": true})).unwrap();
+        let lwp_p = s.execute("properties", &json!({"handles": [lwp["handle"].as_str().unwrap()]})).unwrap();
+        approx(lwp_p["objects"][0]["length"].as_f64().unwrap(), 30.0);
+        approx(lwp_p["objects"][0]["area"].as_f64().unwrap(), 50.0);
+
+        s.execute("ucs", &json!({"option": "world"})).unwrap();
+
+        // 5. 3D Polyline (Polyline3d)
+        let p3d = s.execute("3dpoly", &json!({"points": [[0, 0, 0], [0, 0, 10], [3, 4, 10]]})).unwrap();
+        let p3d_p = s.execute("properties", &json!({"handles": [p3d["handle"].as_str().unwrap()]})).unwrap();
+        approx(p3d_p["objects"][0]["length"].as_f64().unwrap(), 15.0);
     }
 }
