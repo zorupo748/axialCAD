@@ -116,10 +116,11 @@ fn run_line(s: &mut Session, p: &Value) -> Result<Value> {
     if pts.len() < 2 {
         return Err(bad("line", "need at least 2 different points"));
     }
+    let ucs = s.ucs();
     let mut hs = Vec::new();
     for w in pts.windows(2) {
         if let [a, b] = w {
-            hs.push(s.add_entity(line3(*a, *b))?.hex());
+            hs.push(s.add_entity(line3(ucs.to_world(*a), ucs.to_world(*b)))?.hex());
         }
     }
     if bool_or(p, "closed", false)
@@ -127,7 +128,7 @@ fn run_line(s: &mut Session, p: &Value) -> Result<Value> {
         && let (Some(a), Some(b)) = (pts.last(), pts.first())
         && !a.near(*b, 1e-12)
     {
-        hs.push(s.add_entity(line3(*a, *b))?.hex());
+        hs.push(s.add_entity(line3(ucs.to_world(*a), ucs.to_world(*b)))?.hex());
     }
     Ok(json!({ "handles": hs }))
 }
