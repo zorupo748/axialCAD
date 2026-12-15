@@ -8862,6 +8862,69 @@ mod hatch_pick_tests {
     }
 
     #[test]
+    fn test_rectang_elevated_with_ortho_on_all_four_quadrants() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("view.swiso", &json!({})).unwrap();
+        app.session.settings.orthomode = true;
+
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        let mut time = 0.0;
+        let mut frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            app.logic(&ctx);
+            let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, Vec::new());
+
+        app.session.start("rectang").unwrap();
+        app.session.input(cadcraft_engine::Input::Point3(Vec3::new(0.0, 0.0, 100.0))).unwrap();
+        let xf = app.canvas.xf.expect("xf must be set");
+
+        for (qx, qy) in [(50.0, 30.0), (-50.0, 30.0), (-50.0, -30.0), (50.0, -30.0)] {
+            let screen_pos = xf.to_screen3(Vec3::new(qx, qy, 100.0));
+            frame(&mut app, vec![egui::Event::PointerMoved(screen_pos)]);
+            let cursor2 = app.canvas.cursor.expect("cursor must be set");
+            assert!((cursor2.x - qx).abs() < 1e-2 && (cursor2.y - qy).abs() < 1e-2, "quadrant ({qx},{qy}) got {cursor2:?}");
+        }
+    }
+
+    #[test]
+    fn test_otrack_dwell_acquires_point_and_tracks_horizontally() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]] })).unwrap();
+        app.session.settings.otrack = true;
+
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        let mut time = 0.0;
+        let mut frame = |app: &mut CadApp, dt: f64, events: Vec<egui::Event>| {
+            time += dt;
+            app.logic(&ctx);
+            let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, 0.05, Vec::new());
+
+        app.session.start("line").unwrap();
+        let xf = app.canvas.xf.expect("xf must be set");
+        let end_screen = xf.to_screen(Vec2::new(20.0, 0.0));
+        // Hover over endpoint (20, 0) for > DWELL (0.3s) to acquire OTRACK point.
+        frame(&mut app, 0.05, vec![egui::Event::PointerMoved(end_screen)]);
+        frame(&mut app, 0.45, vec![egui::Event::PointerMoved(end_screen)]);
+        assert!(!app.session.tracking.acquired.is_empty(), "OTRACK must acquire hovered endpoint");
+
+        // Move vertically off the endpoint to (20.1, 35.0): OTRACK should align X to 20.0.
+        let track_screen = xf.to_screen(Vec2::new(20.1, 35.0));
+        frame(&mut app, 0.05, vec![egui::Event::PointerMoved(track_screen)]);
+        let cursor2 = app.canvas.cursor.expect("cursor must be set");
+        assert!((cursor2.x - 20.0).abs() < 1e-3, "OTRACK must align X=20.0, got {cursor2:?}");
+    }
+
+    #[test]
     fn test_non_finite_point_rejected_without_creating_entity_or_advancing_base() {
         let mut app = CadApp::new(Session::new(), Services::default());
         app.session.execute("view.swiso", &json!({})).unwrap();
