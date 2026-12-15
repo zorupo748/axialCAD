@@ -12,9 +12,10 @@ fn set_ucs_yz(s: &mut Session) {
 }
 
 fn set_ucs_tilted(s: &mut Session) {
-    let x = Vec3::new(3.0_f64.sqrt() / 2.0, 0.5, 0.0).normalized();
+    let x_hint = Vec3::new(3.0_f64.sqrt() / 2.0, 0.5, 0.0).normalized();
     let z = Vec3::new(0.0, -1.0, 1.0).normalized();
-    let y = z.cross(x).normalized();
+    let y = z.cross(x_hint).normalized();
+    let x = y.cross(z).normalized();
     s.set_ucs(UcsFrame::new(Vec3::new(5.0, -3.0, 2.0), x, y, z)).unwrap();
 }
 
