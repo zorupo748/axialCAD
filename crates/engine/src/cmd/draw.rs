@@ -375,26 +375,55 @@ fn run_ray(s: &mut Session, p: &Value) -> Result<Value> {
     added(s.add_entity(EntityKind::Ray(RayLine { base: b, dir }))?)
 }
 
+pub(crate) fn spline_points_in_ucs(ucs: &cadcraft_geom::UcsFrame, pts: &[Vec2], elevation: f64) -> (Vec<Vec2>, Vec3) {
+    if ucs.is_world() && elevation.abs() <= 1e-12 {
+        (pts.to_vec(), Vec3::Z)
+    } else {
+        let normal = ucs.z_axis;
+        let out = pts
+            .iter()
+            .map(|p| {
+                let wcs_3d = ucs.to_world(Vec3::new(p.x, p.y, elevation));
+                cadcraft_geom::Mat4::wcs_to_ocs(normal, wcs_3d).xy()
+            })
+            .collect();
+        (out, normal)
+    }
+}
+
 fn run_spline(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("object").is_some() {
         return super::spline_opts::run_object(s, p);
     }
-    let sp = if let Some(f) = points_param(p, "fit") {
-        if distinct_points(&f).len() < 2 {
+    let ucs = s.ucs();
+    let (sp, normal) = if let Some(f3) = points3_param(p, "fit") {
+        let first_z = f3.first().map_or(0.0, |q| q.z);
+        if f3.iter().any(|q| (q.z - first_z).abs() > 1e-6) {
+            return Err(bad("spline", "SPLINE points must be coplanar in the current UCS"));
+        }
+        let f2: Vec<Vec2> = f3.iter().map(|q| q.xy()).collect();
+        if distinct_points(&f2).len() < 2 {
             return Err(bad("spline", "need 2+ different fit points"));
         }
-        Spline::fit_with(&f, bool_or(p, "closed", false), super::spline_opts::json_options(s, p)?)
-    } else if let Some(c) = points_param(p, "control") {
-        if c.len() < 2 || c.len() > super::curves::MAX_GEN {
+        let (ocs_pts, normal) = spline_points_in_ucs(&ucs, &f2, first_z);
+        (Spline::fit_with(&ocs_pts, bool_or(p, "closed", false), super::spline_opts::json_options(s, p)?), normal)
+    } else if let Some(c3) = points3_param(p, "control") {
+        if c3.len() < 2 || c3.len() > super::curves::MAX_GEN {
             return Err(bad("spline", "need 2+ control points"));
         }
+        let first_z = c3[0].z;
+        if c3.iter().any(|q| (q.z - first_z).abs() > 1e-6) {
+            return Err(bad("spline", "SPLINE control points must be coplanar in the current UCS"));
+        }
+        let c2: Vec<Vec2> = c3.iter().map(|q| q.xy()).collect();
+        let (ocs_pts, normal) = spline_points_in_ucs(&ucs, &c2, first_z);
         // Degree 1..=10 as at the Degree prompt, `spline.cv` and DXF input (tessellation grows
         // with its square).
-        Spline::from_control(c, p.get("degree").and_then(Value::as_u64).unwrap_or(3).clamp(1, 10) as usize)
+        (Spline::from_control(ocs_pts, p.get("degree").and_then(Value::as_u64).unwrap_or(3).clamp(1, 10) as usize), normal)
     } else {
         return Err(bad("spline", "`fit` or `control` points are required"));
     };
-    added(s.add_entity(EntityKind::Spline(sp))?)
+    added(s.add_entity_with_extrusion(EntityKind::Spline(sp), normal)?)
 }
 
 fn donut(center: Vec2, inside: f64, outside: f64) -> EntityKind {
@@ -1836,6 +1865,11 @@ impl Interactive for SplineM {
             return Ok(Step::Continue);
         }
         match i {
+            Input::Point3(p3) => {
+                let p = s.ucs().to_local(p3).xy();
+                self.pts.push(p);
+                Ok(Step::Continue)
+            }
             Input::Point(p) => {
                 self.pts.push(p);
                 Ok(Step::Continue)

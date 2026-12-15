@@ -294,12 +294,7 @@ pub(crate) fn arc_in_plane(a: Arc, origin: Vec3, x_axis: Vec3, y_axis: Vec3, nor
         let dir_wcs = x_axis * ang_2d.cos() + y_axis * ang_2d.sin();
         dir_wcs.dot(y_ocs).atan2(dir_wcs.dot(x_ocs))
     };
-    let kind = EntityKind::Arc(cadcraft_doc::Arc {
-        center: center_wcs,
-        radius: a.radius,
-        start: to_ocs_angle(a.start),
-        end: to_ocs_angle(a.end),
-    });
+    let kind = EntityKind::Arc(cadcraft_doc::Arc { center: center_wcs, radius: a.radius, start: to_ocs_angle(a.start), end: to_ocs_angle(a.end) });
     (kind, normal)
 }
 
@@ -328,12 +323,7 @@ pub(crate) fn arc_3p_spatial(w1: Vec3, w2: Vec3, w3: Vec3) -> Option<(EntityKind
         let d = p - center_wcs;
         d.dot(y_ocs).atan2(d.dot(x_ocs))
     };
-    let kind = EntityKind::Arc(cadcraft_doc::Arc {
-        center: center_wcs,
-        radius: r,
-        start: angle_of(w1),
-        end: angle_of(w3),
-    });
+    let kind = EntityKind::Arc(cadcraft_doc::Arc { center: center_wcs, radius: r, start: angle_of(w1), end: angle_of(w3) });
     Some((kind, normal))
 }
 
@@ -586,11 +576,8 @@ impl Interactive for SeqM {
         let mut vals = self.vals.clone();
         vals.push(v);
         let z = self.z_ucs.unwrap_or(0.0);
-        let mut out: Vec<EntityKind> = self
-            .base()
-            .map(|b| line3(ucs.to_world(Vec3::new(b.x, b.y, z)), ucs.to_world(Vec3::new(c.x, c.y, z))))
-            .into_iter()
-            .collect();
+        let mut out: Vec<EntityKind> =
+            self.base().map(|b| line3(ucs.to_world(Vec3::new(b.x, b.y, z)), ucs.to_world(Vec3::new(c.x, c.y, z)))).into_iter().collect();
         if vals.len() == self.v.steps().len() {
             match self.v.build(&vals, s.ctrl_down) {
                 Some(EntityKind::Arc(a)) => {
@@ -2572,10 +2559,17 @@ impl Interactive for HelixM {
 // =====================================================================================
 
 fn run_spline_cv(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut c = points_param(p, "control").ok_or_else(|| bad("spline.cv", "`control` points are required"))?;
-    if c.len() < 2 || c.len() > MAX_GEN {
+    let c3 = points3_param(p, "control").ok_or_else(|| bad("spline.cv", "`control` points are required"))?;
+    if c3.len() < 2 || c3.len() > MAX_GEN {
         return Err(bad("spline.cv", "need 2+ control points"));
     }
+    let first_z = c3[0].z;
+    if c3.iter().any(|q| (q.z - first_z).abs() > 1e-6) {
+        return Err(bad("spline.cv", "SPLINE control points must be coplanar in the current UCS"));
+    }
+    let c2: Vec<Vec2> = c3.iter().map(|q| q.xy()).collect();
+    let ucs = s.ucs();
+    let (mut c, normal) = super::draw::spline_points_in_ucs(&ucs, &c2, first_z);
     let closed = bool_or(p, "closed", false);
     if closed && let Some(f) = c.first().copied() {
         c.push(f);
@@ -2583,7 +2577,7 @@ fn run_spline_cv(s: &mut Session, p: &Value) -> Result<Value> {
     let deg = p.get("degree").and_then(Value::as_u64).unwrap_or(3).clamp(1, 10) as usize;
     let mut sp = Spline::from_control(c, deg);
     sp.closed = closed;
-    added(s.add_entity(EntityKind::Spline(sp))?)
+    added(s.add_entity_with_extrusion(EntityKind::Spline(sp), normal)?)
 }
 
 #[derive(Default)]
@@ -2623,6 +2617,13 @@ impl Interactive for SplineCvM {
         }
         let deg = self.degree.unwrap_or(3);
         match i {
+            Input::Point3(p3) => {
+                let p = s.ucs().to_local(p3).xy();
+                if self.pts.len() < MAX_GEN {
+                    self.pts.push(p);
+                }
+                Ok(Step::Continue)
+            }
             Input::Point(p) => {
                 if self.pts.len() < MAX_GEN {
                     self.pts.push(p);
