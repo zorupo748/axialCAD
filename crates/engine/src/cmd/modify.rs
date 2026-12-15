@@ -983,7 +983,7 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2) -> Option<Entit
         EntityKind::Circle(c) => {
             let inside = side.dist(c.center.xy()) < c.radius;
             let r = if inside { c.radius - dist } else { c.radius + dist };
-            (r > 1e-12).then(|| EntityKind::Circle(cadcraft_doc::Circle { center: c.center, radius: r }))
+            (r > 1e-12).then_some(EntityKind::Circle(cadcraft_doc::Circle { center: c.center, radius: r }))
         }
         EntityKind::Arc(a) => {
             let inside = side.dist(a.center.xy()) < a.radius;

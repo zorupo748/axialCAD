@@ -1059,6 +1059,7 @@ fn bloque_a_and_d_remaining_entity_matrix() {
         weights: Vec::new(),
         fit: Vec::new(),
         fit_opts: FitOptions::default(),
+        elevation: 0.0,
     };
     session.add_entity(EntityKind::Spline(open_sp)).unwrap();
     let sp_end = Vec3::new(36.0, 0.0, 0.0);
@@ -1072,6 +1073,7 @@ fn bloque_a_and_d_remaining_entity_matrix() {
         weights: Vec::new(),
         fit: Vec::new(),
         fit_opts: FitOptions::default(),
+        elevation: 0.0,
     };
     session.add_entity(EntityKind::Spline(closed_sp)).unwrap();
     let sp_gcen = Vec3::new(44.0, 2.0, 0.0);
