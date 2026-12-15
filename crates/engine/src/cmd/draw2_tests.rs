@@ -1062,3 +1062,42 @@ fn arc_command_options() {
     assert!(near(as_arc(&last(&s)).center, 1.0, 1.0));
     assert!(s.prompt_text() == "Command:");
 }
+
+#[test]
+fn xline_spatial_3d_and_custom_ucs() {
+    let mut s = Session::new();
+    s.execute("xline", &json!({ "base": [0.0, 0.0, 2.0], "through": [0.0, 3.0, 6.0] })).unwrap();
+    match last(&s) {
+        EntityKind::XLine(r) => {
+            assert!(r.base.near(Vec3::new(0.0, 0.0, 2.0), 1e-9));
+            assert!(r.dir.near(Vec3::new(0.0, 0.6, 0.8), 1e-9));
+        }
+        other => panic!("expected XLine, got {other:?}"),
+    }
+    assert!(s.execute("xline", &json!({ "base": [1.0, 2.0, 3.0], "through": [1.0, 2.0, 3.0] })).is_err());
+
+    let mut s = Session::new();
+    s.cmdline("xline 0,0,1 0,0,5").unwrap();
+    s.cmdline("").unwrap();
+    match last(&s) {
+        EntityKind::XLine(r) => {
+            assert!(r.base.near(Vec3::new(0.0, 0.0, 1.0), 1e-9));
+            assert!(r.dir.near(Vec3::Z, 1e-9));
+        }
+        other => panic!("expected XLine, got {other:?}"),
+    }
+
+    let mut s = Session::new();
+    s.set_ucs(cadcraft_geom::UcsFrame::new(Vec3::new(0.0, 0.0, 4.0), Vec3::X, Vec3::Y, Vec3::Z)).unwrap();
+    s.start("xline").unwrap();
+    s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+    s.input(Input::Point(Vec2::new(1.0, 0.0))).unwrap();
+    s.input(Input::Enter).unwrap();
+    match last(&s) {
+        EntityKind::XLine(r) => {
+            assert!(r.base.near(Vec3::new(0.0, 0.0, 4.0), 1e-9));
+            assert!(r.dir.near(Vec3::X, 1e-9));
+        }
+        other => panic!("expected XLine, got {other:?}"),
+    }
+}

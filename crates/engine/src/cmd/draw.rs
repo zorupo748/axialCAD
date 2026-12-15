@@ -265,25 +265,25 @@ fn run_ellipse(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_point(s: &mut Session, p: &Value) -> Result<Value> {
-    let pts = match point_param(p, "at") {
+    let pts = match point3_param(p, "at") {
         Some(a) => vec![a],
-        None => points_param(p, "points").ok_or_else(|| bad("point", "`at` or `points` is required"))?,
+        None => points3_param(p, "points").ok_or_else(|| bad("point", "`at` or `points` is required"))?,
     };
     let mut hs = Vec::new();
     for q in pts {
-        hs.push(s.add_entity(EntityKind::Point(Point { p: v3(q), angle: 0.0 }))?.hex());
+        hs.push(s.add_entity(EntityKind::Point(Point { p: q, angle: 0.0 }))?.hex());
     }
     Ok(json!({ "handles": hs }))
 }
 
 fn run_ray(s: &mut Session, p: &Value) -> Result<Value> {
-    let b = point_req("ray", p, "base")?;
-    let t = point_req("ray", p, "through")?;
+    let b = point3_req("ray", p, "base")?;
+    let t = point3_req("ray", p, "through")?;
     let dir = (t - b).normalized();
-    if dir == Vec2::ZERO {
+    if dir == Vec3::ZERO {
         return Err(bad("ray", "through point equals base"));
     }
-    added(s.add_entity(EntityKind::Ray(RayLine { base: v3(b), dir: v3(dir) }))?)
+    added(s.add_entity(EntityKind::Ray(RayLine { base: b, dir }))?)
 }
 
 fn run_spline(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1512,7 +1512,7 @@ impl Interactive for PointM {
                 Ok(if self.multiple { Step::Continue } else { Step::Done })
             }
             Input::Point(p) => {
-                s.add_entity(EntityKind::Point(Point { p: v3(p), angle: 0.0 }))?;
+                s.add_entity(EntityKind::Point(Point { p: s.ucs().to_world2(p), angle: 0.0 }))?;
                 Ok(if self.multiple { Step::Continue } else { Step::Done })
             }
             Input::Enter => Ok(Step::Done),
@@ -1524,7 +1524,7 @@ impl Interactive for PointM {
 /// RAY: a start point, then through points until Enter (XLINE is `draw2::XlineM2`).
 #[derive(Default)]
 struct RayM {
-    base: Option<Vec2>,
+    base: Option<Vec3>,
 }
 
 impl Interactive for RayM {
@@ -1533,31 +1533,39 @@ impl Interactive for RayM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.base {
-            None => Prompt::new("Specify start point", Accept::POINT),
-            Some(b) => Prompt::new("Specify through point", Accept::POINT).base(b),
+            None => Prompt::new("Specify start point", Accept::POINT).spatial_point(),
+            Some(b) => Prompt::new("Specify through point", Accept::POINT).spatial_point().base3(b),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        match i {
-            Input::Point(p) => {
-                match self.base {
-                    None => self.base = Some(p),
-                    Some(b) => {
-                        let d = (p - b).normalized();
-                        if d != Vec2::ZERO {
-                            s.add_entity(EntityKind::Ray(RayLine { base: v3(b), dir: v3(d) }))?;
-                        }
-                    }
-                }
-                Ok(Step::Continue)
-            }
-            Input::Enter => Ok(Step::Done),
-            _ => Ok(Step::Continue),
-        }
-    }
-    fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
+        let p3 = match i {
+            Input::Point3(p3) => p3,
+            Input::Point(p) => s.ucs().to_world2(p),
+            Input::Enter => return Ok(Step::Done),
+            _ => return Ok(Step::Continue),
+        };
         match self.base {
-            Some(b) if !b.near(c, 1e-12) => vec![EntityKind::Ray(RayLine { base: v3(b), dir: v3((c - b).normalized()) })],
+            None => self.base = Some(p3),
+            Some(b) => {
+                let d = (p3 - b).normalized();
+                if d != Vec3::ZERO {
+                    s.add_entity(EntityKind::Ray(RayLine { base: b, dir: d }))?;
+                }
+            }
+        }
+        Ok(Step::Continue)
+    }
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        let c3 = s.ucs().to_world2(c);
+        match self.base {
+            Some(b) => {
+                let d = (c3 - b).normalized();
+                if d != Vec3::ZERO {
+                    vec![EntityKind::Ray(RayLine { base: b, dir: d })]
+                } else {
+                    Vec::new()
+                }
+            }
             _ => Vec::new(),
         }
     }
@@ -2087,3 +2095,88 @@ impl Interactive for Face3dM {
 
 /// Re-export for tests.
 pub(crate) fn _unused(_: Polyline) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Session;
+
+    fn last_entity(s: &Session) -> EntityKind {
+        let d = s.doc().unwrap();
+        d.model.last().unwrap().kind.clone()
+    }
+
+    #[test]
+    fn point_json_preserves_z() {
+        let mut s = Session::new();
+        s.execute("point", &json!({ "at": [1.0, 2.0, 3.5] })).unwrap();
+        match last_entity(&s) {
+            EntityKind::Point(p) => assert!(p.p.near(Vec3::new(1.0, 2.0, 3.5), 1e-9)),
+            other => panic!("expected Point, got {other:?}"),
+        }
+
+        s.execute("point", &json!({ "points": [[4.0, 5.0, -6.25]] })).unwrap();
+        match last_entity(&s) {
+            EntityKind::Point(p) => assert!(p.p.near(Vec3::new(4.0, 5.0, -6.25), 1e-9)),
+            other => panic!("expected Point, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn point_interactive_3d_and_custom_ucs() {
+        let mut s = Session::new();
+        s.cmdline("point 1,2,3").unwrap();
+        match last_entity(&s) {
+            EntityKind::Point(p) => assert!(p.p.near(Vec3::new(1.0, 2.0, 3.0), 1e-9)),
+            other => panic!("expected Point, got {other:?}"),
+        }
+
+        let mut s = Session::new();
+        s.set_ucs(cadcraft_geom::UcsFrame::new(Vec3::new(0.0, 0.0, 10.0), Vec3::X, Vec3::Y, Vec3::Z)).unwrap();
+        s.start("point").unwrap();
+        s.input(Input::Point(Vec2::new(1.0, 2.0))).unwrap();
+        match last_entity(&s) {
+            EntityKind::Point(p) => assert!(p.p.near(Vec3::new(1.0, 2.0, 10.0), 1e-9)),
+            other => panic!("expected Point, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ray_json_and_interactive_3d_and_custom_ucs() {
+        let mut s = Session::new();
+        s.execute("ray", &json!({ "base": [0.0, 0.0, 5.0], "through": [0.0, 0.0, 10.0] })).unwrap();
+        match last_entity(&s) {
+            EntityKind::Ray(r) => {
+                assert!(r.base.near(Vec3::new(0.0, 0.0, 5.0), 1e-9));
+                assert!(r.dir.near(Vec3::Z, 1e-9));
+            }
+            other => panic!("expected Ray, got {other:?}"),
+        }
+        assert!(s.execute("ray", &json!({ "base": [1.0, 2.0, 3.0], "through": [1.0, 2.0, 3.0] })).is_err());
+
+        let mut s = Session::new();
+        s.cmdline("ray 0,0,2 0,3,6").unwrap();
+        s.cmdline("").unwrap();
+        match last_entity(&s) {
+            EntityKind::Ray(r) => {
+                assert!(r.base.near(Vec3::new(0.0, 0.0, 2.0), 1e-9));
+                assert!(r.dir.near(Vec3::new(0.0, 0.6, 0.8), 1e-9));
+            }
+            other => panic!("expected Ray, got {other:?}"),
+        }
+
+        let mut s = Session::new();
+        s.set_ucs(cadcraft_geom::UcsFrame::new(Vec3::new(0.0, 0.0, 7.0), Vec3::X, Vec3::Y, Vec3::Z)).unwrap();
+        s.start("ray").unwrap();
+        s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        s.input(Input::Point(Vec2::new(3.0, 4.0))).unwrap();
+        s.input(Input::Enter).unwrap();
+        match last_entity(&s) {
+            EntityKind::Ray(r) => {
+                assert!(r.base.near(Vec3::new(0.0, 0.0, 7.0), 1e-9));
+                assert!(r.dir.near(Vec3::new(0.6, 0.8, 0.0), 1e-9));
+            }
+            other => panic!("expected Ray, got {other:?}"),
+        }
+    }
+}

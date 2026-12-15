@@ -1341,11 +1341,15 @@ impl Interactive for WipeoutM {
 // =====================================================================================
 
 fn add_xline(s: &mut Session, base: Vec2, dir: Vec2) -> Result<Handle> {
+    add_xline3(s, v3(base), v3(dir))
+}
+
+fn add_xline3(s: &mut Session, base: Vec3, dir: Vec3) -> Result<Handle> {
     let d = dir.normalized();
-    if d == Vec2::ZERO || !base.is_finite() {
+    if d == Vec3::ZERO || !base.is_finite() {
         return Err(other("Invalid direction."));
     }
-    s.add_entity(EntityKind::XLine(RayLine { base: v3(base), dir: v3(d) }))
+    s.add_entity(EntityKind::XLine(RayLine { base, dir: d }))
 }
 
 /// A line-like object for XLINE Offset/Reference: (base, direction). For a polyline, the
@@ -1402,20 +1406,20 @@ pub(crate) fn run_xline2(s: &mut Session, p: &Value) -> Result<Value> {
         };
         return added(add_xline(s, nb, nd)?);
     }
-    let b = point_param(p, "base").or_else(|| point_param(p, "through")).ok_or_else(|| bad("xline", "`base` is required"))?;
+    let b = point3_param(p, "base").or_else(|| point3_param(p, "through")).ok_or_else(|| bad("xline", "`base` is required"))?;
     let dir = if bool_or(p, "hor", false) {
-        Vec2::X
+        Vec3::X
     } else if bool_or(p, "ver", false) {
-        Vec2::Y
-    } else if let (Some(t), Some(_)) = (point_param(p, "through"), point_param(p, "base")) {
+        Vec3::Y
+    } else if let (Some(t), Some(_)) = (point3_param(p, "through"), point3_param(p, "base")) {
         t - b
     } else {
-        Vec2::from_angle(f64_req("xline", p, "angle")?.to_radians())
+        v3(Vec2::from_angle(f64_req("xline", p, "angle")?.to_radians()))
     };
     if dir.len() < 1e-12 {
         return Err(bad("xline", "through point equals base"));
     }
-    added(add_xline(s, b, dir)?)
+    added(add_xline3(s, b, dir)?)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1435,7 +1439,7 @@ enum XMode {
 #[derive(Default)]
 pub(crate) struct XlineM2 {
     mode: XMode,
-    base: Option<Vec2>,
+    base: Option<Vec3>,
     bis: Vec<Vec2>,
     offset: Option<f64>, // None = Through
     line: Option<(Vec2, Vec2)>,
@@ -1448,8 +1452,8 @@ impl Interactive for XlineM2 {
     fn prompt(&self, s: &Session) -> Prompt {
         match self.mode {
             XMode::Two => match self.base {
-                None => Prompt::new("Specify a point", Accept::POINT).kw(&["Hor", "Ver", "Ang", "Bisect", "Offset"]),
-                Some(b) => Prompt::new("Specify through point", Accept::POINT).base(b),
+                None => Prompt::new("Specify a point", Accept::POINT).spatial_point().kw(&["Hor", "Ver", "Ang", "Bisect", "Offset"]),
+                Some(b) => Prompt::new("Specify through point", Accept::POINT).spatial_point().base3(b),
             },
             XMode::Fixed(_) => Prompt::new("Specify through point", Accept::POINT),
             XMode::AngAsk => Prompt::new("Enter angle of xline (0) or", Accept::NUMBER).kw(&["Reference"]),
@@ -1491,12 +1495,26 @@ impl Interactive for XlineM2 {
                 };
                 Ok(Step::Continue)
             }
-            (XMode::Two, Input::Point(p)) => {
+            (XMode::Two, Input::Point3(p3)) => {
                 match self.base {
-                    None => self.base = Some(p),
+                    None => self.base = Some(p3),
                     Some(b) => {
-                        if !b.near(p, 1e-12) {
-                            add_xline(s, b, p - b)?;
+                        let d = (p3 - b).normalized();
+                        if d != Vec3::ZERO {
+                            add_xline3(s, b, d)?;
+                        }
+                    }
+                }
+                Ok(Step::Continue)
+            }
+            (XMode::Two, Input::Point(p)) => {
+                let p3 = s.ucs().to_world2(p);
+                match self.base {
+                    None => self.base = Some(p3),
+                    Some(b) => {
+                        let d = (p3 - b).normalized();
+                        if d != Vec3::ZERO {
+                            add_xline3(s, b, d)?;
                         }
                     }
                 }
@@ -1567,13 +1585,17 @@ impl Interactive for XlineM2 {
             _ => Err(other("Invalid input.")),
         }
     }
-    fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let xl = |b: Vec2, d: Vec2| {
             let d = d.normalized();
             (d != Vec2::ZERO).then(|| EntityKind::XLine(RayLine { base: v3(b), dir: v3(d) }))
         };
+        let xl3 = |b: Vec3, d: Vec3| {
+            let d = d.normalized();
+            (d != Vec3::ZERO).then(|| EntityKind::XLine(RayLine { base: b, dir: d }))
+        };
         match self.mode {
-            XMode::Two => self.base.and_then(|b| xl(b, c - b)).into_iter().collect(),
+            XMode::Two => self.base.and_then(|b| xl3(b, s.ucs().to_world2(c) - b)).into_iter().collect(),
             XMode::Fixed(a) => xl(c, Vec2::from_angle(a)).into_iter().collect(),
             XMode::Bisect => match self.bis.as_slice() {
                 [v, a] => bisect_dir(*v, *a, c).and_then(|d| xl(*v, d)).into_iter().collect(),
