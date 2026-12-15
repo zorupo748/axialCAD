@@ -1035,7 +1035,11 @@ impl Interactive for PlineM {
             return Ok(Step::Continue);
         }
         if let (Some(a), Some(st)) = (self.ask, self.verts.last().map(|v| v.p)) {
-            match a.input(s, i, st, self.tangent())? {
+            let i_arc = match i {
+                Input::Point3(p3) => Input::Point(s.ucs().to_local(p3).xy()),
+                other => other,
+            };
+            match a.input(s, i_arc, st, self.tangent())? {
                 Outcome::Ask(next) => self.ask = Some(next),
                 Outcome::Back => self.ask = None,
                 Outcome::Segment(end, bulge) => {

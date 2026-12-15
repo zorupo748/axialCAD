@@ -1793,6 +1793,7 @@ impl Session {
                                     | "ucs.yaxis"
                                     | "ucs.zaxis"
                                     | "circle"
+                                    | "pline"
                                     | "rectang"
                                     | "text"
                                     | "copybase"
