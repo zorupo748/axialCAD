@@ -2214,7 +2214,7 @@ pub(crate) fn fillet_lines(
         let c = x + bis * (radius / half.sin());
         let a1 = c.angle_to(t1);
         let a2 = c.angle_to(t2);
-        let (sa, ea) = if ccw_sweep(a1, a2) <= std::f64::consts::PI { (a1, a2) } else { (a2, a1) };
+        let (sa, _ea) = if ccw_sweep(a1, a2) <= std::f64::consts::PI { (a1, a2) } else { (a2, a1) };
         let c_3d = ucs.to_world(c.to3(l1a.z));
         let t1_3d = ucs.to_world(t1.to3(l1a.z));
         let t2_3d = ucs.to_world(t2.to3(l1a.z));
