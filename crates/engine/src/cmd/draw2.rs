@@ -1819,12 +1819,26 @@ impl Interactive for RectM2 {
                 RAsk::AreaWidth => num("Enter rectangle width", 10.0),
                 RAsk::DimL => num("Specify length for rectangles", self.dims.map(|d| d.0).unwrap_or(10.0)),
                 RAsk::DimW => num("Specify width for rectangles", self.dims.map(|d| d.1).unwrap_or(10.0)),
-                RAsk::Rotation => Prompt::new("Specify rotation angle or", Accept::POINT_OR_NUMBER)
-                    .kw(&["Pick points"])
-                    .default(format!("{:.0}", self.rotation.to_degrees()))
-                    .base_opt(self.first),
+                RAsk::Rotation => {
+                    let pr = Prompt::new("Specify rotation angle or", Accept::POINT_OR_NUMBER)
+                        .kw(&["Pick points"])
+                        .default(format!("{:.0}", self.rotation.to_degrees()))
+                        .base_opt(self.first);
+                    if let Some(p) = self.first.filter(|_| self.elevation.abs() > 1e-12) {
+                        pr.base3(s.ucs().to_world(Vec3::new(p.x, p.y, self.elevation)))
+                    } else {
+                        pr
+                    }
+                }
                 RAsk::RotPick1 => Prompt::new("Specify first point", Accept::POINT),
-                RAsk::RotPick2(b) => Prompt::new("Specify second point", Accept::POINT).base(b),
+                RAsk::RotPick2(b) => {
+                    let pr = Prompt::new("Specify second point", Accept::POINT).base(b);
+                    if self.elevation.abs() > 1e-12 {
+                        pr.base3(s.ucs().to_world(Vec3::new(b.x, b.y, self.elevation)))
+                    } else {
+                        pr
+                    }
+                }
             };
         }
         match self.first {

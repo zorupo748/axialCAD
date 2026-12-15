@@ -117,3 +117,33 @@ fn displaced_and_rotated_ucs_rectang_preserves_local_z() {
     // Since UCS Z is still +Z, OCS elevation equals 30 + 15 = 45.
     assert!((last_lwpoly(&s).elevation - 45.0).abs() < 1e-9);
 }
+
+#[test]
+fn interactive_rectang_rotation_subprompts_set_base3_when_elevated() {
+    let mut s = Session::new();
+    s.start("rectang").unwrap();
+    s.input(Input::Point3(Vec3::new(10.0, 20.0, 50.0))).unwrap();
+    s.cmdline("Rotation").unwrap();
+    let pr = s.current_prompt().expect("rotation prompt");
+    assert_eq!(pr.base3, Some(Vec3::new(10.0, 20.0, 50.0)));
+
+    s.cmdline("Pick").unwrap();
+    s.input(Input::Point3(Vec3::new(15.0, 20.0, 50.0))).unwrap();
+    let pr2 = s.current_prompt().expect("rotpick2 prompt");
+    assert_eq!(pr2.base3, Some(Vec3::new(15.0, 20.0, 50.0)));
+}
+
+#[test]
+fn line_and_3dpoly_preserve_3d_coordinates_without_regression() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0.0, 0.0, 0.0], [0.0, 0.0, 100.0]] })).unwrap();
+    let ent = s.doc().unwrap().model.iter().last().unwrap();
+    let EntityKind::Line(l) = &ent.kind else { panic!("expected Line") };
+    assert!((l.b - Vec3::new(0.0, 0.0, 100.0)).len() < 1e-9);
+
+    s.execute("3dpoly", &json!({ "points": [[0.0, 0.0, 10.0], [10.0, 0.0, 20.0], [10.0, 10.0, 30.0]] })).unwrap();
+    let ent2 = s.doc().unwrap().model.iter().last().unwrap();
+    let EntityKind::Polyline3d(p3) = &ent2.kind else { panic!("expected Polyline3d") };
+    assert_eq!(p3.points.len(), 3);
+    assert!((p3.points[2] - Vec3::new(10.0, 10.0, 30.0)).len() < 1e-9);
+}
