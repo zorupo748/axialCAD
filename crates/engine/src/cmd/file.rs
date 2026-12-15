@@ -5,7 +5,7 @@
 mod pgp;
 mod template;
 
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 use cadcraft_doc::Drawing;
 pub use cadcraft_dxf::Version;
@@ -32,6 +32,7 @@ const MAX_SCRIPT_BYTES: usize = 64 << 20;
 pub type PlotHook = fn(&Drawing, &cadcraft_doc::Space, &Value) -> std::result::Result<Vec<u8>, String>;
 
 /// File format hooks (installed by the app so the engine stays I/O-agnostic and wasm-safe).
+#[derive(Clone, Copy)]
 pub struct IoHooks {
     pub read: fn(&[u8], &str) -> std::result::Result<Drawing, String>,
     pub write: fn(&Drawing, &str) -> std::result::Result<Vec<u8>, String>,
@@ -39,13 +40,20 @@ pub struct IoHooks {
     pub plot: Option<PlotHook>,
 }
 
-static IO: OnceLock<IoHooks> = OnceLock::new();
+static IO: RwLock<Option<IoHooks>> = RwLock::new(None);
 
 pub fn set_io(h: IoHooks) {
-    let _ = IO.set(h);
+    if let Ok(mut guard) = IO.write() {
+        let merged_plot = h.plot.or_else(|| guard.as_ref().and_then(|prev| prev.plot));
+        *guard = Some(IoHooks {
+            read: h.read,
+            write: h.write,
+            plot: merged_plot,
+        });
+    }
 }
-pub fn io() -> Option<&'static IoHooks> {
-    IO.get()
+pub fn io() -> Option<IoHooks> {
+    IO.read().ok().and_then(|guard| *guard)
 }
 
 /// An entity as DXF groups and back, for AutoLISP's `entget`, `entmake` and `entmod`
