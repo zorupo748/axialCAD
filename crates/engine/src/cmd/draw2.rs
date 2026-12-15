@@ -641,14 +641,8 @@ fn run_circle_ttr(s: &mut Session, p: &Value) -> Result<Value> {
     if r <= 0.0 {
         return Err(bad("circle.ttr", "`radius` must be positive"));
     }
-    let c = curves::ttr(
-        ucs_tan_obj(s, h1, s.ucs().to_world2(p1))?,
-        p1,
-        ucs_tan_obj(s, h2, s.ucs().to_world2(p2))?,
-        p2,
-        r,
-    )
-    .ok_or_else(|| bad("circle.ttr", "no tangent circle for these entities, reference points and radius"))?;
+    let c = curves::ttr(ucs_tan_obj(s, h1, s.ucs().to_world2(p1))?, p1, ucs_tan_obj(s, h2, s.ucs().to_world2(p2))?, p2, r)
+        .ok_or_else(|| bad("circle.ttr", "no tangent circle for these entities, reference points and radius"))?;
     let h = add_circle_in_ucs(s, c.center, c.radius)?;
     s.doc_mut()?.header.set_f64("CIRCLERAD", c.radius);
     added(h)
@@ -709,7 +703,7 @@ impl Interactive for TanCircleM {
                 Input::Enter => return Ok(Step::Cancel),
                 _ => return Err(other("Select an object.")),
             };
-            let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
+            let h = curves::pick_at_3d(s, pick_wcs).or_else(|| curves::pick_at(s, pick_wcs.xy())).ok_or_else(|| other("*Invalid selection*"))?;
             let o = ucs_tan_obj(s, h, pick_wcs)?;
             self.picks.push((o, p));
             if !self.radius_mode && self.picks.len() == 3 {
