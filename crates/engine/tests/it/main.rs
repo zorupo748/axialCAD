@@ -17,6 +17,7 @@ mod break_closed_polyline;
 mod break_join_locked_layers;
 mod break_keeps_z;
 mod burst;
+mod circle_spatial_tangency;
 mod circle_ucs_and_tangency;
 mod constraint_geometry;
 mod constraint_infer;
