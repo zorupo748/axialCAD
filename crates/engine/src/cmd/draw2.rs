@@ -625,7 +625,7 @@ impl Interactive for TanCircleM {
         if self.picks.len() < need {
             let pick = match i {
                 Input::Point(p) => Some(p),
-                Input::Point3(p3) => Some(s.ucs().to_local(p3).xy()),
+                Input::Point3(p3) => Some(p3.xy()),
                 Input::Enter => return Ok(Step::Cancel),
                 _ => None,
             };
@@ -643,14 +643,14 @@ impl Interactive for TanCircleM {
                     self.picks.clear();
                     other("Circle does not exist.")
                 })?;
-                add_circle_in_ucs(s, c.center, c.radius)?;
+                s.add_entity(helpers::circle(c.center, c.radius))?;
                 return Ok(Step::Done);
             }
             return Ok(Step::Continue);
         }
         let r = match i {
             Input::Point(p) => self.picks.last().map(|x| x.1.dist(p)).unwrap_or(0.0),
-            Input::Point3(p3) => self.picks.last().map(|x| x.1.dist(s.ucs().to_local(p3).xy())).unwrap_or(0.0),
+            Input::Point3(p3) => self.picks.last().map(|x| x.1.dist(p3.xy())).unwrap_or(0.0),
             Input::Text(t) => number(&t).ok_or_else(|| other("Requires numeric distance or second point."))?,
             Input::Enter => s.doc()?.header.f64("CIRCLERAD", 0.0),
             _ => return Ok(Step::Continue),
@@ -664,7 +664,7 @@ impl Interactive for TanCircleM {
         };
         match curves::ttr(o1, p1, o2, p2, r) {
             Some(c) => {
-                add_circle_in_ucs(s, c.center, c.radius)?;
+                s.add_entity(helpers::circle(c.center, c.radius))?;
                 s.doc_mut()?.header.set_f64("CIRCLERAD", r);
                 Ok(Step::Done)
             }

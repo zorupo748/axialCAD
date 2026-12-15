@@ -275,6 +275,115 @@ fn circle_ttt_json_and_command_line() {
     assert!(c.near(centroid, 1e-6) && (rr - (2.0 / 3f64.sqrt() - 1.0)).abs() < 1e-6, "{c:?} {rr}");
 }
 
+#[test]
+fn circle_ttr_ucs_translated_rotated_tilted() {
+    // Translated UCS
+    let mut s_tr = Session::new();
+    s_tr.cmdline("ucs 3 10,20,5 11,20,5 10,21,5").unwrap();
+    s_tr.cmdline("line 0,0 10,0 ").unwrap();
+    s_tr.cmdline("line 0,0 0,10 ").unwrap();
+    s_tr.cmdline("circle ttr 5,0 0,5 2").unwrap();
+    assert!(s_tr.running.is_none());
+    let (c, r) = as_circle(&last(&s_tr));
+    assert!(near(c, 12.0, 22.0) && (r - 2.0).abs() < 1e-9, "{c:?} {r}");
+
+    // Rotated UCS (90 deg CCW in XY: +X_ucs = +Y_wcs, +Y_ucs = -X_wcs)
+    let mut s_rot = Session::new();
+    s_rot.cmdline("ucs 3 10,20,0 10,21,0 9,20,0").unwrap();
+    s_rot.cmdline("line 0,0 10,0 ").unwrap();
+    s_rot.cmdline("line 0,0 0,10 ").unwrap();
+    s_rot.cmdline("circle ttr 5,0 0,5 2").unwrap();
+    assert!(s_rot.running.is_none());
+    let (c, r) = as_circle(&last(&s_rot));
+    assert!(near(c, 8.0, 22.0) && (r - 2.0).abs() < 1e-9, "{c:?} {r}");
+
+    // Tilted UCS (vertical XZ plane)
+    let mut s_tilt = Session::new();
+    s_tilt.cmdline("ucs 3 0,0,0 1,0,0 0,0,1").unwrap();
+    s_tilt.cmdline("line 0,0 10,0 ").unwrap();
+    s_tilt.cmdline("line 0,0 0,10 ").unwrap();
+    s_tilt.cmdline("circle ttr 5,0 0,5 2").unwrap();
+    assert!(
+        s_tilt.log.iter().any(|m| m.contains("Select a line, circle, arc or polyline segment.") || m.contains("*Invalid selection*") || m.contains("Circle does not exist.")),
+        "{:?}",
+        s_tilt.log
+    );
+    s_tilt.cancel();
+    assert!(s_tilt.running.is_none());
+}
+
+#[test]
+fn circle_ttt_ucs_translated_rotated_tilted() {
+    // Translated UCS
+    let mut s_tr = Session::new();
+    s_tr.cmdline("ucs 3 10,20,5 11,20,5 10,21,5").unwrap();
+    s_tr.cmdline("line 0,0 10,0 ").unwrap();
+    s_tr.cmdline("line 0,0 0,10 ").unwrap();
+    s_tr.cmdline("line 4,0 0,3 ").unwrap();
+    s_tr.cmdline("circle.ttt 2,0 0,1 2,1.5").unwrap();
+    assert!(s_tr.running.is_none());
+    let (c, r) = as_circle(&last(&s_tr));
+    assert!(near(c, 11.0, 21.0) && (r - 1.0).abs() < 1e-6, "{c:?} {r}");
+
+    // Rotated UCS (90 deg CCW in XY)
+    let mut s_rot = Session::new();
+    s_rot.cmdline("ucs 3 10,20,0 10,21,0 9,20,0").unwrap();
+    s_rot.cmdline("line 0,0 10,0 ").unwrap();
+    s_rot.cmdline("line 0,0 0,10 ").unwrap();
+    s_rot.cmdline("line 4,0 0,3 ").unwrap();
+    s_rot.cmdline("circle.ttt 2,0 0,1 2,1.5").unwrap();
+    assert!(s_rot.running.is_none());
+    let (c, r) = as_circle(&last(&s_rot));
+    assert!(near(c, 9.0, 21.0) && (r - 1.0).abs() < 1e-6, "{c:?} {r}");
+
+    // Tilted UCS (vertical XZ plane)
+    let mut s_tilt = Session::new();
+    s_tilt.cmdline("ucs 3 0,0,0 1,0,0 0,0,1").unwrap();
+    s_tilt.cmdline("line 0,0 10,0 ").unwrap();
+    s_tilt.cmdline("line 0,0 0,10 ").unwrap();
+    s_tilt.cmdline("line 4,0 0,3 ").unwrap();
+    s_tilt.cmdline("circle.ttt 2,0 0,1 2,1.5").unwrap();
+    assert!(
+        s_tilt.log.iter().any(|m| m.contains("Select a line, circle, arc or polyline segment.") || m.contains("*Invalid selection*") || m.contains("Circle does not exist.")),
+        "{:?}",
+        s_tilt.log
+    );
+    s_tilt.cancel();
+    assert!(s_tilt.running.is_none());
+}
+
+#[test]
+fn circle_ttr_ttt_impossible_tangency_recovery() {
+    // TTR impossible tangency: parallel lines 10 apart, radius 2.
+    let mut s = Session::new();
+    s.cmdline("line 0,0 10,0 ").unwrap();
+    s.cmdline("line 0,10 10,10 ").unwrap();
+    let before = s.doc().unwrap().model.len();
+    s.cmdline("circle ttr 5,0 5,10 2").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(s.doc().unwrap().model.len(), before);
+    assert!(s.log.iter().any(|m| m.contains("Circle does not exist.")), "{:?}", s.log);
+    // Session recovers cleanly for subsequent commands.
+    s.cmdline("circle 0,0 1").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(s.doc().unwrap().model.len(), before + 1);
+
+    // TTT impossible tangency: three parallel lines.
+    let mut s2 = Session::new();
+    s2.cmdline("line 0,0 10,0 ").unwrap();
+    s2.cmdline("line 0,5 10,5 ").unwrap();
+    s2.cmdline("line 0,10 10,10 ").unwrap();
+    let before2 = s2.doc().unwrap().model.len();
+    s2.cmdline("circle.ttt 5,0 5,5 5,10").unwrap();
+    assert_eq!(s2.doc().unwrap().model.len(), before2);
+    assert!(s2.log.iter().any(|m| m.contains("Circle does not exist.")), "{:?}", s2.log);
+    s2.cancel();
+    assert!(s2.running.is_none());
+    s2.cmdline("circle 0,0 1").unwrap();
+    assert!(s2.running.is_none());
+    assert_eq!(s2.doc().unwrap().model.len(), before2 + 1);
+}
+
 // ---------------- ELLIPSE ----------------
 
 #[test]
