@@ -253,25 +253,35 @@ pub(crate) fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_arc(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = if let (Some(a), Some(b), Some(c)) = (point_param(p, "p1"), point_param(p, "p2"), point_param(p, "p3")) {
-        Arc::from_3_points(a, b, c).ok_or_else(|| bad("arc", "points are collinear"))?
-    } else if let (Some(st), Some(c), Some(e)) = (point_param(p, "start"), point_param(p, "center"), point_param(p, "end")) {
-        Arc::from_start_center_end(st, c, e)
-    } else if let Some(c) = point_param(p, "center") {
+    let ucs = s.ucs();
+    let (kind, extrusion) = if let (Some(a), Some(b), Some(c)) = (point3_param(p, "p1"), point3_param(p, "p2"), point3_param(p, "p3")) {
+        let w1 = ucs.to_world(a);
+        let w2 = ucs.to_world(b);
+        let w3 = ucs.to_world(c);
+        super::draw2::arc_3p_spatial(w1, w2, w3).ok_or_else(|| bad("arc", "points are collinear"))?
+    } else if let (Some(st), Some(c), Some(e)) = (point3_param(p, "start"), point3_param(p, "center"), point3_param(p, "end")) {
+        if (st.z - c.z).abs() > 1e-6 || (e.z - c.z).abs() > 1e-6 {
+            return Err(bad("arc", "start, center, and end must be coplanar in the active UCS (equal Z)"));
+        }
+        let a = Arc::from_start_center_end(st.xy(), c.xy(), e.xy());
+        // Zero or non-finite radius (e.g. start == center): refuse, like the interactive ARC and the
+        // arc.* variants, before anything is added (#85).
+        let a = super::curves::finite_arc(a).ok_or_else(|| bad("arc", "these values do not define an arc"))?;
+        super::draw2::arc_in_ucs(a, &ucs, c.z)
+    } else if let Some(c) = point3_param(p, "center") {
         let r = f64_req("arc", p, "radius")?;
         // Checked before `Arc::new`, which would turn a negative radius positive (zero is
         // refused below).
         if r < 0.0 {
             return Err(bad("arc", "`radius` must be positive"));
         }
-        Arc::new(c, r, f64_req("arc", p, "start")?.to_radians(), f64_req("arc", p, "end")?.to_radians())
+        let a = Arc::new(c.xy(), r, f64_req("arc", p, "start")?.to_radians(), f64_req("arc", p, "end")?.to_radians());
+        let a = super::curves::finite_arc(a).ok_or_else(|| bad("arc", "these values do not define an arc"))?;
+        super::draw2::arc_in_ucs(a, &ucs, c.z)
     } else {
         return Err(bad("arc", "give {p1,p2,p3}, {start,center,end} or {center,radius,start,end}"));
     };
-    // Zero or non-finite radius (e.g. start == center): refuse, like the interactive ARC and the
-    // arc.* variants, before anything is added (#85).
-    let a = super::curves::finite_arc(a).ok_or_else(|| bad("arc", "these values do not define an arc"))?;
-    added(s.add_entity(arc(&a))?)
+    added(s.add_entity_with_extrusion(kind, extrusion)?)
 }
 
 fn polygon_entity_in_ucs(ucs: &cadcraft_geom::UcsFrame, vs: Vec<PolyVertex>, elev: f64) -> (EntityKind, Vec3) {

@@ -3,6 +3,7 @@ mod angle_settings;
 mod annotate_options;
 mod annotation_layers;
 mod annotative;
+mod arc_3d_ucs;
 mod arc_ctrl_direction;
 mod array_commands;
 mod assoc_array;

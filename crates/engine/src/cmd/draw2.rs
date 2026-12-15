@@ -287,8 +287,100 @@ impl ArcV {
     }
 }
 
+pub(crate) fn arc_in_plane(a: Arc, origin: Vec3, x_axis: Vec3, y_axis: Vec3, normal: Vec3) -> (EntityKind, Vec3) {
+    let center_wcs = origin + x_axis * a.center.x + y_axis * a.center.y;
+    let (x_ocs, y_ocs, _) = cadcraft_geom::Mat4::ocs_basis(normal);
+    let to_ocs_angle = |ang_2d: f64| {
+        let dir_wcs = x_axis * ang_2d.cos() + y_axis * ang_2d.sin();
+        dir_wcs.dot(y_ocs).atan2(dir_wcs.dot(x_ocs))
+    };
+    let kind = EntityKind::Arc(cadcraft_doc::Arc {
+        center: center_wcs,
+        radius: a.radius,
+        start: to_ocs_angle(a.start),
+        end: to_ocs_angle(a.end),
+    });
+    (kind, normal)
+}
+
+pub(crate) fn arc_in_ucs(a: Arc, ucs: &cadcraft_geom::UcsFrame, z_ucs: f64) -> (EntityKind, Vec3) {
+    let origin = ucs.origin + ucs.z_axis * z_ucs;
+    arc_in_plane(a, origin, ucs.x_axis, ucs.y_axis, ucs.z_axis)
+}
+
+pub(crate) fn arc_3p_spatial(w1: Vec3, w2: Vec3, w3: Vec3) -> Option<(EntityKind, Vec3)> {
+    let a_vec = w2 - w1;
+    let b_vec = w3 - w1;
+    let n_raw = a_vec.cross(b_vec);
+    let n_len = n_raw.len();
+    if !(n_len > 1e-12 && n_len.is_finite()) {
+        return None;
+    }
+    let normal = n_raw / n_len;
+    let denom = 2.0 * n_raw.dot(n_raw);
+    let center_wcs = w1 + (n_raw.cross(a_vec) * b_vec.dot(b_vec) + b_vec.cross(n_raw) * a_vec.dot(a_vec)) / denom;
+    let r = center_wcs.dist(w1);
+    if !(r > 1e-12 && r.is_finite() && center_wcs.is_finite()) {
+        return None;
+    }
+    let (x_ocs, y_ocs, _) = cadcraft_geom::Mat4::ocs_basis(normal);
+    let angle_of = |p: Vec3| {
+        let d = p - center_wcs;
+        d.dot(y_ocs).atan2(d.dot(x_ocs))
+    };
+    let kind = EntityKind::Arc(cadcraft_doc::Arc {
+        center: center_wcs,
+        radius: r,
+        start: angle_of(w1),
+        end: angle_of(w3),
+    });
+    Some((kind, normal))
+}
+
+fn last_curve_end_3d(s: &Session) -> Option<(Vec3, Vec3)> {
+    let d = s.doc().ok()?;
+    let space = s.space();
+    let store = d.space(&space)?;
+    for e in store.iter().collect::<Vec<_>>().into_iter().rev() {
+        match &e.kind {
+            EntityKind::Line(l) => {
+                let dir = (l.b - l.a).normalized();
+                if dir != Vec3::ZERO {
+                    return Some((l.b, dir));
+                }
+            }
+            EntityKind::Arc(a) => {
+                let (x_ocs, y_ocs, _) = cadcraft_geom::Mat4::ocs_basis(e.common.extrusion);
+                let start_pt = a.center + x_ocs * (a.radius * a.start.cos()) + y_ocs * (a.radius * a.start.sin());
+                let end_pt = a.center + x_ocs * (a.radius * a.end.cos()) + y_ocs * (a.radius * a.end.sin());
+                let start_tan = -(x_ocs * (-a.start.sin()) + y_ocs * a.start.cos());
+                let end_tan = x_ocs * (-a.end.sin()) + y_ocs * a.end.cos();
+                let tol = 1e-9 * a.radius.max(1.0);
+                if start_pt.xy().near(s.last_point, tol) && !end_pt.xy().near(s.last_point, tol) {
+                    return Some((start_pt, start_tan.normalized()));
+                }
+                return Some((end_pt, end_tan.normalized()));
+            }
+            EntityKind::LwPolyline(p) if !p.closed => {
+                let segs = cadcraft_geom::Polyline { vertices: p.vertices.clone(), closed: false }.segments();
+                if let Some(sg) = segs.last() {
+                    let (x_ocs, y_ocs, z_ocs) = cadcraft_geom::Mat4::ocs_basis(e.common.extrusion);
+                    let pt_wcs = x_ocs * sg.end().x + y_ocs * sg.end().y + z_ocs * p.elevation;
+                    let tan_2d = sg.tangent(1.0);
+                    let tan_wcs = (x_ocs * tan_2d.x + y_ocs * tan_2d.y).normalized();
+                    if tan_wcs != Vec3::ZERO {
+                        return Some((pt_wcs, tan_wcs));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn seq(v: ArcV) -> Box<dyn Interactive> {
-    Box::new(SeqM { v, vals: Vec::new(), cont: None })
+    Box::new(SeqM { v, vals: Vec::new(), cont: None, z_ucs: None, wcs_pts: Vec::new() })
 }
 
 /// The full ARC prompt sequence (all options; Enter at the first prompt continues the last
@@ -300,8 +392,10 @@ pub(crate) fn arc_machine() -> Box<dyn Interactive> {
 struct SeqM {
     v: ArcV,
     vals: Vec<Val>,
-    /// ARC continuation: start point and tangent.
-    cont: Option<(Vec2, Vec2)>,
+    /// ARC continuation: start point (UCS 3D) and tangent (UCS 2D).
+    cont: Option<(Vec3, Vec2)>,
+    z_ucs: Option<f64>,
+    wcs_pts: Vec<Vec3>,
 }
 
 impl SeqM {
@@ -327,6 +421,15 @@ impl SeqM {
             Ask::Sweep(c, _) => self.vals.get(c).and_then(|v| v.p()),
         }
     }
+    fn base3(&self, s: &Session) -> Option<Vec3> {
+        if let Some((st, _)) = self.cont {
+            return Some(s.ucs().to_world(st));
+        }
+        if self.v == ArcV::ThreeP {
+            return self.wcs_pts.last().copied();
+        }
+        self.base().map(|b| s.ucs().to_world(Vec3::new(b.x, b.y, self.z_ucs.unwrap_or(0.0))))
+    }
 }
 
 impl Interactive for SeqM {
@@ -335,17 +438,22 @@ impl Interactive for SeqM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         if let Some((st, _)) = self.cont {
-            return Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT).base(st);
+            return Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT)
+                .base(st.xy())
+                .base3(s.ucs().to_world(st))
+                .spatial_point();
         }
         let kws: Vec<&str> = self.v.alts(self.vals.len()).iter().map(|a| a.0).collect();
+        let b3 = self.base3(s);
         let p = match self.ask() {
-            Some((m, Ask::Point)) => Prompt::new(m, Accept::POINT).base_opt(self.base()),
-            Some((m, _)) => Prompt::new(m, Accept::POINT_OR_NUMBER).base_opt(self.base()),
+            Some((m, Ask::Point)) => Prompt::new(m, Accept::POINT).base_opt(self.base()).base3_opt(b3).spatial_point(),
+            Some((m, _)) => Prompt::new(m, Accept::POINT_OR_NUMBER).base_opt(self.base()).base3_opt(b3),
             None => Prompt::new("", Accept::default()),
         };
         p.kw(&kws)
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        let ucs = s.ucs();
         if let Some((st, dir)) = self.cont {
             // Ctrl flips the arc: negating the start tangent makes `arc_sed` pick the mirror
             // arc (same two points and center, opposite sweep). `ctrl_down` comes from the
@@ -354,8 +462,19 @@ impl Interactive for SeqM {
             let dir = if s.ctrl_down { -dir } else { dir };
             return match i {
                 Input::Point(e) => {
-                    let a = curves::arc_sed(st, e, dir).ok_or_else(|| other("Invalid end point."))?;
-                    s.add_entity(arc(&a))?;
+                    let a = curves::arc_sed(st.xy(), e, dir).ok_or_else(|| other("Invalid end point."))?;
+                    let (kind, ext) = arc_in_ucs(a, &ucs, st.z);
+                    s.add_entity_with_extrusion(kind, ext)?;
+                    Ok(Step::Done)
+                }
+                Input::Point3(p3) => {
+                    let local = ucs.to_local(p3);
+                    if (local.z - st.z).abs() > 1e-6 {
+                        return Err(other("End point must be coplanar with the continued curve in the active UCS."));
+                    }
+                    let a = curves::arc_sed(st.xy(), local.xy(), dir).ok_or_else(|| other("Invalid end point."))?;
+                    let (kind, ext) = arc_in_ucs(a, &ucs, st.z);
+                    s.add_entity_with_extrusion(kind, ext)?;
                     Ok(Step::Done)
                 }
                 Input::Enter => Ok(Step::Cancel),
@@ -369,16 +488,40 @@ impl Interactive for SeqM {
             return Ok(Step::Continue);
         }
         if i == Input::Enter && self.v == ArcV::ThreeP && self.vals.is_empty() {
-            self.cont = curves::last_curve_end(s);
-            if self.cont.is_none() {
-                s.echo("No line or arc to continue.");
-                return Ok(Step::Cancel);
+            if let Some((st_wcs, dir_wcs)) = last_curve_end_3d(s) {
+                let st_ucs = ucs.to_local(st_wcs);
+                let dir_ucs = Vec3::new(dir_wcs.dot(ucs.x_axis), dir_wcs.dot(ucs.y_axis), dir_wcs.dot(ucs.z_axis));
+                if dir_ucs.z.abs() > 1e-6 || dir_ucs.xy() == Vec2::ZERO {
+                    return Err(other("Cannot continue curve out of the active UCS plane."));
+                }
+                self.cont = Some((st_ucs, dir_ucs.xy().normalized()));
+                return Ok(Step::Continue);
             }
-            return Ok(Step::Continue);
+            s.echo("No line or arc to continue.");
+            return Ok(Step::Cancel);
         }
         let Some((_, ask)) = self.ask() else { return Ok(Step::Done) };
         let val = match (&i, ask) {
-            (Input::Point(q), _) => self.value_from_point(ask, *q),
+            (Input::Point(q), _) => {
+                let z = self.z_ucs.unwrap_or(0.0);
+                self.z_ucs.get_or_insert(z);
+                self.wcs_pts.push(ucs.to_world(Vec3::new(q.x, q.y, z)));
+                self.value_from_point(ask, *q)
+            }
+            (Input::Point3(p3), _) => {
+                let local = ucs.to_local(*p3);
+                if self.v != ArcV::ThreeP {
+                    if let Some(z0) = self.z_ucs {
+                        if (local.z - z0).abs() > 1e-6 {
+                            return Err(other("Points must be coplanar in the active UCS (equal Z)."));
+                        }
+                    } else {
+                        self.z_ucs = Some(local.z);
+                    }
+                }
+                self.wcs_pts.push(*p3);
+                self.value_from_point(ask, local.xy())
+            }
             (Input::Text(t), Ask::Angle(_) | Ask::Sweep(..)) => {
                 // The tangent direction is a direction; included angles are sizes.
                 let au = s.angle_settings();
@@ -394,35 +537,75 @@ impl Interactive for SeqM {
         if self.vals.len() < self.v.steps().len() {
             return Ok(Step::Continue);
         }
+        if self.v == ArcV::ThreeP && self.wcs_pts.len() == 3 {
+            if let Some((kind, ext)) = arc_3p_spatial(self.wcs_pts[0], self.wcs_pts[1], self.wcs_pts[2]) {
+                s.add_entity_with_extrusion(kind, ext)?;
+                return Ok(Step::Done);
+            }
+            self.vals.pop();
+            self.wcs_pts.pop();
+            return Err(other("Invalid arc or circle for these values."));
+        }
         match self.v.build(&self.vals, s.ctrl_down) {
+            Some(EntityKind::Circle(c)) => {
+                let r = c.radius;
+                let z = self.z_ucs.unwrap_or(0.0);
+                let center_wcs = ucs.to_world(Vec3::new(c.center.x, c.center.y, z));
+                s.add_entity_with_extrusion(EntityKind::Circle(cadcraft_doc::Circle { center: center_wcs, radius: r }), ucs.z_axis)?;
+                s.doc_mut()?.header.set_f64("CIRCLERAD", r);
+                Ok(Step::Done)
+            }
+            Some(EntityKind::Arc(a)) => {
+                let z = self.z_ucs.unwrap_or(0.0);
+                let a2d = Arc::new(a.center.xy(), a.radius, a.start, a.end);
+                let (kind, ext) = arc_in_ucs(a2d, &ucs, z);
+                s.add_entity_with_extrusion(kind, ext)?;
+                Ok(Step::Done)
+            }
             Some(k) => {
-                if let EntityKind::Circle(c) = &k {
-                    let r = c.radius;
-                    s.add_entity(k)?;
-                    s.doc_mut()?.header.set_f64("CIRCLERAD", r);
-                } else {
-                    s.add_entity(k)?;
-                }
+                s.add_entity(k)?;
                 Ok(Step::Done)
             }
             None => {
                 self.vals.pop();
+                if matches!(i, Input::Point(_) | Input::Point3(_)) {
+                    self.wcs_pts.pop();
+                }
                 Err(other("Invalid arc or circle for these values."))
             }
         }
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        let ucs = s.ucs();
         if let Some((st, d)) = self.cont {
             let d = if s.ctrl_down { -d } else { d };
-            return curves::arc_sed(st, c, d).map(|a| vec![arc(&a)]).unwrap_or_default();
+            return curves::arc_sed(st.xy(), c, d).map(|a| vec![arc_in_ucs(a, &ucs, st.z).0]).unwrap_or_default();
         }
         let Some((_, ask)) = self.ask() else { return Vec::new() };
         let Some(v) = self.value_from_point(ask, c) else { return Vec::new() };
         let mut vals = self.vals.clone();
         vals.push(v);
-        let mut out: Vec<EntityKind> = self.base().map(|b| vec![line(b, c)]).unwrap_or_default();
+        let z = self.z_ucs.unwrap_or(0.0);
+        let mut out: Vec<EntityKind> = self
+            .base()
+            .map(|b| line3(ucs.to_world(Vec3::new(b.x, b.y, z)), ucs.to_world(Vec3::new(c.x, c.y, z))))
+            .into_iter()
+            .collect();
         if vals.len() == self.v.steps().len() {
-            out.extend(self.v.build(&vals, s.ctrl_down));
+            match self.v.build(&vals, s.ctrl_down) {
+                Some(EntityKind::Arc(a)) => {
+                    let a2d = Arc::new(a.center.xy(), a.radius, a.start, a.end);
+                    out.push(arc_in_ucs(a2d, &ucs, z).0);
+                }
+                Some(EntityKind::Circle(ci)) => {
+                    out.push(EntityKind::Circle(cadcraft_doc::Circle {
+                        center: ucs.to_world(Vec3::new(ci.center.x, ci.center.y, z)),
+                        radius: ci.radius,
+                    }));
+                }
+                Some(k) => out.push(k),
+                None => {}
+            }
         }
         out
     }
@@ -436,54 +619,77 @@ fn direction_param(p: &Value) -> Option<f64> {
     }
 }
 
-fn arc_from_params(p: &Value) -> Result<EntityKind> {
-    let st = point_param(p, "start");
-    let c = point_param(p, "center");
-    let e = point_param(p, "end");
+fn arc_from_params(p: &Value, ucs: &cadcraft_geom::UcsFrame) -> Result<(EntityKind, Vec3)> {
+    let st = point3_param(p, "start");
+    let c = point3_param(p, "center");
+    let e = point3_param(p, "end");
+    let zs: Vec<f64> = [st, c, e].into_iter().flatten().map(|q| q.z).collect();
+    let z_ucs = zs.first().copied().unwrap_or(0.0);
+    if zs.iter().any(|&z| (z - z_ucs).abs() > 1e-6) {
+        return Err(bad("arc", "points must be coplanar in the active UCS (equal Z)"));
+    }
     let ang = p.get("angle").and_then(Value::as_f64).filter(|v| v.is_finite()).map(f64::to_radians);
     let len = p.get("length").and_then(Value::as_f64).filter(|v| v.is_finite());
     let rad = p.get("radius").and_then(Value::as_f64).filter(|v| v.is_finite());
     let dir = direction_param(p);
     let a = match (st, c, e) {
-        (Some(st), Some(c), Some(e)) => Some(Arc::from_start_center_end(st, c, e)),
+        (Some(st), Some(c), Some(e)) => Some(Arc::from_start_center_end(st.xy(), c.xy(), e.xy())),
         (Some(st), Some(c), None) => match (ang, len) {
-            (Some(a), _) => curves::arc_sca(st, c, a),
-            (None, Some(l)) => curves::arc_scl(st, c, l),
+            (Some(a), _) => curves::arc_sca(st.xy(), c.xy(), a),
+            (None, Some(l)) => curves::arc_scl(st.xy(), c.xy(), l),
             _ => return Err(bad("arc", "start+center needs `end`, `angle` or `length`")),
         },
         (Some(st), None, Some(e)) => match (ang, dir, rad) {
-            (Some(a), _, _) => curves::arc_sea(st, e, a),
-            (None, Some(d), _) => curves::arc_sed(st, e, Vec2::from_angle(d)),
-            (None, None, Some(r)) => curves::arc_ser(st, e, r),
+            (Some(a), _, _) => curves::arc_sea(st.xy(), e.xy(), a),
+            (None, Some(d), _) => curves::arc_sed(st.xy(), e.xy(), Vec2::from_angle(d)),
+            (None, None, Some(r)) => curves::arc_ser(st.xy(), e.xy(), r),
             _ => return Err(bad("arc", "start+end needs `angle`, `direction` or `radius`")),
         },
         _ => return Err(bad("arc", "give start with center and/or end (see params)")),
     };
     let a = a.filter(|a| a.radius > 1e-12 && a.radius.is_finite()).ok_or_else(|| bad("arc", "these values do not define an arc"))?;
-    Ok(arc(&a))
+    Ok(arc_in_ucs(a, ucs, z_ucs))
 }
 
 fn run_arc_variant(s: &mut Session, p: &Value) -> Result<Value> {
-    let k = arc_from_params(p)?;
-    added(s.add_entity(k)?)
+    let (k, ext) = arc_from_params(p, &s.ucs())?;
+    added(s.add_entity_with_extrusion(k, ext)?)
 }
 
 fn run_arc_continue(s: &mut Session, p: &Value) -> Result<Value> {
-    let e = point_req("arc.continue", p, "end")?;
-    let (st, dir) = match (point_param(p, "start"), direction_param(p)) {
-        (Some(st), Some(d)) => (st, Vec2::from_angle(d)),
-        _ => curves::last_curve_end(s).ok_or_else(|| bad("arc.continue", "no line or arc to continue from"))?,
+    let ucs = s.ucs();
+    let e = point3_req("arc.continue", p, "end")?;
+    let (st, dir) = match (point3_param(p, "start"), direction_param(p)) {
+        (Some(st), Some(d)) => {
+            if (st.z - e.z).abs() > 1e-6 {
+                return Err(bad("arc.continue", "start and end must be coplanar in the active UCS (equal Z)"));
+            }
+            (st, Vec2::from_angle(d))
+        }
+        _ => {
+            let (st_wcs, dir_wcs) = last_curve_end_3d(s).ok_or_else(|| bad("arc.continue", "no line or arc to continue from"))?;
+            let st_ucs = ucs.to_local(st_wcs);
+            let dir_ucs = Vec3::new(dir_wcs.dot(ucs.x_axis), dir_wcs.dot(ucs.y_axis), dir_wcs.dot(ucs.z_axis));
+            if dir_ucs.z.abs() > 1e-6 || dir_ucs.xy() == Vec2::ZERO {
+                return Err(bad("arc.continue", "cannot continue curve out of the active UCS plane"));
+            }
+            if (e.z - st_ucs.z).abs() > 1e-6 {
+                return Err(bad("arc.continue", "end point must be coplanar with the continued curve in the active UCS"));
+            }
+            (st_ucs, dir_ucs.xy().normalized())
+        }
     };
-    let a = curves::arc_sed(st, e, dir).ok_or_else(|| bad("arc.continue", "end point is on the tangent line"))?;
-    let h = s.add_entity(arc(&a))?;
+    let a = curves::arc_sed(st.xy(), e.xy(), dir).ok_or_else(|| bad("arc.continue", "end point is on the tangent line"))?;
+    let (kind, ext) = arc_in_ucs(a, &ucs, st.z);
+    let h = s.add_entity_with_extrusion(kind, ext)?;
     // The next continuation starts where this arc was drawn to, not at its stored CCW end.
-    s.last_point = e;
+    s.last_point = e.xy();
     added(h)
 }
 
 #[derive(Default)]
 struct ArcContinueM {
-    from: Option<(Vec2, Vec2)>,
+    from: Option<(Vec3, Vec2)>,
 }
 
 impl Interactive for ArcContinueM {
@@ -491,24 +697,46 @@ impl Interactive for ArcContinueM {
         "ARC"
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
-        self.from = curves::last_curve_end(s);
-        if self.from.is_none() {
-            s.echo("No line or arc to continue.");
-            return Ok(Step::Cancel);
+        let ucs = s.ucs();
+        if let Some((st_wcs, dir_wcs)) = last_curve_end_3d(s) {
+            let st_ucs = ucs.to_local(st_wcs);
+            let dir_ucs = Vec3::new(dir_wcs.dot(ucs.x_axis), dir_wcs.dot(ucs.y_axis), dir_wcs.dot(ucs.z_axis));
+            if dir_ucs.z.abs() > 1e-6 || dir_ucs.xy() == Vec2::ZERO {
+                s.echo("Cannot continue curve out of the active UCS plane.");
+                return Ok(Step::Cancel);
+            }
+            self.from = Some((st_ucs, dir_ucs.xy().normalized()));
+            return Ok(Step::Continue);
         }
-        Ok(Step::Continue)
+        s.echo("No line or arc to continue.");
+        Ok(Step::Cancel)
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT).base_opt(self.from.map(|f| f.0))
+        Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT)
+            .base_opt(self.from.map(|f| f.0.xy()))
+            .base3_opt(self.from.map(|f| s.ucs().to_world(f.0)))
+            .spatial_point()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let Some((st, dir)) = self.from else { return Ok(Step::Cancel) };
+        let ucs = s.ucs();
         // Ctrl flips the direction, exactly as in `SeqM::input`.
         let dir = if s.ctrl_down { -dir } else { dir };
         match i {
             Input::Point(e) => {
-                let a = curves::arc_sed(st, e, dir).ok_or_else(|| other("Invalid end point."))?;
-                s.add_entity(arc(&a))?;
+                let a = curves::arc_sed(st.xy(), e, dir).ok_or_else(|| other("Invalid end point."))?;
+                let (kind, ext) = arc_in_ucs(a, &ucs, st.z);
+                s.add_entity_with_extrusion(kind, ext)?;
+                Ok(Step::Done)
+            }
+            Input::Point3(p3) => {
+                let local = ucs.to_local(p3);
+                if (local.z - st.z).abs() > 1e-6 {
+                    return Err(other("End point must be coplanar with the continued curve in the active UCS."));
+                }
+                let a = curves::arc_sed(st.xy(), local.xy(), dir).ok_or_else(|| other("Invalid end point."))?;
+                let (kind, ext) = arc_in_ucs(a, &ucs, st.z);
+                s.add_entity_with_extrusion(kind, ext)?;
                 Ok(Step::Done)
             }
             Input::Enter => Ok(Step::Cancel),
@@ -516,13 +744,14 @@ impl Interactive for ArcContinueM {
         }
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        let ucs = s.ucs();
         self.from
             .and_then(|(st, dir)| {
                 let dir = if s.ctrl_down { -dir } else { dir };
-                curves::arc_sed(st, c, dir)
+                curves::arc_sed(st.xy(), c, dir).map(|a| arc_in_ucs(a, &ucs, st.z).0)
             })
-            .map(|a| vec![arc(&a)])
-            .unwrap_or_default()
+            .into_iter()
+            .collect()
     }
 }
 
