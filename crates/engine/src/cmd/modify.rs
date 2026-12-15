@@ -2141,6 +2141,7 @@ fn extend_geometry(s: &Session, h: Handle, pick: Vec2, edges: Edges, click: Opti
 const CHAMFER_LINES_ONLY: &str =
     "CHAMFER works on lines (and polylines with the Polyline option); it cannot chamfer arcs, circles, ellipses or splines.";
 
+#[allow(dead_code)]
 fn as_line(e: &Entity) -> Option<Line> {
     match &e.kind {
         EntityKind::Line(l) => Some(Line::new(l.a.xy(), l.b.xy())),
