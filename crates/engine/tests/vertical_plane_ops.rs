@@ -211,19 +211,9 @@ fn fillet_arc_planes_xy_xz_yz_tilted() {
     // XY plane (WCS)
     check_fillet_in_ucs(UcsFrame::world());
     // XZ plane (normal = -Y)
-    check_fillet_in_ucs(UcsFrame {
-        origin: Vec3::new(0.0, 100.0, 0.0),
-        x_axis: Vec3::X,
-        y_axis: Vec3::Z,
-        z_axis: Vec3::new(0.0, -1.0, 0.0),
-    });
+    check_fillet_in_ucs(UcsFrame { origin: Vec3::new(0.0, 100.0, 0.0), x_axis: Vec3::X, y_axis: Vec3::Z, z_axis: Vec3::new(0.0, -1.0, 0.0) });
     // YZ plane (normal = +X)
-    check_fillet_in_ucs(UcsFrame {
-        origin: Vec3::new(500.0, 0.0, 0.0),
-        x_axis: Vec3::new(0.0, 0.0, -1.0),
-        y_axis: Vec3::Y,
-        z_axis: Vec3::X,
-    });
+    check_fillet_in_ucs(UcsFrame { origin: Vec3::new(500.0, 0.0, 0.0), x_axis: Vec3::new(0.0, 0.0, -1.0), y_axis: Vec3::Y, z_axis: Vec3::X });
     // Tilted plane
     let z = Vec3::new(1.0, 1.0, 1.0).normalized();
     let x = Vec3::Z.cross(z).normalized();
