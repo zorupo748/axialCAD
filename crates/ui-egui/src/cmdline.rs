@@ -35,6 +35,10 @@ pub struct CmdLine {
     pub dyn_active_field: Option<usize>,
     /// Where the Dynamic Input tooltip stays while the options menu is open.
     pub options_anchor: Option<Pos2>,
+    /// Active suggestion index in the AutoComplete popup.
+    pub sug_index: usize,
+    /// True when the user pressed Escape to dismiss AutoComplete for the current buffer.
+    pub sug_closed: bool,
 }
 
 /// The most history lines the command line shows above its bar.
@@ -135,6 +139,13 @@ pub struct Suggestion {
     pub display: String,
     /// Human-readable command label (e.g. "Rectangle").
     pub label: &'static str,
+}
+
+fn open_suggestions(app: &CadApp) -> Vec<Suggestion> {
+    if app.session.prompting() || app.cmd.sug_closed {
+        return Vec::new();
+    }
+    suggestions(&app.cmd.buffer)
 }
 
 /// Matching command names/aliases for AutoComplete.
@@ -355,18 +366,34 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     } else {
                         app.cmd.dyn_active_field = None;
                         app.cmd.buffer.push_str(&t);
+                        app.cmd.sug_closed = false;
+                        app.cmd.sug_index = 0;
                     }
                 }
             }
             egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
-                Key::Enter => submit(app),
+                Key::Enter => {
+                    let sug = open_suggestions(app);
+                    if let Some(s) = sug.get(app.cmd.sug_index.min(sug.len().saturating_sub(1))) {
+                        app.cmd.buffer = s.id.clone();
+                        app.cmd.sug_index = 0;
+                        app.cmd.sug_closed = false;
+                    }
+                    submit(app);
+                }
                 Key::Escape => {
                     crate::debug_cursor::trace_escape(ctx, "cmdline::keyboard", "Escape pressed in cmdline buffer/prompt");
                     if egui::Popup::is_any_open(ctx) || app.canvas.popup_open {
                         continue;
                     }
+                    if !open_suggestions(app).is_empty() {
+                        app.cmd.sug_closed = true;
+                        continue;
+                    }
                     app.cmd.buffer.clear();
                     app.cmd.dyn_active_field = None;
+                    app.cmd.sug_closed = false;
+                    app.cmd.sug_index = 0;
                     app.session.cancel();
                 }
                 Key::Backspace => {
@@ -390,10 +417,17 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     } else {
                         app.cmd.dyn_active_field = None;
                         app.cmd.buffer.pop();
+                        app.cmd.sug_closed = false;
+                        app.cmd.sug_index = 0;
                     }
                 }
                 Key::ArrowUp if !modifiers.any() => {
-                    if !app.cmd.history.is_empty() {
+                    let sug = open_suggestions(app);
+                    if !sug.is_empty() {
+                        let len = sug.len();
+                        let cur = app.cmd.sug_index.min(len - 1);
+                        app.cmd.sug_index = (cur + len - 1) % len;
+                    } else if !app.cmd.history.is_empty() {
                         let n = app.cmd.history.len();
                         let pos = app.cmd.history_pos.map(|p| p.saturating_sub(1)).unwrap_or(n - 1);
                         app.cmd.history_pos = Some(pos);
@@ -401,7 +435,12 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     }
                 }
                 Key::ArrowDown if !modifiers.any() => {
-                    if !options_key(app, 1)
+                    let sug = open_suggestions(app);
+                    if !sug.is_empty() {
+                        let len = sug.len();
+                        let cur = app.cmd.sug_index.min(len - 1);
+                        app.cmd.sug_index = (cur + 1) % len;
+                    } else if !options_key(app, 1)
                         && let Some(p) = app.cmd.history_pos
                     {
                         let np = p + 1;
@@ -608,37 +647,38 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
         false,
     );
     // AutoComplete list.
-    if !app.session.prompting() {
-        let sug = suggestions(&app.cmd.buffer);
-        if !sug.is_empty() {
-            let rh = 20.0;
-            let lr = Rect::from_min_size(
-                pos2(
-                    bar.left() + 24.0,
-                    bar.top() - 6.0 - rh * sug.len() as f32 - (if lines.is_empty() { 0.0 } else { 16.0 * lines.len() as f32 + 6.0 }),
-                ),
-                vec2((bar.width() - 24.0).max(0.0), rh * sug.len() as f32),
+    let sug = open_suggestions(app);
+    if !sug.is_empty() {
+        let active_idx = app.cmd.sug_index.min(sug.len() - 1);
+        let rh = 20.0;
+        let lr = Rect::from_min_size(
+            pos2(
+                bar.left() + 24.0,
+                bar.top() - 6.0 - rh * sug.len() as f32 - (if lines.is_empty() { 0.0 } else { 16.0 * lines.len() as f32 + 6.0 }),
+            ),
+            vec2((bar.width() - 24.0).max(0.0), rh * sug.len() as f32),
+        );
+        p.rect_filled(lr, 3.0, t.list_bg);
+        p.rect_stroke(lr, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
+        for (i, s) in sug.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(lr.left(), lr.top() + rh * i as f32), vec2(lr.width(), rh));
+            let resp = ui.interact(r, ui.id().with(("sug", i)), Sense::click());
+            if resp.hovered() || i == active_idx {
+                p.rect_filled(r.shrink(1.0), 2.0, if resp.hovered() { t.cmd_keyword_hover } else { t.list_row });
+            }
+            p.text(Pos2::new(r.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, &s.display, crate::theme::body(), t.text);
+            p.text(
+                Pos2::new(r.right() - 8.0, r.center().y),
+                egui::Align2::RIGHT_CENTER,
+                crate::i18n::t(s.label),
+                crate::theme::small(),
+                t.text_faint,
             );
-            p.rect_filled(lr, 3.0, t.list_bg);
-            p.rect_stroke(lr, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
-            for (i, s) in sug.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(lr.left(), lr.top() + rh * i as f32), vec2(lr.width(), rh));
-                let resp = ui.interact(r, ui.id().with(("sug", i)), Sense::click());
-                if resp.hovered() || i == 0 {
-                    p.rect_filled(r.shrink(1.0), 2.0, if resp.hovered() { t.cmd_keyword_hover } else { t.list_row });
-                }
-                p.text(Pos2::new(r.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, &s.display, crate::theme::body(), t.text);
-                p.text(
-                    Pos2::new(r.right() - 8.0, r.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    crate::i18n::t(s.label),
-                    crate::theme::small(),
-                    t.text_faint,
-                );
-                if resp.clicked() {
-                    app.cmd.buffer.clear();
-                    app.start(&s.id.to_ascii_lowercase());
-                }
+            if resp.clicked() {
+                app.cmd.buffer.clear();
+                app.cmd.sug_index = 0;
+                app.cmd.sug_closed = false;
+                app.start(&s.id.to_ascii_lowercase());
             }
         }
     }
@@ -670,12 +710,10 @@ fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
     let top = window.or(lines).map_or(bar.top(), |r| r.top());
     let grip = Rect::from_min_max(pos2(bar.left(), top - 3.0), pos2(bar.right(), top + 3.0));
     let mut all = bar.union(grip);
-    if !app.session.prompting() {
-        let k = suggestions(&app.cmd.buffer).len();
-        if k > 0 {
-            let above = if n == 0 { 0.0 } else { LINE_H * n as f32 + 6.0 };
-            all = all.union(Rect::from_min_size(pos2(bar.left(), bar.top() - 6.0 - 20.0 * k as f32 - above), vec2(bar.width(), 1.0)));
-        }
+    let k = open_suggestions(app).len();
+    if k > 0 {
+        let above = if n == 0 { 0.0 } else { LINE_H * n as f32 + 6.0 };
+        all = all.union(Rect::from_min_size(pos2(bar.left(), bar.top() - 6.0 - 20.0 * k as f32 - above), vec2(bar.width(), 1.0)));
     }
     Zones { lines, window, chevron: Rect::from_center_size(pos2(bar.right() - 14.0, bar.center().y), vec2(24.0, 22.0)), grip, all }
 }
@@ -962,5 +1000,69 @@ mod autocomplete_tests {
         app.cmd.buffer = "rec".to_string();
         tab(&mut app);
         assert_eq!(app.cmd.buffer, "RECTANG");
+    }
+
+    fn send_key(app: &mut CadApp, key: Key) {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out = ctx.run_ui(raw, |_| {
+            keyboard(app, &ctx);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn autocomplete_arrow_navigation_and_enter_executes_selected() {
+        let mut app = CadApp::new(cadcraft_engine::Session::empty(), crate::Services::default());
+        app.cmd.buffer = "c".to_string();
+        let sug = open_suggestions(&app);
+        assert!(sug.len() >= 2);
+        assert_eq!(sug[0].id, "CIRCLE");
+        assert_eq!(app.cmd.sug_index, 0);
+
+        send_key(&mut app, Key::ArrowDown);
+        assert_eq!(app.cmd.sug_index, 1);
+
+        send_key(&mut app, Key::ArrowUp);
+        assert_eq!(app.cmd.sug_index, 0);
+
+        send_key(&mut app, Key::ArrowDown);
+        let second_id = sug[1].id.clone();
+        send_key(&mut app, Key::Enter);
+        assert!(app.cmd.buffer.is_empty());
+        assert_eq!(app.cmd.history.last().map(String::as_str), Some(second_id.as_str()));
+    }
+
+    #[test]
+    fn autocomplete_escape_closes_without_executing_and_preserves_history() {
+        let mut app = CadApp::new(cadcraft_engine::Session::empty(), crate::Services::default());
+        app.cmd.history = vec!["LINE".to_string(), "CIRCLE".to_string()];
+        app.cmd.buffer = "rec".to_string();
+        assert!(!open_suggestions(&app).is_empty());
+
+        send_key(&mut app, Key::Escape);
+        assert!(app.cmd.sug_closed);
+        assert_eq!(app.cmd.buffer, "rec");
+        assert!(!app.session.prompting());
+        assert!(open_suggestions(&app).is_empty());
+
+        send_key(&mut app, Key::ArrowUp);
+        assert_eq!(app.cmd.buffer, "CIRCLE");
+    }
+
+    #[test]
+    fn autocomplete_does_not_intercept_when_prompting() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.cmdline("line");
+        assert!(app.session.prompting());
+        app.cmd.buffer = "rec".to_string();
+        assert!(open_suggestions(&app).is_empty());
     }
 }

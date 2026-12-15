@@ -551,9 +551,17 @@ pub(crate) fn run_ucs_list(s: &mut Session, _p: &Value) -> Result<Value> {
 // Interactive machines
 // -----------------------------------------------------------------------------
 
-#[derive(Default)]
 pub(crate) struct UcsM {
     sub: Option<Box<dyn Interactive>>,
+    /// True while `UcsM` is in its initial 3-point start before any point has been picked,
+    /// allowing top-level keywords (`World`, `Previous`, `Origin`, etc.) to override 3-point.
+    initial_3point: bool,
+}
+
+impl Default for UcsM {
+    fn default() -> Self {
+        Self { sub: Some(Box::new(Ucs3PointM::default())), initial_3point: true }
+    }
 }
 
 impl Interactive for UcsM {
@@ -579,7 +587,11 @@ impl Interactive for UcsM {
     }
 
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        if let Some(sub) = &mut self.sub {
+        if self.initial_3point && matches!(i, Input::Keyword(_) | Input::Text(_)) {
+            self.sub = None;
+            self.initial_3point = false;
+        } else if let Some(sub) = &mut self.sub {
+            self.initial_3point = false;
             let res = sub.input(s, i)?;
             if matches!(res, Step::Done | Step::Cancel) {
                 self.sub = None;
@@ -1835,4 +1847,47 @@ fn build_triad_preview(origin: Vec3, x: Vec3, y: Vec3, z: Vec3, len: f64) -> Vec
         EntityKind::Line(Line { a: origin, b: origin + y * (len * 0.8) }),
         EntityKind::Line(Line { a: origin, b: origin + z * (len * 0.6) }),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scp_starts_3point_directly() {
+        let mut s = Session::new();
+        let _ = s.cmdline("scp");
+        assert!(s.prompting());
+        let p = s.current_prompt().expect("3-point origin prompt");
+        assert!(p.message.starts_with("Specify new origin point"), "unexpected prompt: {}", p.message);
+
+        let _ = s.cmdline("1,2,0");
+        assert!(s.prompting());
+        assert_eq!(s.current_prompt().expect("x-axis prompt").message, "Specify point on X-axis:");
+
+        let _ = s.cmdline("1,0,0");
+        assert!(s.prompting());
+        assert_eq!(
+            s.current_prompt().expect("xy-plane prompt").message,
+            "Specify point on the XY plane with positive Y value:"
+        );
+
+        let _ = s.cmdline("0,1,0");
+        assert!(!s.prompting());
+        assert!((s.ucs().origin - Vec3::new(1.0, 2.0, 0.0)).len() < 1e-6);
+    }
+
+    #[test]
+    fn scp_still_accepts_world_keyword() {
+        let mut s = Session::new();
+        s.execute("ucs.3point", &json!({ "origin": [5.0, 0.0, 0.0], "x_axis": [6.0, 0.0, 0.0], "y_pt": [5.0, 0.0, 1.0] }))
+            .expect("set custom ucs");
+        assert!(!s.ucs().is_world());
+
+        let _ = s.cmdline("scp");
+        assert!(s.prompting());
+        let _ = s.cmdline("W");
+        assert!(!s.prompting());
+        assert!(s.ucs().is_world());
+    }
 }
