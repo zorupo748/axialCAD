@@ -43,7 +43,11 @@ fn dir_param(p: &Value, key: &str) -> Result<Option<Vec2>> {
 }
 
 fn edit(sp: &Spline, opt: &str, p: &Value) -> Result<EntityKind> {
-    let spline = |s: Spline| Ok(EntityKind::Spline(s));
+    let z = sp.elevation;
+    let spline = |mut s: Spline| {
+        s.elevation = z;
+        Ok(EntityKind::Spline(s))
+    };
     match opt {
         "close" => spline(spline_close(sp)),
         "open" => spline(spline_open(sp)),

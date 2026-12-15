@@ -976,17 +976,17 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2) -> Option<Entit
             let ln = Line::new(l.a.xy(), l.b.xy());
             let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
             let o = ln.offset(dist * sgn);
-            Some(line(o.a, o.b))
+            Some(line3(o.a.to3(l.a.z), o.b.to3(l.b.z)))
         }
         EntityKind::Circle(c) => {
             let inside = side.dist(c.center.xy()) < c.radius;
             let r = if inside { c.radius - dist } else { c.radius + dist };
-            (r > 1e-12).then(|| circle(c.center.xy(), r))
+            (r > 1e-12).then(|| EntityKind::Circle(cadcraft_doc::Circle { center: c.center, radius: r }))
         }
         EntityKind::Arc(a) => {
             let inside = side.dist(a.center.xy()) < a.radius;
             let r = if inside { a.radius - dist } else { a.radius + dist };
-            (r > 1e-12).then(|| arc(&Arc::new(a.center.xy(), r, a.start, a.end)))
+            (r > 1e-12).then(|| with_z(arc(&Arc::new(a.center.xy(), r, a.start, a.end)), a.center.z))
         }
         EntityKind::Ellipse(e) => {
             // Approximate with a polyline offset of the tessellation.
@@ -2177,13 +2177,23 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
     match &e.kind {
         EntityKind::LwPolyline(p) => {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
+            let to_wcs = |pt: Vec2| {
+                let ocs = Vec3::new(pt.x, pt.y, p.elevation);
+                if e.common.extrusion.near(Vec3::Z, 1e-9) { ocs } else { cadcraft_geom::Mat4::ocs_to_wcs(e.common.extrusion, ocs) }
+            };
             Some(
                 pl.segments()
                     .into_iter()
                     .map(|s| {
                         let k = match s {
-                            Segment::Line(l) => line(l.a, l.b),
-                            Segment::Arc { arc: a, .. } => arc(&a),
+                            Segment::Line(l) => line3(to_wcs(l.a), to_wcs(l.b)),
+                            Segment::Arc { arc: a, .. } => {
+                                let mut ak = arc(&a);
+                                if let EntityKind::Arc(ref mut da) = ak {
+                                    da.center = to_wcs(a.center);
+                                }
+                                ak
+                            }
                         };
                         Entity { handle: Handle(0), common: e.common.clone(), kind: k }
                     })
@@ -2505,13 +2515,23 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     // Source entity of each segment in `segs`, so only entities that end up in the chain are removed.
     let mut owners: Vec<Handle> = Vec::new();
     let mut common = None;
+    let mut elev: Option<f64> = None;
     for h in hs {
         let Some(e) = d.entity(*h) else { continue };
         common.get_or_insert_with(|| e.common.clone());
         match &e.kind {
-            EntityKind::Line(l) => segs.push(Segment::Line(Line::new(l.a.xy(), l.b.xy()))),
-            EntityKind::Arc(a) => segs.push(Segment::Arc { arc: Arc::new(a.center.xy(), a.radius, a.start, a.end), ccw: true }),
-            EntityKind::LwPolyline(p) if !p.closed => segs.extend(Polyline { vertices: p.vertices.clone(), closed: false }.segments()),
+            EntityKind::Line(l) => {
+                elev.get_or_insert(l.a.z);
+                segs.push(Segment::Line(Line::new(l.a.xy(), l.b.xy())));
+            }
+            EntityKind::Arc(a) => {
+                elev.get_or_insert(a.center.z);
+                segs.push(Segment::Arc { arc: Arc::new(a.center.xy(), a.radius, a.start, a.end), ccw: true });
+            }
+            EntityKind::LwPolyline(p) if !p.closed => {
+                elev.get_or_insert(p.elevation);
+                segs.extend(Polyline { vertices: p.vertices.clone(), closed: false }.segments());
+            }
             _ => {}
         }
         owners.resize(segs.len(), *h);
@@ -2568,7 +2588,11 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     }
     let nh = doc.new_handle();
     if let Some(st) = doc.space_mut(&space) {
-        st.push(Entity { handle: nh, common: common.unwrap_or_default(), kind: lwpoly(vs, closed) });
+        let mut k = lwpoly(vs, closed);
+        if let EntityKind::LwPolyline(ref mut pl) = k {
+            pl.elevation = elev.unwrap_or(0.0);
+        }
+        st.push(Entity { handle: nh, common: common.unwrap_or_default(), kind: k });
     }
     s.set_selection(Vec::new());
     Ok(Some(nh))
@@ -3877,6 +3901,30 @@ fn fillet_corner(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2: Vec2, r:
         }
     };
     let made = fillet_lines(s, h1, p1, h2, p2, r, chamfer)?;
+    let elev = k1.as_ref().and_then(|k| match k {
+        EntityKind::Line(l) => Some(l.a.z),
+        EntityKind::Arc(a) => Some(a.center.z),
+        _ => None,
+    });
+    if let Some(z) = elev.filter(|z| z.abs() > 1e-12) {
+        let apply_z = |k: &mut EntityKind| match k {
+            EntityKind::Line(l) => {
+                l.a.z = z;
+                l.b.z = z;
+            }
+            EntityKind::Arc(a) => a.center.z = z,
+            _ => {}
+        };
+        let doc = s.doc_mut()?;
+        if trim {
+            for h in [h1, h2] {
+                let _ = doc.modify_entity(h, |e| apply_z(&mut e.kind));
+            }
+        }
+        if let Some(mh) = made {
+            let _ = doc.modify_entity(mh, |e| apply_z(&mut e.kind));
+        }
+    }
     if !trim {
         let doc = s.doc_mut()?;
         for (h, k) in [(h1, k1), (h2, k2)] {

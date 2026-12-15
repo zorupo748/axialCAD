@@ -105,7 +105,7 @@ fn ellipse_interactive_point3_base3_and_isocircle() {
     let p2_wcs = ucs.to_world(Vec3::new(3.0, 0.0, 4.0));
     let p3_wcs = ucs.to_world(Vec3::new(0.0, 1.5, 4.0));
     s.input(Input::Point3(p1_wcs)).unwrap();
-    let prompt = s.prompting().unwrap();
+    let prompt = s.current_prompt().unwrap();
     assert_vec3_near(prompt.base3.unwrap(), p1_wcs, "prompt base3");
     s.input(Input::Point3(p2_wcs)).unwrap();
     s.input(Input::Point3(p3_wcs)).unwrap();
