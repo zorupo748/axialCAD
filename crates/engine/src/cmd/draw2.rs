@@ -976,36 +976,53 @@ fn ellipse_from_axis(p1: Vec2, p2: Vec2, half: f64) -> Option<Ellipse> {
     Some(if half > ml { Ellipse::full(c, m.normalized().perp() * half, ml / half) } else { Ellipse::full(c, m, half / ml) })
 }
 
-fn axis_ellipse_params(cmd: &str, p: &Value) -> Result<Ellipse> {
-    let p1 = point_req(cmd, p, "p1")?;
-    let p2 = point_req(cmd, p, "p2")?;
-    let half = match point_param(p, "p3") {
+fn axis_ellipse_params(cmd: &str, p: &Value) -> Result<(Ellipse, f64)> {
+    let p1 = point3_param(p, "p1").or_else(|| point_param(p, "p1").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad(cmd, "`p1` is required"))?;
+    let p2 = point3_param(p, "p2").or_else(|| point_param(p, "p2").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad(cmd, "`p2` is required"))?;
+    if (p1.z - p2.z).abs() > 1e-6 {
+        return Err(bad(cmd, "axis endpoints must be coplanar in the active UCS"));
+    }
+    let half = match point3_param(p, "p3").or_else(|| point_param(p, "p3").map(|q| Vec3::new(q.x, q.y, p1.z))) {
         Some(p3) => {
-            let ax = Line::new(p1, p2);
-            ax.project(p3).dist(p3)
+            if (p3.z - p1.z).abs() > 1e-6 {
+                return Err(bad(cmd, "third point must be coplanar with the axis in the active UCS"));
+            }
+            let ax = Line::new(p1.xy(), p2.xy());
+            ax.project(p3.xy()).dist(p3.xy())
         }
         None => f64_req(cmd, p, "distance")?,
     };
-    ellipse_from_axis(p1, p2, half).ok_or_else(|| bad(cmd, "degenerate ellipse"))
+    let e = ellipse_from_axis(p1.xy(), p2.xy(), half).ok_or_else(|| bad(cmd, "degenerate ellipse"))?;
+    Ok((e, p1.z))
 }
 
-fn ellipse_kind(e: &Ellipse) -> EntityKind {
-    EntityKind::Ellipse(cadcraft_doc::Ellipse { center: v3(e.center), major: v3(e.major), ratio: e.ratio, start: e.start, end: e.end })
+fn ellipse_kind_ucs(ucs: &cadcraft_geom::UcsFrame, e: &Ellipse, z: f64) -> EntityKind {
+    EntityKind::Ellipse(cadcraft_doc::Ellipse {
+        center: ucs.to_world(Vec3::new(e.center.x, e.center.y, z)),
+        major: ucs.x_axis * e.major.x + ucs.y_axis * e.major.y,
+        ratio: e.ratio,
+        start: e.start,
+        end: e.end,
+    })
 }
 
 fn run_ellipse_axis(s: &mut Session, p: &Value) -> Result<Value> {
-    let e = axis_ellipse_params("ellipse.axis", p)?;
-    added(s.add_entity(ellipse_kind(&e))?)
+    let (e, z) = axis_ellipse_params("ellipse.axis", p)?;
+    let ucs = s.ucs();
+    added(s.add_entity_with_extrusion(ellipse_kind_ucs(&ucs, &e, z), ucs.z_axis)?)
 }
 
 fn run_ellipse_arc(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut e = if let Some(c) = point_param(p, "center") {
-        let m = point_req("ellipse.arc", p, "major")?;
+    let (mut e, z) = if let Some(c) = point3_param(p, "center").or_else(|| point_param(p, "center").map(|q| Vec3::new(q.x, q.y, 0.0))) {
+        let m = point3_param(p, "major").or_else(|| point_param(p, "major").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad("ellipse.arc", "`major` is required"))?;
+        if m.z.abs() > 1e-6 {
+            return Err(bad("ellipse.arc", "major axis must lie in the active UCS plane"));
+        }
         let ratio = f64_req("ellipse.arc", p, "ratio")?;
-        if !(ratio > 0.0 && ratio <= 1.0) || m.len() < 1e-12 {
+        if !(ratio > 0.0 && ratio <= 1.0) || m.xy().len() < 1e-12 {
             return Err(bad("ellipse.arc", "ratio must be in (0, 1] and major non-zero"));
         }
-        Ellipse::full(c, m, ratio)
+        (Ellipse::full(c.xy(), m.xy(), ratio), c.z)
     } else {
         axis_ellipse_params("ellipse.arc", p)?
     };
@@ -1019,7 +1036,8 @@ fn run_ellipse_arc(s: &mut Session, p: &Value) -> Result<Value> {
     let en = to_param(f64_req("ellipse.arc", p, "end")?);
     e.start = st;
     e.end = en;
-    added(s.add_entity(ellipse_kind(&e))?)
+    let ucs = s.ucs();
+    added(s.add_entity_with_extrusion(ellipse_kind_ucs(&ucs, &e, z), ucs.z_axis)?)
 }
 
 // =====================================================================================

@@ -1,10 +1,11 @@
 //! Isometric drafting commands: ISODRAFT (isometric snap style on with a plane, or back to
 //! orthographic), ISOPLANE (the current plane; F5 cycles it) and ELLIPSE's Isocircle option.
 
-use cadcraft_geom::{Ellipse, Vec2};
+use crate::cmd::{point3_param, point_param};
+use cadcraft_geom::{Ellipse, Vec2, Vec3};
 use serde_json::{Value, json};
 
-use super::super::{bad, f64_req, point_req, str_param};
+use super::super::{bad, f64_req, str_param};
 use crate::snap::iso::{self, IsoPlane};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -119,7 +120,7 @@ impl Interactive for IsoplaneM {
 /// (default: the current isometric plane).
 pub(crate) fn run_isocircle(s: &mut Session, p: &Value) -> Result<Value> {
     let c = p.get("isocircle").ok_or_else(|| bad("ellipse", "`isocircle` is required"))?;
-    let center = point_req("ellipse", c, "center")?;
+    let center = point3_param(c, "center").or_else(|| point_param(c, "center").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad("ellipse", "`center` is required"))?;
     let r = match c.get("diameter") {
         Some(_) => f64_req("ellipse", c, "diameter")? / 2.0,
         None => f64_req("ellipse", c, "radius")?,
@@ -129,15 +130,16 @@ pub(crate) fn run_isocircle(s: &mut Session, p: &Value) -> Result<Value> {
         Some(None) => return Err(bad("ellipse", "an isocircle's `plane` is left, top or right")),
         None => s.settings.isoplane,
     };
-    let e = iso::isocircle(plane, center, r).ok_or_else(|| bad("ellipse", "the isocircle needs a finite center and a positive radius"))?;
-    let h = s.add_entity(ellipse_entity(&e))?;
+    let e = iso::isocircle(plane, center.xy(), r).ok_or_else(|| bad("ellipse", "the isocircle needs a finite center and a positive radius"))?;
+    let ucs = s.ucs();
+    let h = s.add_entity_with_extrusion(ellipse_entity_ucs(&ucs, &e, center.z), ucs.z_axis)?;
     Ok(json!({ "handle": h.hex(), "plane": plane.name() }))
 }
 
-pub(crate) fn ellipse_entity(e: &Ellipse) -> cadcraft_doc::EntityKind {
+pub(crate) fn ellipse_entity_ucs(ucs: &cadcraft_geom::UcsFrame, e: &Ellipse, z: f64) -> cadcraft_doc::EntityKind {
     cadcraft_doc::EntityKind::Ellipse(cadcraft_doc::Ellipse {
-        center: e.center.to3(0.0),
-        major: e.major.to3(0.0),
+        center: ucs.to_world(Vec3::new(e.center.x, e.center.y, z)),
+        major: ucs.x_axis * e.major.x + ucs.y_axis * e.major.y,
         ratio: e.ratio,
         start: 0.0,
         end: cadcraft_geom::TAU,
@@ -145,50 +147,62 @@ pub(crate) fn ellipse_entity(e: &Ellipse) -> cadcraft_doc::EntityKind {
 }
 
 /// ELLIPSE's Isocircle option: the center, then the radius (or diameter) in the current
-/// isometric plane. [`IsoCircle::input`] gives the finished ellipse.
+/// isometric plane. [`IsoCircle::input`] gives the finished ellipse and its UCS elevation.
 #[derive(Default)]
 pub(crate) struct IsoCircle {
-    center: Option<Vec2>,
+    center: Option<Vec3>,
     diameter: bool,
 }
 
 impl IsoCircle {
-    pub(crate) fn prompt(&self) -> Prompt {
+    pub(crate) fn prompt(&self, s: &Session) -> Prompt {
         match self.center {
             None => Prompt::new("Specify center of isocircle", Accept::POINT),
-            Some(c) if self.diameter => Prompt::new("Specify diameter of isocircle", Accept::POINT_OR_NUMBER).base(c),
-            Some(c) => Prompt::new("Specify radius of isocircle", Accept::POINT_OR_NUMBER).kw(&["Diameter"]).base(c),
+            Some(c) if self.diameter => Prompt::new("Specify diameter of isocircle", Accept::POINT_OR_NUMBER).base3(c).base(s.ucs().to_local(c).xy()),
+            Some(c) => Prompt::new("Specify radius of isocircle", Accept::POINT_OR_NUMBER).kw(&["Diameter"]).base3(c).base(s.ucs().to_local(c).xy()),
         }
     }
 
-    /// The ellipse once the input completes it.
-    pub(crate) fn input(&mut self, s: &Session, i: Input) -> Result<Option<Ellipse>> {
+    /// The ellipse and its UCS elevation once the input completes it.
+    pub(crate) fn input(&mut self, s: &Session, i: Input) -> Result<Option<(Ellipse, f64)>> {
+        let ucs = s.ucs();
         let plane = s.settings.isoplane;
-        let Some(c) = self.center else {
-            if let Input::Point(p) = i {
-                self.center = Some(p);
+        let Some(c_wcs) = self.center else {
+            match i {
+                Input::Point3(p3) => self.center = Some(p3),
+                Input::Point(p2) => self.center = Some(ucs.to_world2(p2)),
+                _ => {}
             }
             return Ok(None);
         };
+        let c_local = ucs.to_local(c_wcs);
         let r = match i {
             Input::Keyword(k) if k == "Diameter" => {
                 self.diameter = true;
                 return Ok(None);
             }
-            Input::Point(p) => iso::iso_radius(plane, c, p).map(|r| if self.diameter { r / 2.0 } else { r }),
+            Input::Point3(p3) => {
+                let p_local = ucs.to_local(p3);
+                if (p_local.z - c_local.z).abs() > 1e-6 {
+                    return Err(EngineError::Other("Isocircle radius point must be coplanar with center in the active UCS.".into()));
+                }
+                iso::iso_radius(plane, c_local.xy(), p_local.xy()).map(|r| if self.diameter { r / 2.0 } else { r })
+            }
+            Input::Point(p2) => iso::iso_radius(plane, c_local.xy(), p2).map(|r| if self.diameter { r / 2.0 } else { r }),
             Input::Text(t) => {
                 let d = crate::units::parse_distance(&t).ok_or_else(|| EngineError::Other("Requires a distance.".into()))?;
                 Some(if self.diameter { d / 2.0 } else { d })
             }
             _ => return Ok(None),
         };
-        Ok(r.and_then(|r| iso::isocircle(plane, c, r)))
+        Ok(r.and_then(|r| iso::isocircle(plane, c_local.xy(), r)).map(|e| (e, c_local.z)))
     }
 
-    pub(crate) fn preview(&self, s: &Session, cursor: Vec2) -> Option<Ellipse> {
-        let c = self.center?;
+    pub(crate) fn preview(&self, s: &Session, cursor: Vec2) -> Option<(Ellipse, f64)> {
+        let c_wcs = self.center?;
+        let c_local = s.ucs().to_local(c_wcs);
         let plane = s.settings.isoplane;
-        let r = iso::iso_radius(plane, c, cursor)?;
-        iso::isocircle(plane, c, if self.diameter { r / 2.0 } else { r })
+        let r = iso::iso_radius(plane, c_local.xy(), cursor)?;
+        iso::isocircle(plane, c_local.xy(), if self.diameter { r / 2.0 } else { r }).map(|e| (e, c_local.z))
     }
 }

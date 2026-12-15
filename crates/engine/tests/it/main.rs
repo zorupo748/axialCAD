@@ -5,6 +5,7 @@ mod annotation_layers;
 mod annotative;
 mod arc_3d_ucs;
 mod arc_ctrl_direction;
+mod ellipse_ucs_3d;
 mod array_commands;
 mod assoc_array;
 mod attdisp_attsync;

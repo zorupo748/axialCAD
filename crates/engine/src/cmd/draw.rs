@@ -341,15 +341,21 @@ fn run_ellipse(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("isocircle").is_some() {
         return super::settings::iso::run_isocircle(s, p);
     }
-    let c = point_req("ellipse", p, "center")?;
-    let m = point_req("ellipse", p, "major")?;
+    let c = point3_param(p, "center").or_else(|| point_param(p, "center").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad("ellipse", "`center` is required"))?;
+    let m = point3_param(p, "major").or_else(|| point_param(p, "major").map(|q| Vec3::new(q.x, q.y, 0.0))).ok_or_else(|| bad("ellipse", "`major` is required"))?;
+    if m.z.abs() > 1e-6 {
+        return Err(bad("ellipse", "major axis must lie in the active UCS plane"));
+    }
     let ratio = f64_req("ellipse", p, "ratio")?;
-    if !(ratio > 0.0 && ratio <= 1.0) || m.len() < 1e-12 {
+    if !(ratio > 0.0 && ratio <= 1.0) || m.xy().len() < 1e-12 {
         return Err(bad("ellipse", "ratio must be in (0, 1] and major non-zero"));
     }
     let start = f64_or(p, "start", 0.0).to_radians();
     let end = f64_or(p, "end", 360.0).to_radians();
-    added(s.add_entity(EntityKind::Ellipse(cadcraft_doc::Ellipse { center: v3(c), major: v3(m), ratio, start, end }))?)
+    let ucs = s.ucs();
+    let center = ucs.to_world(c);
+    let major = ucs.x_axis * m.x + ucs.y_axis * m.y;
+    added(s.add_entity_with_extrusion(EntityKind::Ellipse(cadcraft_doc::Ellipse { center, major, ratio, start, end }), ucs.z_axis)?)
 }
 
 fn run_point(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1509,10 +1515,10 @@ pub(crate) fn ellipse_machine(center: bool, arc: bool) -> Box<dyn Interactive> {
 struct EllipseM {
     center_mode: bool,
     arc_mode: bool,
-    pts: Vec<Vec2>,
+    pts: Vec<Vec3>,
     /// The `Rotation` option: the next value is the rotation around the major axis.
     rotation: bool,
-    ellipse: Option<Ellipse>,
+    ellipse: Option<(Ellipse, f64)>,
     /// The `Parameter` option: arc start/end values are ellipse parameters, not true angles.
     param: bool,
     start: Option<f64>,
@@ -1521,16 +1527,25 @@ struct EllipseM {
 }
 
 impl EllipseM {
-    fn axis(&self) -> Option<(Vec2, Vec2)> {
-        // (center, major vector)
+    fn axis(&self, ucs: &cadcraft_geom::UcsFrame) -> Option<(Vec2, Vec2, f64)> {
+        // (center in UCS XY, major vector in UCS XY, z elevation in UCS)
         match (self.center_mode, self.pts.as_slice()) {
-            (true, [c, e, ..]) => Some((*c, *e - *c)),
-            (false, [a, b, ..]) => Some((a.mid(*b), *b - a.mid(*b))),
+            (true, [c_wcs, e_wcs, ..]) => {
+                let c = ucs.to_local(*c_wcs);
+                let e = ucs.to_local(*e_wcs);
+                Some((c.xy(), (e - c).xy(), c.z))
+            }
+            (false, [a_wcs, b_wcs, ..]) => {
+                let a = ucs.to_local(*a_wcs);
+                let b = ucs.to_local(*b_wcs);
+                let mid = a.xy().mid(b.xy());
+                Some((mid, b.xy() - mid, a.z))
+            }
             _ => None,
         }
     }
-    fn build(&self, other: Vec2) -> Option<Ellipse> {
-        let (c, m) = self.axis()?;
+    fn build(&self, ucs: &cadcraft_geom::UcsFrame, other: Vec2) -> Option<(Ellipse, f64)> {
+        let (c, m, z) = self.axis(ucs)?;
         let ml = m.len();
         if ml < 1e-12 {
             return None;
@@ -1538,28 +1553,32 @@ impl EllipseM {
         let u = m / ml;
         let minor = ((other - c).dot(u.perp())).abs();
         let (major, ratio) = if minor > ml { (u.perp() * minor, ml / minor) } else { (m, minor / ml) };
-        (ratio > 1e-9).then_some(Ellipse::full(c, major, ratio.min(1.0)))
+        (ratio > 1e-9).then_some((Ellipse::full(c, major, ratio.min(1.0)), z))
     }
     /// The ellipse seen as a circle on the first axis rotated by `a` around it: ratio = cos(a),
     /// for rotations up to 89.4°.
-    fn rotated(&self, a: f64) -> Option<Ellipse> {
-        let (c, m) = self.axis()?;
+    fn rotated(&self, ucs: &cadcraft_geom::UcsFrame, a: f64) -> Option<(Ellipse, f64)> {
+        let (c, m, z) = self.axis(ucs)?;
         let ratio = a.cos().abs();
-        (m.len() >= 1e-12 && ratio >= 89.4f64.to_radians().cos()).then_some(Ellipse::full(c, m, ratio.min(1.0)))
+        (m.len() >= 1e-12 && ratio >= 89.4f64.to_radians().cos()).then_some((Ellipse::full(c, m, ratio.min(1.0)), z))
+    }
+    fn to_doc(ucs: &cadcraft_geom::UcsFrame, e: Ellipse, z: f64, start: f64, end: f64) -> cadcraft_doc::Ellipse {
+        cadcraft_doc::Ellipse {
+            center: ucs.to_world(Vec3::new(e.center.x, e.center.y, z)),
+            major: ucs.x_axis * e.major.x + ucs.y_axis * e.major.y,
+            ratio: e.ratio,
+            start,
+            end,
+        }
     }
     /// The full ellipse is known: draw it, or go on to the arc angles.
-    fn place(&mut self, s: &mut Session, e: Ellipse) -> Result<Step> {
+    fn place(&mut self, s: &mut Session, e: Ellipse, z: f64) -> Result<Step> {
         if self.arc_mode {
-            self.ellipse = Some(e);
+            self.ellipse = Some((e, z));
             return Ok(Step::Continue);
         }
-        s.add_entity(EntityKind::Ellipse(cadcraft_doc::Ellipse {
-            center: v3(e.center),
-            major: v3(e.major),
-            ratio: e.ratio,
-            start: 0.0,
-            end: cadcraft_geom::TAU,
-        }))?;
+        let ucs = s.ucs();
+        s.add_entity_with_extrusion(EntityKind::Ellipse(Self::to_doc(&ucs, e, z, 0.0, cadcraft_geom::TAU)), ucs.z_axis)?;
         Ok(Step::Done)
     }
 }
@@ -1569,30 +1588,36 @@ impl Interactive for EllipseM {
         "ELLIPSE"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        if let Some(e) = &self.ellipse {
+        let ucs = s.ucs();
+        if let Some((e, z)) = &self.ellipse {
             let msg = match (self.start.is_none(), self.param) {
                 (true, false) => "Specify start angle",
                 (false, false) => "Specify end angle",
                 (true, true) => "Specify start parameter",
                 (false, true) => "Specify end parameter",
             };
-            return Prompt::new(msg, Accept::POINT_OR_NUMBER).kw(if self.param { &["Angle"] } else { &["Parameter"] }).base(e.center);
+            let base_wcs = ucs.to_world(Vec3::new(e.center.x, e.center.y, *z));
+            return Prompt::new(msg, Accept::POINT_OR_NUMBER).kw(if self.param { &["Angle"] } else { &["Parameter"] }).base3(base_wcs).base(e.center);
         }
         if let Some(iso) = &self.iso {
-            return iso.prompt();
+            return iso.prompt(s);
         }
+        let first3 = self.pts.first().copied();
+        let first2 = first3.map(|p| ucs.to_local(p).xy());
+        let axis_center = self.axis(&ucs).map(|(c, _, z)| (ucs.to_world(Vec3::new(c.x, c.y, z)), c));
         match (self.center_mode, self.pts.len()) {
             (false, 0) if s.settings.isodraft => Prompt::new("Specify axis endpoint of ellipse", Accept::POINT).kw(&["Arc", "Center", "Isocircle"]),
             (false, 0) => Prompt::new("Specify axis endpoint of ellipse", Accept::POINT).kw(&["Arc", "Center"]),
-            (false, 1) => Prompt::new("Specify other endpoint of axis", Accept::POINT).base_opt(self.pts.first().copied()),
+            (false, 1) => Prompt::new("Specify other endpoint of axis", Accept::POINT).base3_opt(first3).base_opt(first2),
             (true, 0) => Prompt::new("Specify center of ellipse", Accept::POINT),
-            (true, 1) => Prompt::new("Specify endpoint of axis", Accept::POINT).base_opt(self.pts.first().copied()),
-            _ if self.rotation => Prompt::new("Specify rotation around major axis", Accept::POINT_OR_NUMBER).base_opt(self.axis().map(|a| a.0)),
-            _ => Prompt::new("Specify distance to other axis", Accept::POINT_OR_NUMBER).kw(&["Rotation"]).base_opt(self.axis().map(|a| a.0)),
+            (true, 1) => Prompt::new("Specify endpoint of axis", Accept::POINT).base3_opt(first3).base_opt(first2),
+            _ if self.rotation => Prompt::new("Specify rotation around major axis", Accept::POINT_OR_NUMBER).base3_opt(axis_center.map(|x| x.0)).base_opt(axis_center.map(|x| x.1)),
+            _ => Prompt::new("Specify distance to other axis", Accept::POINT_OR_NUMBER).kw(&["Rotation"]).base3_opt(axis_center.map(|x| x.0)).base_opt(axis_center.map(|x| x.1)),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        if let Some(e) = self.ellipse {
+        let ucs = s.ucs();
+        if let Some((e, z)) = self.ellipse {
             let ge = Ellipse { start: 0.0, end: cadcraft_geom::TAU, ..e };
             let ang = match i {
                 Input::Keyword(k) => {
@@ -1604,6 +1629,10 @@ impl Interactive for EllipseM {
                     return Ok(Step::Continue);
                 }
                 // A parameter is the angle from the major axis taken as the parameter itself.
+                Input::Point3(p3) => {
+                    let p = ucs.to_local(p3).xy();
+                    if self.param { cadcraft_geom::norm_angle((p - e.center).angle() - e.major.angle()) } else { ge.param_of(p) }
+                }
                 Input::Point(p) if self.param => cadcraft_geom::norm_angle((p - e.center).angle() - e.major.angle()),
                 Input::Point(p) => ge.param_of(p),
                 Input::Text(t) => {
@@ -1623,20 +1652,14 @@ impl Interactive for EllipseM {
                     return Ok(Step::Continue);
                 }
                 Some(st) => {
-                    s.add_entity(EntityKind::Ellipse(cadcraft_doc::Ellipse {
-                        center: v3(e.center),
-                        major: v3(e.major),
-                        ratio: e.ratio,
-                        start: st,
-                        end: ang,
-                    }))?;
+                    s.add_entity_with_extrusion(EntityKind::Ellipse(Self::to_doc(&ucs, e, z, st, ang)), ucs.z_axis)?;
                     return Ok(Step::Done);
                 }
             }
         }
         if let Some(iso) = &mut self.iso {
             return match iso.input(s, i)? {
-                Some(e) => self.place(s, e),
+                Some((e, z)) => self.place(s, e, z),
                 None => Ok(Step::Continue),
             };
         }
@@ -1645,31 +1668,59 @@ impl Interactive for EllipseM {
             Input::Keyword(k) if k == "Center" => self.center_mode = true,
             Input::Keyword(k) if k == "Arc" => self.arc_mode = true,
             Input::Keyword(k) if k == "Rotation" && self.pts.len() == 2 => self.rotation = true,
-            Input::Point(p) if self.pts.len() < 2 => self.pts.push(p),
+            Input::Point3(p3) if self.pts.len() < 2 => {
+                if let Some(&first) = self.pts.first()
+                    && (ucs.to_local(p3).z - ucs.to_local(first).z).abs() > 1e-6
+                {
+                    return Err(crate::EngineError::Other("Axis endpoints must be coplanar in the active UCS.".into()));
+                }
+                self.pts.push(p3);
+            }
+            Input::Point(p) if self.pts.len() < 2 => {
+                let z = self.pts.first().map(|&first| ucs.to_local(first).z).unwrap_or(0.0);
+                self.pts.push(ucs.to_world(Vec3::new(p.x, p.y, z)));
+            }
+            Input::Point3(p3) if self.rotation => {
+                let p = ucs.to_local(p3).xy();
+                if let Some((e, z)) = self.axis(&ucs).and_then(|(c, _, _)| self.rotated(&ucs, (p - c).angle())) {
+                    return self.place(s, e, z);
+                }
+            }
             Input::Point(p) if self.rotation => {
-                if let Some(e) = self.axis().and_then(|(c, _)| self.rotated((p - c).angle())) {
-                    return self.place(s, e);
+                if let Some((e, z)) = self.axis(&ucs).and_then(|(c, _, _)| self.rotated(&ucs, (p - c).angle())) {
+                    return self.place(s, e, z);
+                }
+            }
+            Input::Point3(p3) => {
+                let p_local = ucs.to_local(p3);
+                if let Some((_, _, z)) = self.axis(&ucs)
+                    && (p_local.z - z).abs() > 1e-6
+                {
+                    return Err(crate::EngineError::Other("Third point must be coplanar with the axis in the active UCS.".into()));
+                }
+                if let Some((e, z)) = self.build(&ucs, p_local.xy()) {
+                    return self.place(s, e, z);
                 }
             }
             Input::Point(p) => {
-                if let Some(e) = self.build(p) {
-                    return self.place(s, e);
+                if let Some((e, z)) = self.build(&ucs, p) {
+                    return self.place(s, e, z);
                 }
             }
             Input::Text(t) if self.pts.len() == 2 && self.rotation => {
-                let e = s
+                let (e, z) = s
                     .angle_settings()
                     .amount(&t)
-                    .and_then(|a| self.rotated(a))
+                    .and_then(|a| self.rotated(&ucs, a))
                     .ok_or_else(|| crate::EngineError::Other("Requires an angle between 0 and 89.4 degrees.".into()))?;
-                return self.place(s, e);
+                return self.place(s, e, z);
             }
             Input::Text(t) if self.pts.len() == 2 => {
                 let d = number(&t).ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?;
-                if let Some((c, m)) = self.axis()
-                    && let Some(e) = self.build(c + m.normalized().perp() * d)
+                if let Some((c, m, _)) = self.axis(&ucs)
+                    && let Some((e, z)) = self.build(&ucs, c + m.normalized().perp() * d)
                 {
-                    return self.place(s, e);
+                    return self.place(s, e, z);
                 }
             }
             Input::Enter => return Ok(Step::Cancel),
@@ -1678,23 +1729,15 @@ impl Interactive for EllipseM {
         Ok(Step::Continue)
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        let ucs = s.ucs();
         if let Some(iso) = &self.iso {
-            return iso.preview(s, c).map(|e| super::settings::iso::ellipse_entity(&e)).into_iter().collect();
+            return iso.preview(s, c).map(|(e, z)| super::settings::iso::ellipse_entity_ucs(&ucs, &e, z)).into_iter().collect();
         }
         if self.pts.len() < 2 {
-            return self.pts.first().map(|a| vec![line(*a, c)]).unwrap_or_default();
+            return self.pts.first().map(|a| vec![line3(*a, ucs.to_world(Vec3::new(c.x, c.y, ucs.to_local(*a).z)))]).unwrap_or_default();
         }
-        let e = if self.rotation { self.axis().and_then(|(ctr, _)| self.rotated((c - ctr).angle())) } else { self.build(c) };
-        e.map(|e| {
-            vec![EntityKind::Ellipse(cadcraft_doc::Ellipse {
-                center: v3(e.center),
-                major: v3(e.major),
-                ratio: e.ratio,
-                start: 0.0,
-                end: cadcraft_geom::TAU,
-            })]
-        })
-        .unwrap_or_default()
+        let e = if self.rotation { self.axis(&ucs).and_then(|(ctr, _, _)| self.rotated(&ucs, (c - ctr).angle())) } else { self.build(&ucs, c) };
+        e.map(|(e, z)| vec![EntityKind::Ellipse(Self::to_doc(&ucs, e, z, 0.0, cadcraft_geom::TAU))]).unwrap_or_default()
     }
 }
 
