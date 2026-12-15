@@ -575,7 +575,12 @@ impl Interactive for UcsM {
 
     fn prompt(&self, s: &Session) -> Prompt {
         if let Some(sub) = &self.sub {
-            return sub.prompt(s);
+            let mut p = sub.prompt(s);
+            if self.initial_3point {
+                p.accept.text = true;
+                p = p.kw(&["Face", "NAmed", "OBject", "Previous", "View", "World", "X", "Y", "Z", "ZAxis", "2point", "3point"]);
+            }
+            return p;
         }
         let cur = if s.ucs().is_world() { "World" } else { "Custom" };
         Prompt::new(

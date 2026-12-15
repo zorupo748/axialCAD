@@ -258,3 +258,87 @@ fn normalizacion_part_roundtrip_and_pdf() {
     assert!(dwg_doc.layer("EJES").is_some());
     assert!(dwg_doc.layer("COTAS").is_some());
 }
+
+#[test]
+fn normalizacion_alzado_planta_perfil_seccion_pdf() {
+    let mut s = Session::new();
+    let _ = s.new_drawing(false);
+
+    // Standard Normalización layers with ISO lineweights and linetypes
+    for name in ["CONTORNOS", "OCULTAS", "EJES", "COTAS", "RAYADO", "TEXTOS"] {
+        s.script(&format!("-layer\nn\n{name}\n\n")).unwrap();
+    }
+    {
+        let d = s.doc_mut().unwrap();
+        d.layer_mut("CONTORNOS").unwrap().lineweight = Lineweight::from_dxf(50);
+        let ocultas = d.layer_mut("OCULTAS").unwrap();
+        ocultas.color = Color::Index(3);
+        ocultas.linetype = "DASHED".to_string();
+        ocultas.lineweight = Lineweight::from_dxf(25);
+        let ejes = d.layer_mut("EJES").unwrap();
+        ejes.color = Color::Index(1);
+        ejes.linetype = "CENTER".to_string();
+        ejes.lineweight = Lineweight::from_dxf(18);
+        d.layer_mut("COTAS").unwrap().lineweight = Lineweight::from_dxf(18);
+        d.layer_mut("RAYADO").unwrap().lineweight = Lineweight::from_dxf(18);
+        d.layer_mut("TEXTOS").unwrap().lineweight = Lineweight::from_dxf(25);
+    }
+    s.execute("ltscale", &json!({ "scale": 0.5 })).unwrap();
+
+    // 1. ALZADO (Front view at origin 0,0, size 80x50)
+    s.script("-layer\ns\nCONTORNOS\n\n").unwrap();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [80, 50] })).unwrap();
+    s.script("-layer\ns\nOCULTAS\n\n").unwrap();
+    s.execute("line", &json!({ "points": [[25, 0], [25, 50]] })).unwrap();
+    s.execute("line", &json!({ "points": [[55, 0], [55, 50]] })).unwrap();
+    s.script("-layer\ns\nEJES\n\n").unwrap();
+    s.execute("line", &json!({ "points": [[40, -5], [40, 55]] })).unwrap();
+
+    // 2. PLANTA (Top view below Alzado at y=-80..-30)
+    s.script("-layer\ns\nCONTORNOS\n\n").unwrap();
+    s.execute("rectang", &json!({ "p1": [0, -80], "p2": [80, -30] })).unwrap();
+    s.execute("circle", &json!({ "center": [40, -55], "radius": 15 })).unwrap();
+    let hole_planta = last_handle(&s);
+    s.script("-layer\ns\nEJES\n\n").unwrap();
+    s.execute("line", &json!({ "points": [[20, -55], [60, -55]] })).unwrap();
+    s.execute("line", &json!({ "points": [[40, -75], [40, -35]] })).unwrap();
+
+    // 3. PERFIL (Side view to the right of Alzado at x=110..160)
+    s.script("-layer\ns\nCONTORNOS\n\n").unwrap();
+    s.execute("rectang", &json!({ "p1": [110, 0], "p2": [160, 50] })).unwrap();
+    s.script("-layer\ns\nOCULTAS\n\n").unwrap();
+    s.execute("line", &json!({ "points": [[120, 0], [120, 50]] })).unwrap();
+    s.execute("line", &json!({ "points": [[150, 0], [150, 50]] })).unwrap();
+
+    // 4. SECCIÓN A-A (Section view at x=190..270 with ANSI31 hatch)
+    s.script("-layer\ns\nCONTORNOS\n\n").unwrap();
+    s.execute("rectang", &json!({ "p1": [190, 0], "p2": [270, 50] })).unwrap();
+    let sec_boundary = last_handle(&s);
+    s.script("-layer\ns\nRAYADO\n\n").unwrap();
+    s.execute("hatch", &json!({ "handles": [sec_boundary], "pattern": "ANSI31", "scale": 1.0, "angle": 45.0 })).unwrap();
+
+    // 5. Graphical dimensioning & labels
+    s.script("-layer\ns\nCOTAS\n\n").unwrap();
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [80, 0], "at": [40, -12] })).unwrap();
+    assert_eq!(dim_value(&s, &last_handle(&s)), "80.0000");
+    s.execute("dimdiameter", &json!({ "handle": hole_planta })).unwrap();
+    assert!(dim_value(&s, &last_handle(&s)).contains("30.0000"));
+
+    s.script("-layer\ns\nTEXTOS\n\n").unwrap();
+    s.execute("text", &json!({ "at": [25, 58], "height": 4.0, "text": "ALZADO" })).unwrap();
+    s.execute("text", &json!({ "at": [25, -90], "height": 4.0, "text": "PLANTA" })).unwrap();
+    s.execute("text", &json!({ "at": [120, 58], "height": 4.0, "text": "PERFIL" })).unwrap();
+    s.execute("text", &json!({ "at": [205, 58], "height": 4.0, "text": "SECCION A-A" })).unwrap();
+
+    // 6. Layout + Viewport with scale
+    s.script("layout\nn\nA3-VISTAS\n").unwrap();
+    s.execute("mview", &json!({ "layout": "A3-VISTAS", "p1": [10, 10], "p2": [400, 280], "scale": 0.5 })).unwrap();
+
+    // 7. Export to PDF and verify
+    let doc = s.doc().unwrap();
+    let pdf_bytes = cadcraft_io::write(doc, "normalizacion_vistas.pdf").unwrap();
+    assert!(pdf_bytes.starts_with(b"%PDF-"), "expected PDF header");
+    assert!(pdf_bytes.len() > 1000, "expected non-trivial PDF output, got {} bytes", pdf_bytes.len());
+    let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_str.contains("%%EOF"), "expected PDF EOF marker");
+}

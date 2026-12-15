@@ -111,7 +111,7 @@ fn displaced_and_rotated_ucs_rectang_preserves_local_z() {
     let a = std::f64::consts::FRAC_PI_4;
     let x_axis = Vec3::new(a.cos(), a.sin(), 0.0);
     let y_axis = Vec3::new(-a.sin(), a.cos(), 0.0);
-    s.set_ucs(cadcraft_geom::UcsFrame::new(Vec3::new(10.0, 20.0, 30.0), x_axis, y_axis, Vec3::Z));
+    s.set_ucs(cadcraft_geom::UcsFrame::new(Vec3::new(10.0, 20.0, 30.0), x_axis, y_axis, Vec3::Z)).unwrap();
 
     s.execute("rectang", &json!({ "p1": [0.0, 0.0, 15.0], "p2": [10.0, 5.0, 15.0] })).unwrap();
     // Since UCS Z is still +Z, OCS elevation equals 30 + 15 = 45.

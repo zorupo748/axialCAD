@@ -894,6 +894,7 @@ struct PlineM {
 }
 
 impl PlineM {
+    #[allow(dead_code)]
     fn entity(&self, closed: bool) -> EntityKind {
         let mut k = lwpoly(self.verts.clone(), closed);
         if let EntityKind::LwPolyline(pl) = &mut k {

@@ -1,8 +1,5 @@
 use cadcraft_doc::{EntityKind, Handle};
-use cadcraft_engine::{
-    Input, Session,
-    geom::{Vec2, Vec3},
-};
+use cadcraft_engine::{Input, Session, geom::Vec3};
 use serde_json::json;
 
 fn handle_of(v: &serde_json::Value) -> Handle {

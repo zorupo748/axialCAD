@@ -1151,7 +1151,7 @@ impl Interactive for DivideM {
     fn name(&self) -> &'static str {
         if self.measure { "MEASURE" } else { "DIVIDE" }
     }
-    fn prompt(&self, s: &Session) -> Prompt {
+    fn prompt(&self, _s: &Session) -> Prompt {
         match self.phase {
             DivPhase::Object => Prompt::new(if self.measure { "Select object to measure" } else { "Select object to divide" }, Accept::POINT),
             DivPhase::Value => {
@@ -1391,7 +1391,7 @@ impl Interactive for RevcloudM {
         s.echo(format!("Minimum arc length: {0:.4}   Maximum arc length: {0:.4}   Style: Normal   Type: {t}", self.arc_len));
         Ok(Step::Continue)
     }
-    fn prompt(&self, s: &Session) -> Prompt {
+    fn prompt(&self, _s: &Session) -> Prompt {
         if self.asking_arc {
             return Prompt::new("Specify minimum length of arc", Accept::NUMBER).default(format!("{:.4}", self.arc_len));
         }
@@ -1549,7 +1549,7 @@ impl Interactive for WipeoutM {
     fn name(&self) -> &'static str {
         "WIPEOUT"
     }
-    fn prompt(&self, s: &Session) -> Prompt {
+    fn prompt(&self, _s: &Session) -> Prompt {
         match (self.phase, self.pts.len()) {
             (1, _) => Prompt::new("Select a closed polyline", Accept::POINT),
             (2, _) => Prompt::new("Erase polyline?", curves::KW).kw(&["Yes", "No"]).default("No"),
@@ -1884,7 +1884,7 @@ impl Interactive for XlineM2 {
         };
         let xl3 = |b: Vec3, d: Vec3| {
             let d = d.normalized();
-            (d != Vec3::ZERO).then(|| EntityKind::XLine(RayLine { base: b, dir: d }))
+            (d != Vec3::ZERO).then_some(EntityKind::XLine(RayLine { base: b, dir: d }))
         };
         match self.mode {
             XMode::Two => self.base.and_then(|b| xl3(b, s.ucs().to_world2(c) - b)).into_iter().collect(),
@@ -2452,7 +2452,7 @@ impl Interactive for HelixM {
         s.echo(format!("Number of turns = {:.4}     Twist=CCW", self.turns()));
         Ok(Step::Continue)
     }
-    fn prompt(&self, s: &Session) -> Prompt {
+    fn prompt(&self, _s: &Session) -> Prompt {
         match self.asking {
             1 => return Prompt::new("Enter number of turns", Accept::NUMBER).default(format!("{:.4}", self.turns())),
             2 => return Prompt::new("Enter twist direction of helix", curves::KW).kw(&["CW", "CCW"]).default("CCW"),
@@ -2616,7 +2616,7 @@ impl Interactive for SplineCvM {
         s.echo(format!("Current settings: Method=CV   Degree={}", self.degree.unwrap_or(3)));
         Ok(Step::Continue)
     }
-    fn prompt(&self, s: &Session) -> Prompt {
+    fn prompt(&self, _s: &Session) -> Prompt {
         if self.asking_degree {
             return Prompt::new("Enter degree of spline", Accept::NUMBER).default(self.degree.unwrap_or(3).to_string());
         }
@@ -2776,7 +2776,7 @@ impl Interactive for CenterM {
         s.set_selection(Vec::new());
         Ok(Step::Continue)
     }
-    fn prompt(&self, s: &Session) -> Prompt {
+    fn prompt(&self, _s: &Session) -> Prompt {
         match (self.mark, self.first) {
             (true, _) => Prompt::new("Select circle or arc to add center mark", Accept::POINT),
             (false, None) => Prompt::new("Select first line", Accept::POINT),

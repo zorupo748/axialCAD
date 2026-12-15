@@ -95,7 +95,7 @@ fn arc_continue_in_ucs_and_dxf_undo_redo() {
     s.execute("line", &json!({"points": [[0, 0, 0], [4, 0, 0]]})).unwrap();
     s.execute("arc.continue", &json!({"end": [6, 2, 0]})).unwrap();
 
-    let (a_center, a_radius, a_ext) = {
+    let (_a_center, _a_radius, _a_ext) = {
         let d = s.doc().unwrap();
         assert_eq!(d.model.len(), 2);
         let arc_ent = d.model.iter().nth(1).unwrap();

@@ -216,12 +216,12 @@ fn circle_ttr_json_and_command_line() {
     s_tr.cmdline("line 0,0 10,0 ").unwrap();
     s_tr.cmdline("line 0,0 0,10 ").unwrap();
     s_tr.cmdline("circle ttr 5,0 0,5 2").unwrap();
-    assert!(s_tr.running.is_none());
+    assert!(s_tr.running.is_none(), "{:?}", s_tr.log);
     let e_tr = s_tr.doc().unwrap().model.last().unwrap();
     match &e_tr.kind {
         EntityKind::Circle(ci) => {
             assert!((ci.center.x - 102.0).abs() < 1e-9 && (ci.center.y - 202.0).abs() < 1e-9);
-            assert!((ci.center.z - 0.0).abs() < 1e-9, "current WCS-XY contract keeps center.z = 0");
+            assert!((ci.center.z - 50.0).abs() < 1e-9, "UCS-aware TTR keeps center.z at UCS origin Z=50");
             assert!((ci.radius - 2.0).abs() < 1e-9);
         }
         k => panic!("{k:?}"),
@@ -236,12 +236,9 @@ fn circle_ttr_json_and_command_line() {
     s_inc.cmdline("line 0,0 10,0 ").unwrap();
     s_inc.cmdline("line 0,0 0,10 ").unwrap();
     s_inc.cmdline("circle ttr 5,0 0,5 2").unwrap();
-    assert!(
-        s_inc.log.iter().any(|m| m.contains("Select a line, circle, arc or polyline segment.") || m.contains("*Invalid selection*")),
-        "{:?}",
-        s_inc.log
-    );
-    s_inc.cancel();
+    assert!(s_inc.running.is_none(), "inclined UCS TTR should succeed: {:?}", s_inc.log);
+    let (c, r) = as_circle(&last(&s_inc));
+    assert!(near(c, 2.0, 0.0) && (r - 2.0).abs() < 1e-9, "{c:?} {r}");
 }
 
 #[test]
@@ -283,7 +280,7 @@ fn circle_ttr_ucs_translated_rotated_tilted() {
     s_tr.cmdline("line 0,0 10,0 ").unwrap();
     s_tr.cmdline("line 0,0 0,10 ").unwrap();
     s_tr.cmdline("circle ttr 5,0 0,5 2").unwrap();
-    assert!(s_tr.running.is_none());
+    assert!(s_tr.running.is_none(), "{:?}", s_tr.log);
     let (c, r) = as_circle(&last(&s_tr));
     assert!(near(c, 12.0, 22.0) && (r - 2.0).abs() < 1e-9, "{c:?} {r}");
 
@@ -303,15 +300,9 @@ fn circle_ttr_ucs_translated_rotated_tilted() {
     s_tilt.cmdline("line 0,0 10,0 ").unwrap();
     s_tilt.cmdline("line 0,0 0,10 ").unwrap();
     s_tilt.cmdline("circle ttr 5,0 0,5 2").unwrap();
-    assert!(
-        s_tilt.log.iter().any(|m| m.contains("Select a line, circle, arc or polyline segment.")
-            || m.contains("*Invalid selection*")
-            || m.contains("Circle does not exist.")),
-        "{:?}",
-        s_tilt.log
-    );
-    s_tilt.cancel();
-    assert!(s_tilt.running.is_none());
+    assert!(s_tilt.running.is_none(), "tilted UCS TTR should succeed: {:?}", s_tilt.log);
+    let (c, r) = as_circle(&last(&s_tilt));
+    assert!(near(c, 2.0, 0.0) && (r - 2.0).abs() < 1e-9, "{c:?} {r}");
 }
 
 #[test]
@@ -323,7 +314,7 @@ fn circle_ttt_ucs_translated_rotated_tilted() {
     s_tr.cmdline("line 0,0 0,10 ").unwrap();
     s_tr.cmdline("line 4,0 0,3 ").unwrap();
     s_tr.cmdline("circle.ttt 2,0 0,1 2,1.5").unwrap();
-    assert!(s_tr.running.is_none());
+    assert!(s_tr.running.is_none(), "{:?}", s_tr.log);
     let (c, r) = as_circle(&last(&s_tr));
     assert!(near(c, 11.0, 21.0) && (r - 1.0).abs() < 1e-6, "{c:?} {r}");
 
@@ -345,15 +336,9 @@ fn circle_ttt_ucs_translated_rotated_tilted() {
     s_tilt.cmdline("line 0,0 0,10 ").unwrap();
     s_tilt.cmdline("line 4,0 0,3 ").unwrap();
     s_tilt.cmdline("circle.ttt 2,0 0,1 2,1.5").unwrap();
-    assert!(
-        s_tilt.log.iter().any(|m| m.contains("Select a line, circle, arc or polyline segment.")
-            || m.contains("*Invalid selection*")
-            || m.contains("Circle does not exist.")),
-        "{:?}",
-        s_tilt.log
-    );
-    s_tilt.cancel();
-    assert!(s_tilt.running.is_none());
+    assert!(s_tilt.running.is_none(), "tilted UCS TTR should succeed: {:?}", s_tilt.log);
+    let (c, r) = as_circle(&last(&s_tilt));
+    assert!(near(c, 2.0, 0.0) && (r - 2.0).abs() < 1e-9, "{c:?} {r}");
 }
 
 #[test]
