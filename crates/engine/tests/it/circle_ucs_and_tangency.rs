@@ -5,12 +5,7 @@ use serde_json::json;
 
 fn tilted_ucs() -> UcsFrame {
     // Origin at (10, 20, 30), X along +Y, Y along +Z, Z along +X (right-handed).
-    UcsFrame {
-        origin: Vec3::new(10.0, 20.0, 30.0),
-        x_axis: Vec3::Y,
-        y_axis: Vec3::Z,
-        z_axis: Vec3::X,
-    }
+    UcsFrame { origin: Vec3::new(10.0, 20.0, 30.0), x_axis: Vec3::Y, y_axis: Vec3::Z, z_axis: Vec3::X }
 }
 
 fn handle_of(v: &serde_json::Value) -> Handle {
@@ -24,9 +19,7 @@ fn run_circle_2p_and_3p_respect_ucs_without_double_transform() {
     s.set_ucs(ucs).unwrap();
 
     // 2P in UCS: (0,0) to (10,0) -> center (5,0) in UCS -> (10, 25, 30) in WCS, radius 5.
-    let res = s
-        .execute("circle", &json!({ "p1": [0.0, 0.0], "p2": [10.0, 0.0] }))
-        .expect("circle 2p");
+    let res = s.execute("circle", &json!({ "p1": [0.0, 0.0], "p2": [10.0, 0.0] })).expect("circle 2p");
     let e2 = s.doc().unwrap().entity(handle_of(&res)).unwrap();
     assert!(e2.common.extrusion.near(ucs.z_axis, 1e-9));
     let EntityKind::Circle(ref c2) = e2.kind else {
@@ -36,9 +29,7 @@ fn run_circle_2p_and_3p_respect_ucs_without_double_transform() {
     assert!((c2.radius - 5.0).abs() < 1e-9);
 
     // 3P in UCS: (0,0), (6,0), (0,8) -> center (3,4) in UCS -> (10, 23, 34) in WCS, radius 5.
-    let res3 = s
-        .execute("circle", &json!({ "p1": [0.0, 0.0], "p2": [6.0, 0.0], "p3": [0.0, 8.0] }))
-        .expect("circle 3p");
+    let res3 = s.execute("circle", &json!({ "p1": [0.0, 0.0], "p2": [6.0, 0.0], "p3": [0.0, 8.0] })).expect("circle 3p");
     let e3 = s.doc().unwrap().entity(handle_of(&res3)).unwrap();
     assert!(e3.common.extrusion.near(ucs.z_axis, 1e-9));
     let EntityKind::Circle(ref c3) = e3.kind else {
@@ -54,9 +45,7 @@ fn run_circle_variants_preserve_ucs_orientation_and_elevation() {
     let ucs = tilted_ucs();
     s.set_ucs(ucs).unwrap();
 
-    let res = s
-        .execute("circle.2p", &json!({ "p1": [0.0, 3.0], "p2": [4.0, 3.0] }))
-        .expect("circle.2p");
+    let res = s.execute("circle.2p", &json!({ "p1": [0.0, 3.0], "p2": [4.0, 3.0] })).expect("circle.2p");
     let e = s.doc().unwrap().entity(handle_of(&res)).unwrap();
     assert!(e.common.extrusion.near(ucs.z_axis, 1e-9));
     let EntityKind::Circle(ref c) = e.kind else {

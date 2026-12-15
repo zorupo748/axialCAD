@@ -57,7 +57,9 @@ fn ray_and_xline_vertical_inclined_and_degenerate() {
 
     let ents = entities_of(&s);
     assert_eq!(ents.len(), 4);
-    assert!(matches!(&ents[0], EntityKind::Ray(RayLine { base, dir }) if approx_v3(*base, Vec3::new(1.0, -2.0, 5.0)) && approx_v3(*dir, Vec3::new(0.0, 0.0, -1.0))));
+    assert!(
+        matches!(&ents[0], EntityKind::Ray(RayLine { base, dir }) if approx_v3(*base, Vec3::new(1.0, -2.0, 5.0)) && approx_v3(*dir, Vec3::new(0.0, 0.0, -1.0)))
+    );
     assert!(matches!(&ents[1], EntityKind::Ray(RayLine { dir, .. }) if approx_v3(*dir, Vec3::new(1.0, 2.0, 2.0).normalized())));
     assert!(matches!(&ents[2], EntityKind::XLine(RayLine { dir, .. }) if approx_v3(*dir, Vec3::Z)));
     assert!(matches!(&ents[3], EntityKind::XLine(RayLine { dir, .. }) if approx_v3(*dir, Vec3::new(0.6, 0.0, 0.8))));
@@ -240,7 +242,9 @@ fn dxf_and_dwg_round_trip_point_ray_xline() {
     assert_eq!(dxf_ents.len(), 3);
     assert!(matches!(&dxf_ents[0], EntityKind::Point(p) if approx_v3(p.p, Vec3::new(-1.5, 2.5, -3.5))));
     assert!(matches!(&dxf_ents[1], EntityKind::Ray(r) if approx_v3(r.base, Vec3::new(1.0, -2.0, 3.0)) && approx_v3(r.dir, Vec3::Z)));
-    assert!(matches!(&dxf_ents[2], EntityKind::XLine(x) if approx_v3(x.base, Vec3::new(4.0, 5.0, -6.0)) && approx_v3(x.dir, Vec3::new(0.6, 0.0, 0.8))));
+    assert!(
+        matches!(&dxf_ents[2], EntityKind::XLine(x) if approx_v3(x.base, Vec3::new(4.0, 5.0, -6.0)) && approx_v3(x.dir, Vec3::new(0.6, 0.0, 0.8)))
+    );
 
     // DWG round-trip
     let dwg_bytes = cadcraft_io::write(doc, "model.dwg").unwrap();
@@ -249,5 +253,7 @@ fn dxf_and_dwg_round_trip_point_ray_xline() {
     assert_eq!(dwg_ents.len(), 3);
     assert!(matches!(&dwg_ents[0], EntityKind::Point(p) if approx_v3(p.p, Vec3::new(-1.5, 2.5, -3.5))));
     assert!(matches!(&dwg_ents[1], EntityKind::Ray(r) if approx_v3(r.base, Vec3::new(1.0, -2.0, 3.0)) && approx_v3(r.dir, Vec3::Z)));
-    assert!(matches!(&dwg_ents[2], EntityKind::XLine(x) if approx_v3(x.base, Vec3::new(4.0, 5.0, -6.0)) && approx_v3(x.dir, Vec3::new(0.6, 0.0, 0.8))));
+    assert!(
+        matches!(&dwg_ents[2], EntityKind::XLine(x) if approx_v3(x.base, Vec3::new(4.0, 5.0, -6.0)) && approx_v3(x.dir, Vec3::new(0.6, 0.0, 0.8)))
+    );
 }

@@ -1560,11 +1560,7 @@ impl Interactive for RayM {
         match self.base {
             Some(b) => {
                 let d = (c3 - b).normalized();
-                if d != Vec3::ZERO {
-                    vec![EntityKind::Ray(RayLine { base: b, dir: d })]
-                } else {
-                    Vec::new()
-                }
+                if d != Vec3::ZERO { vec![EntityKind::Ray(RayLine { base: b, dir: d })] } else { Vec::new() }
             }
             _ => Vec::new(),
         }

@@ -304,7 +304,9 @@ fn circle_ttr_ucs_translated_rotated_tilted() {
     s_tilt.cmdline("line 0,0 0,10 ").unwrap();
     s_tilt.cmdline("circle ttr 5,0 0,5 2").unwrap();
     assert!(
-        s_tilt.log.iter().any(|m| m.contains("Select a line, circle, arc or polyline segment.") || m.contains("*Invalid selection*") || m.contains("Circle does not exist.")),
+        s_tilt.log.iter().any(|m| m.contains("Select a line, circle, arc or polyline segment.")
+            || m.contains("*Invalid selection*")
+            || m.contains("Circle does not exist.")),
         "{:?}",
         s_tilt.log
     );
@@ -344,7 +346,9 @@ fn circle_ttt_ucs_translated_rotated_tilted() {
     s_tilt.cmdline("line 4,0 0,3 ").unwrap();
     s_tilt.cmdline("circle.ttt 2,0 0,1 2,1.5").unwrap();
     assert!(
-        s_tilt.log.iter().any(|m| m.contains("Select a line, circle, arc or polyline segment.") || m.contains("*Invalid selection*") || m.contains("Circle does not exist.")),
+        s_tilt.log.iter().any(|m| m.contains("Select a line, circle, arc or polyline segment.")
+            || m.contains("*Invalid selection*")
+            || m.contains("Circle does not exist.")),
         "{:?}",
         s_tilt.log
     );

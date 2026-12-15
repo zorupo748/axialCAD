@@ -45,11 +45,7 @@ static IO: RwLock<Option<IoHooks>> = RwLock::new(None);
 pub fn set_io(h: IoHooks) {
     if let Ok(mut guard) = IO.write() {
         let merged_plot = h.plot.or_else(|| guard.as_ref().and_then(|prev| prev.plot));
-        *guard = Some(IoHooks {
-            read: h.read,
-            write: h.write,
-            plot: merged_plot,
-        });
+        *guard = Some(IoHooks { read: h.read, write: h.write, plot: merged_plot });
     }
 }
 pub fn io() -> Option<IoHooks> {

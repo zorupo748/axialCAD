@@ -21,61 +21,16 @@ fn plane_frames() -> Vec<(&'static str, UcsFrame)> {
 
     vec![
         ("wcs_xy_z0", UcsFrame::world()),
-        (
-            "xy_z50",
-            UcsFrame {
-                origin: Vec3::new(0.0, 0.0, 50.0),
-                x_axis: Vec3::X,
-                y_axis: Vec3::Y,
-                z_axis: Vec3::Z,
-            },
-        ),
-        (
-            "xz_plane",
-            UcsFrame {
-                origin: Vec3::ZERO,
-                x_axis: Vec3::X,
-                y_axis: Vec3::Z,
-                z_axis: -Vec3::Y,
-            },
-        ),
-        (
-            "yz_plane",
-            UcsFrame {
-                origin: Vec3::ZERO,
-                x_axis: Vec3::Y,
-                y_axis: Vec3::Z,
-                z_axis: Vec3::X,
-            },
-        ),
-        (
-            "tilted_displaced",
-            UcsFrame {
-                origin: Vec3::new(12.5, -7.25, 33.0),
-                x_axis: tx,
-                y_axis: ty,
-                z_axis: tz,
-            },
-        ),
-        (
-            "negative_elevation",
-            UcsFrame {
-                origin: Vec3::new(0.0, 0.0, -42.5),
-                x_axis: Vec3::X,
-                y_axis: Vec3::Y,
-                z_axis: Vec3::Z,
-            },
-        ),
+        ("xy_z50", UcsFrame { origin: Vec3::new(0.0, 0.0, 50.0), x_axis: Vec3::X, y_axis: Vec3::Y, z_axis: Vec3::Z }),
+        ("xz_plane", UcsFrame { origin: Vec3::ZERO, x_axis: Vec3::X, y_axis: Vec3::Z, z_axis: -Vec3::Y }),
+        ("yz_plane", UcsFrame { origin: Vec3::ZERO, x_axis: Vec3::Y, y_axis: Vec3::Z, z_axis: Vec3::X }),
+        ("tilted_displaced", UcsFrame { origin: Vec3::new(12.5, -7.25, 33.0), x_axis: tx, y_axis: ty, z_axis: tz }),
+        ("negative_elevation", UcsFrame { origin: Vec3::new(0.0, 0.0, -42.5), x_axis: Vec3::X, y_axis: Vec3::Y, z_axis: Vec3::Z }),
     ]
 }
 
 fn draw_line_ucs(s: &mut Session, a: Vec2, b: Vec2) -> Handle {
-    let res = s
-        .execute(
-            "line",
-            &json!({ "points": [[a.x, a.y], [b.x, b.y]] }),
-        )
-        .expect("draw line");
+    let res = s.execute("line", &json!({ "points": [[a.x, a.y], [b.x, b.y]] })).expect("draw line");
     handle_of(&res)
 }
 
@@ -100,18 +55,8 @@ fn assert_circle_oracle(
     };
 
     let expected_center = ucs.to_world2(expected_local_center);
-    assert!(
-        c.center.near(expected_center, TOL),
-        "{label}: center mismatch: got {:?}, expected {:?}",
-        c.center,
-        expected_center
-    );
-    assert!(
-        (c.radius - expected_radius).abs() < TOL,
-        "{label}: radius mismatch: got {}, expected {}",
-        c.radius,
-        expected_radius
-    );
+    assert!(c.center.near(expected_center, TOL), "{label}: center mismatch: got {:?}, expected {:?}", c.center, expected_center);
+    assert!((c.radius - expected_radius).abs() < TOL, "{label}: radius mismatch: got {}, expected {}", c.radius, expected_radius);
     assert!(
         e.common.extrusion.dot(ucs.z_axis).abs() > 1.0 - TOL,
         "{label}: extrusion {:?} not aligned with UCS z_axis {:?}",
@@ -119,19 +64,13 @@ fn assert_circle_oracle(
         ucs.z_axis
     );
     let plane_offset = (c.center - ucs.origin).dot(ucs.z_axis).abs();
-    assert!(
-        plane_offset < TOL,
-        "{label}: circle center not coplanar with UCS (offset {plane_offset})"
-    );
+    assert!(plane_offset < TOL, "{label}: circle center not coplanar with UCS (offset {plane_offset})");
 
     for (i, (la, lb)) in tangent_lines_ucs.iter().enumerate() {
         let wa = ucs.to_world2(*la);
         let wb = ucs.to_world2(*lb);
         let d = dist_point_to_line_3d(c.center, wa, wb);
-        assert!(
-            (d - expected_radius).abs() < TOL,
-            "{label}: tangency distance to line {i} is {d}, expected {expected_radius}"
-        );
+        assert!((d - expected_radius).abs() < TOL, "{label}: tangency distance to line {i} is {d}, expected {expected_radius}");
     }
 }
 
@@ -163,10 +102,7 @@ fn ttr_spatial_analytical_oracles_across_frames() {
             &ucs,
             Vec2::new(2.0, 2.0),
             2.0,
-            &[
-                (Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)),
-                (Vec2::new(0.0, 0.0), Vec2::new(0.0, 10.0)),
-            ],
+            &[(Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)), (Vec2::new(0.0, 0.0), Vec2::new(0.0, 10.0))],
             name,
         );
     }
@@ -203,11 +139,7 @@ fn ttt_spatial_analytical_oracles_across_frames() {
             &ucs,
             Vec2::new(2.0, 2.0),
             2.0,
-            &[
-                (Vec2::new(0.0, 0.0), Vec2::new(6.0, 0.0)),
-                (Vec2::new(6.0, 0.0), Vec2::new(0.0, 8.0)),
-                (Vec2::new(0.0, 8.0), Vec2::new(0.0, 0.0)),
-            ],
+            &[(Vec2::new(0.0, 0.0), Vec2::new(6.0, 0.0)), (Vec2::new(6.0, 0.0), Vec2::new(0.0, 8.0)), (Vec2::new(0.0, 8.0), Vec2::new(0.0, 0.0))],
             name,
         );
     }
@@ -247,10 +179,7 @@ fn ttr_dxf_dwg_round_trip_and_undo_redo() {
         };
         assert!(c.center.near(expected_center, TOL), "{ext}: center mismatch");
         assert!((c.radius - 2.0).abs() < TOL, "{ext}: radius mismatch");
-        assert!(
-            e.common.extrusion.dot(ucs.z_axis).abs() > 1.0 - TOL,
-            "{ext}: extrusion mismatch"
-        );
+        assert!(e.common.extrusion.dot(ucs.z_axis).abs() > 1.0 - TOL, "{ext}: extrusion mismatch");
     }
 
     s.execute("undo", &json!({})).expect("undo");
@@ -265,13 +194,7 @@ fn ttr_rejects_non_coplanar_and_impossible_tangency() {
     // Non-coplanar lines: one at Z=0, one at Z=10.
     let mut s = Session::new();
     let l1 = draw_line_ucs(&mut s, Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0));
-    s.set_ucs(UcsFrame {
-        origin: Vec3::new(0.0, 0.0, 10.0),
-        x_axis: Vec3::X,
-        y_axis: Vec3::Y,
-        z_axis: Vec3::Z,
-    })
-    .unwrap();
+    s.set_ucs(UcsFrame { origin: Vec3::new(0.0, 0.0, 10.0), x_axis: Vec3::X, y_axis: Vec3::Y, z_axis: Vec3::Z }).unwrap();
     let l2 = draw_line_ucs(&mut s, Vec2::new(0.0, 0.0), Vec2::new(0.0, 10.0));
 
     let non_coplanar = s.execute(

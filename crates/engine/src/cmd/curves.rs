@@ -26,9 +26,8 @@ pub fn pick_at(s: &Session, p: Vec2) -> Option<Handle> {
 
 /// 3D spatial pick in WCS: finds the closest curve (`Line`, `Ray`, `XLine`, `Circle`, `Arc`, `LwPolyline`)
 /// within `pick_aperture(s)` of `p_wcs`, avoiding WCS-XY collapse on vertical/tilted planes.
-pub fn pick_at_3d(s: &Session, p_wcs: Vec3) -> Option<Handle> {
+pub fn pick_at_3d(s: &Session, p_wcs: cadcraft_geom::Vec3) -> Option<Handle> {
     let doc = s.doc().ok()?;
-    let space = s.space();
     let tol = pick_aperture(s);
     let mut best: Option<(f64, Handle)> = None;
     let mut consider = |d: f64, h: Handle| {
@@ -36,11 +35,11 @@ pub fn pick_at_3d(s: &Session, p_wcs: Vec3) -> Option<Handle> {
             best = Some((d, h));
         }
     };
-    for e in doc.entities_in(&space) {
+    for e in doc.model.iter() {
         match &e.kind {
             EntityKind::Line(l) => {
                 let ab = l.b - l.a;
-                let len2 = ab.len_sq();
+                let len2 = ab.dot(ab);
                 let t = if len2 > 1e-24 { ((p_wcs - l.a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
                 consider((l.a + ab * t).dist(p_wcs), e.handle);
             }
@@ -66,8 +65,7 @@ pub fn pick_at_3d(s: &Session, p_wcs: Vec3) -> Option<Handle> {
                 let ocs_p = cadcraft_geom::Mat4::wcs_to_ocs(n, p_wcs);
                 let ocs_c = cadcraft_geom::Mat4::wcs_to_ocs(n, a.center);
                 let dz = ocs_p.z - ocs_c.z;
-                let ga = cadcraft_geom::Arc::new(ocs_c.xy(), a.radius, a.start_angle, a.end_angle);
-                let dr = ga.dist_to_point(ocs_p.xy());
+                let dr = (ocs_p.xy().dist(ocs_c.xy()) - a.radius).abs();
                 consider((dz * dz + dr * dr).sqrt(), e.handle);
             }
             EntityKind::LwPolyline(pl) => {
@@ -83,7 +81,7 @@ pub fn pick_at_3d(s: &Session, p_wcs: Vec3) -> Option<Handle> {
                     let a = pl.vertices[i].p;
                     let b = pl.vertices[j].p;
                     let ab = b - a;
-                    let len2 = ab.len_sq();
+                    let len2 = ab.dot(ab);
                     let t = if len2 > 1e-24 { ((ocs_p.xy() - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
                     min_2d = min_2d.min((a + ab * t).dist(ocs_p.xy()));
                 }
