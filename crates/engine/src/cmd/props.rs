@@ -84,6 +84,7 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
         "ltscale": e.common.ltscale,
         "transparency": transparency_value(e.common.transparency),
         "thickness": e.common.thickness,
+        "extrusion": [e.common.extrusion.x, e.common.extrusion.y, e.common.extrusion.z],
         "visible": e.common.visible,
     });
     if cadcraft_doc::can_be_annotative(&e.kind)
@@ -115,10 +116,14 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
             }
             EntityKind::LwPolyline(p) => {
                 let pl = cadcraft_geom::Polyline { vertices: p.vertices.clone(), closed: p.closed };
+                o.insert("elevation".into(), json!(p.elevation));
                 o.insert("length".into(), json!(pl.len()));
                 if p.closed {
                     o.insert("area".into(), json!(pl.area().abs()));
                 }
+            }
+            EntityKind::Spline(s) => {
+                o.insert("elevation".into(), json!(s.elevation));
             }
             _ => {}
         }

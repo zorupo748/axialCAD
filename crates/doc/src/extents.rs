@@ -230,6 +230,14 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
             let b3 = arc_bounds3(a.center, a.radius, a.start, a.end, e.common.extrusion);
             if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
         }
+        EntityKind::Ellipse(el) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) || el.center.z.abs() > 1e-6 || el.major.z.abs() > 1e-6 => {
+            let b3 = ellipse_bounds3(el, e.common.extrusion);
+            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
+        }
+        EntityKind::Spline(s) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
+            let b3 = spline_bounds3(s, e.common.extrusion);
+            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
+        }
         EntityKind::LwPolyline(p) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
             let b3 = lwpolyline_bounds3(p, e.common.extrusion);
             if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
@@ -346,6 +354,57 @@ fn arc_bounds3(center: Vec3, radius: f64, start: f64, end: f64, extrusion: Vec3)
     b
 }
 
+fn ellipse_bounds3(el: &crate::Ellipse, extrusion: Vec3) -> crate::Bounds3 {
+    let n = if extrusion.len() > EPS { extrusion.normalized() } else { Vec3::Z };
+    let ax = el.major;
+    let ay_dir = n.cross(ax);
+    let ay = if ay_dir.len() > EPS { ay_dir.normalized() * (ax.len() * el.ratio) } else { Vec3::ZERO };
+    let sweep = ccw_sweep(el.start, el.end);
+    if sweep >= std::f64::consts::TAU - 1e-9 || (el.end - el.start).abs() >= std::f64::consts::TAU - 1e-9 || (el.start - el.end).abs() <= 1e-9 {
+        let ext = Vec3::new(ax.x.hypot(ay.x), ax.y.hypot(ay.y), ax.z.hypot(ay.z));
+        return crate::Bounds3::new(el.center - ext, el.center + ext);
+    }
+    let pt = |t: f64| el.center + ax * t.cos() + ay * t.sin();
+    let mut b = crate::Bounds3::EMPTY;
+    b.add_point(pt(el.start));
+    b.add_point(pt(el.start + sweep));
+    for (kx, ky) in [(ax.x, ay.x), (ax.y, ay.y), (ax.z, ay.z)] {
+        if kx * kx + ky * ky > EPS * EPS {
+            let t0 = ky.atan2(kx);
+            for t in [t0, t0 + std::f64::consts::PI] {
+                if ccw_sweep(el.start, t) <= sweep + 1e-9 {
+                    b.add_point(pt(t));
+                }
+            }
+        }
+    }
+    b
+}
+
+fn spline_bounds3(s: &cadcraft_geom::Spline, extrusion: Vec3) -> crate::Bounds3 {
+    let b2 = s.bounds();
+    if b2.is_empty() {
+        return crate::Bounds3::EMPTY;
+    }
+    if extrusion.near(Vec3::Z, 1e-6) {
+        return crate::Bounds3::new(Vec3::new(b2.min.x, b2.min.y, s.elevation), Vec3::new(b2.max.x, b2.max.y, s.elevation));
+    }
+    let mat = Mat4::ocs(extrusion);
+    let to_wcs = |q: Vec2| mat.apply(Vec3::new(q.x, q.y, s.elevation));
+    let mut b = crate::Bounds3::EMPTY;
+    let pts = s.tessellate(1e-3);
+    if pts.is_empty() {
+        for q in &s.control {
+            b.add_point(to_wcs(*q));
+        }
+    } else {
+        for q in pts {
+            b.add_point(to_wcs(q));
+        }
+    }
+    b
+}
+
 fn lwpolyline_bounds3(p: &LwPolyline, extrusion: Vec3) -> crate::Bounds3 {
     if extrusion.near(Vec3::Z, 1e-6) {
         let b2 = lwpolyline_bounds(p);
@@ -404,6 +463,8 @@ pub fn entity_bounds3(d: &Drawing, e: &Entity) -> crate::Bounds3 {
     match &e.kind {
         EntityKind::Circle(c) => circle_bounds3(c.center, c.radius, e.common.extrusion),
         EntityKind::Arc(a) => arc_bounds3(a.center, a.radius, a.start, a.end, e.common.extrusion),
+        EntityKind::Ellipse(el) => ellipse_bounds3(el, e.common.extrusion),
+        EntityKind::Spline(s) => spline_bounds3(s, e.common.extrusion),
         EntityKind::LwPolyline(p) => lwpolyline_bounds3(p, e.common.extrusion),
         EntityKind::Solid3d(s) => s.bbox,
         EntityKind::Face3d(f) => {

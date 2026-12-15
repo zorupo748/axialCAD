@@ -305,6 +305,7 @@ impl Spline {
                 end_tangent: self.fit_opts.start_tangent.map(|t| -t),
                 ..self.fit_opts
             },
+            elevation: self.elevation,
         }
     }
 

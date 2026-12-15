@@ -671,3 +671,36 @@ fn mcp_ucs_circle_bounds_extents_and_window_query() {
     assert_eq!(q["count"], 1);
     assert_eq!(q["entities"][0]["handle"], handle);
 }
+
+#[test]
+fn vertical_ucs_ellipse_and_spline_bounds_and_properties() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    tool(
+        &mut s,
+        "execute",
+        json!({"command": "ucs", "params": {"option": "3point", "origin": [500, 0, 0], "x_axis": [500, 0, -1], "y_pt": [500, 1, 0]}}),
+    );
+    let el = tool(
+        &mut s,
+        "execute",
+        json!({"command": "ellipse", "params": {"center": [-40, 50, 5], "major": [20, 0, 0], "ratio": 0.5}}),
+    );
+    let el_handle = el["handle"].as_str().unwrap().to_string();
+
+    let sp = tool(
+        &mut s,
+        "execute",
+        json!({"command": "spline.cv", "params": {"control": [[-20, 150, 5], [-40, 160, 5], [-40, 180, 5], [-20, 190, 5]], "degree": 3}}),
+    );
+    let sp_handle = sp["handle"].as_str().unwrap().to_string();
+    tool(&mut s, "execute", json!({"command": "ucs", "params": {"option": "world"}}));
+
+    let el_props = tool(&mut s, "execute", json!({"command": "properties", "params": {"handles": [el_handle]}}));
+    assert_eq!(el_props["objects"][0]["bounds"], json!([[505.0, 40.0], [505.0, 60.0]]));
+    assert_eq!(el_props["objects"][0]["extrusion"], json!([1.0, 0.0, 0.0]));
+
+    let sp_props = tool(&mut s, "execute", json!({"command": "properties", "params": {"handles": [sp_handle]}}));
+    assert_eq!(sp_props["objects"][0]["bounds"], json!([[505.0, 150.0], [505.0, 190.0]]));
+    assert_eq!(sp_props["objects"][0]["extrusion"], json!([1.0, 0.0, 0.0]));
+    assert_eq!(sp_props["objects"][0]["elevation"], json!(505.0));
+}

@@ -359,7 +359,7 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
             }
             .sanitized();
             let closed = t.i(70).unwrap_or(0) & 1 != 0;
-            let mut sp = Spline { degree, knots, control, weights, fit: fit.clone(), closed, fit_opts };
+            let mut sp = Spline { degree, knots, control, weights, fit: fit.clone(), closed, fit_opts, elevation: 0.0 };
             if !sp.is_valid() && fit.len() >= 2 {
                 sp = Spline::fit_with(&fit, sp.closed, fit_opts);
             } else if !sp.is_valid() && sp.control.len() >= 2 {
