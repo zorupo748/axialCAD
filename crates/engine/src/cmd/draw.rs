@@ -274,6 +274,24 @@ fn run_arc(s: &mut Session, p: &Value) -> Result<Value> {
     added(s.add_entity(arc(&a))?)
 }
 
+fn polygon_entity_in_ucs(ucs: &cadcraft_geom::UcsFrame, vs: Vec<PolyVertex>, elev: f64) -> (EntityKind, Vec3) {
+    let mut ocs_z = elev;
+    let ocs_vs: Vec<PolyVertex> = vs
+        .into_iter()
+        .map(|v| {
+            let wcs = ucs.to_world(Vec3::new(v.p.x, v.p.y, elev));
+            let ocs = cadcraft_geom::Mat4::wcs_to_ocs(ucs.z_axis, wcs);
+            ocs_z = ocs.z;
+            PolyVertex { p: ocs.xy(), ..v }
+        })
+        .collect();
+    let mut k = lwpoly(ocs_vs, true);
+    if let EntityKind::LwPolyline(ref mut pl) = k {
+        pl.elevation = ocs_z;
+    }
+    (k, ucs.z_axis)
+}
+
 fn run_polygon(s: &mut Session, p: &Value) -> Result<Value> {
     // A `sides` that is not a whole number (e.g. -3) is refused, not replaced by the default 4.
     let n = match p.get("sides") {
@@ -283,14 +301,19 @@ fn run_polygon(s: &mut Session, p: &Value) -> Result<Value> {
     if !(3..=1024).contains(&n) {
         return Err(bad("polygon", "sides must be 3..1024"));
     }
-    let vs = if let Some(e) = points_param(p, "edge") {
+    let ucs = s.ucs();
+    let (vs, elev) = if let Some(e) = points3_param(p, "edge").or_else(|| points_param(p, "edge").map(|v| v.into_iter().map(v3).collect())) {
         let (Some(a), Some(b)) = (e.first(), e.get(1)) else { return Err(bad("polygon", "edge needs 2 points")) };
-        if a.near(*b, 1e-12) {
+        if a.xy().near(b.xy(), 1e-12) {
             return Err(bad("polygon", "edge endpoints must differ"));
         }
-        polygon_from_edge(*a, *b, n)
+        (polygon_from_edge(a.xy(), b.xy(), n), a.z)
     } else {
-        let c = point_req("polygon", p, "center")?;
+        let c3 = match point3_param(p, "center") {
+            Some(c) => c,
+            None => v3(point_req("polygon", p, "center")?),
+        };
+        let c = c3.xy();
         let r = size_param("polygon", p, "radius", false)?.ok_or_else(|| bad("polygon", "`radius` (number) is required"))?;
         let inscribed = bool_or(p, "inscribed", true);
         // Without an angle, the bottom edge is horizontal, as with a typed radius.
@@ -298,9 +321,10 @@ fn run_polygon(s: &mut Session, p: &Value) -> Result<Value> {
             Some(a) => Vec2::polar(c, r, a.to_radians()),
             None => polygon_typed_radius_point(c, n, r, inscribed),
         };
-        polygon_vertices(c, n, rp, inscribed)
+        (polygon_vertices(c, n, rp, inscribed), c3.z)
     };
-    added(s.add_entity(lwpoly(vs, true))?)
+    let (k, ext) = polygon_entity_in_ucs(&ucs, vs, elev);
+    added(s.add_entity_with_extrusion(k, ext)?)
 }
 
 fn run_ellipse(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1284,9 +1308,9 @@ fn finish_circle(s: &mut Session, center_wcs: Vec3, radius: f64, plane: Option<c
 #[derive(Default)]
 struct PolygonM {
     sides: Option<usize>,
-    center: Option<Vec2>,
+    center: Option<Vec3>,
     edge: bool,
-    edge_pts: Vec<Vec2>,
+    edge_pts: Vec<Vec3>,
     inscribed: Option<bool>,
 }
 
@@ -1296,18 +1320,22 @@ impl Interactive for PolygonM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         let def = s.doc().map(|d| d.header.i64("POLYSIDES", 4)).unwrap_or(4);
+        let ucs = s.ucs();
         match (self.sides, self.edge, self.center, self.inscribed) {
             (None, _, _, _) => Prompt::new("Enter number of sides", Accept::NUMBER).default(def.to_string()),
             (Some(_), true, _, _) => Prompt::new(
                 if self.edge_pts.is_empty() { "Specify first endpoint of edge" } else { "Specify second endpoint of edge" },
                 Accept::POINT,
             )
-            .base_opt(self.edge_pts.first().copied()),
+            .base3_opt(self.edge_pts.first().copied())
+            .base_opt(self.edge_pts.first().map(|p| ucs.to_local(*p).xy())),
             (Some(_), false, None, _) => Prompt::new("Specify center of polygon", Accept::POINT).kw(&["Edge"]),
             (Some(_), false, Some(_), None) => Prompt::new("Enter an option", Accept::TEXT)
                 .kw(&["Inscribed in circle", "Circumscribed about circle"])
                 .default(if s.last_used.polygon_circumscribed { "C" } else { "I" }),
-            (Some(_), false, Some(c), Some(_)) => Prompt::new("Specify radius of circle", Accept::POINT_OR_NUMBER).base(c).distance(),
+            (Some(_), false, Some(c), Some(_)) => {
+                Prompt::new("Specify radius of circle", Accept::POINT_OR_NUMBER).base3(c).base(ucs.to_local(c).xy()).distance()
+            }
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -1327,14 +1355,25 @@ impl Interactive for PolygonM {
             return Ok(Step::Continue);
         }
         let n = self.sides.unwrap_or(4);
+        let ucs = s.ucs();
         if self.edge {
-            if let Input::Point(p) = i {
-                if self.edge_pts.first().is_some_and(|a| a.near(p, 1e-12)) {
+            let p_wcs = match i {
+                Input::Point3(p3) => Some(p3),
+                Input::Point(p2) => Some(ucs.to_world2(p2)),
+                _ => None,
+            };
+            if let Some(p_wcs) = p_wcs {
+                let p_ucs = ucs.to_local(p_wcs);
+                if self.edge_pts.first().is_some_and(|a| ucs.to_local(*a).xy().near(p_ucs.xy(), 1e-12)) {
                     return Err(crate::EngineError::Other("Edge endpoints must differ.".into()));
                 }
-                self.edge_pts.push(p);
+                self.edge_pts.push(p_wcs);
                 if self.edge_pts.len() == 2 {
-                    s.add_entity(lwpoly(polygon_from_edge(self.edge_pts[0], self.edge_pts[1], n), true))?;
+                    let a_ucs = ucs.to_local(self.edge_pts[0]);
+                    let b_ucs = ucs.to_local(self.edge_pts[1]);
+                    let vs = polygon_from_edge(a_ucs.xy(), b_ucs.xy(), n);
+                    let (k, ext) = polygon_entity_in_ucs(&ucs, vs, a_ucs.z);
+                    s.add_entity_with_extrusion(k, ext)?;
                     return Ok(Step::Done);
                 }
             }
@@ -1342,7 +1381,8 @@ impl Interactive for PolygonM {
         }
         match (self.center, self.inscribed, i) {
             (None, _, Input::Keyword(k)) if k == "Edge" => self.edge = true,
-            (None, _, Input::Point(p)) => self.center = Some(p),
+            (None, _, Input::Point3(p3)) => self.center = Some(p3),
+            (None, _, Input::Point(p2)) => self.center = Some(ucs.to_world2(p2)),
             (Some(_), None, inp @ (Input::Keyword(_) | Input::Enter | Input::Text(_))) => {
                 // Enter takes the option used last time (the prompt's default).
                 let ins = match inp {
@@ -1353,35 +1393,71 @@ impl Interactive for PolygonM {
                 self.inscribed = Some(ins);
                 s.last_used.polygon_circumscribed = !ins;
             }
-            (Some(c), Some(ins), Input::Point(p)) => {
-                if c.near(p, 1e-12) {
+            (Some(c_wcs), Some(ins), Input::Point3(p3)) => {
+                let c_ucs = ucs.to_local(c_wcs);
+                let p_ucs = ucs.to_local(p3);
+                if c_ucs.xy().near(p_ucs.xy(), 1e-12) {
                     return Err(crate::EngineError::Other("Value must be positive and nonzero.".into()));
                 }
-                s.add_entity(lwpoly(polygon_vertices(c, n, p, ins), true))?;
+                let vs = polygon_vertices(c_ucs.xy(), n, p_ucs.xy(), ins);
+                let (k, ext) = polygon_entity_in_ucs(&ucs, vs, c_ucs.z);
+                s.add_entity_with_extrusion(k, ext)?;
                 return Ok(Step::Done);
             }
-            (Some(c), Some(ins), Input::Text(t)) => {
+            (Some(c_wcs), Some(ins), Input::Point(p2)) => {
+                let c_ucs = ucs.to_local(c_wcs);
+                if c_ucs.xy().near(p2, 1e-12) {
+                    return Err(crate::EngineError::Other("Value must be positive and nonzero.".into()));
+                }
+                let vs = polygon_vertices(c_ucs.xy(), n, p2, ins);
+                let (k, ext) = polygon_entity_in_ucs(&ucs, vs, c_ucs.z);
+                s.add_entity_with_extrusion(k, ext)?;
+                return Ok(Step::Done);
+            }
+            (Some(c_wcs), Some(ins), Input::Text(t)) => {
                 let r = number(&t).ok_or_else(|| crate::EngineError::Other("Requires numeric distance or point.".into()))?;
                 if !r.is_finite() || r <= 0.0 {
                     return Err(crate::EngineError::Other("Value must be positive and nonzero.".into()));
                 }
-                let rp = polygon_typed_radius_point(c, n, r, ins);
-                s.add_entity(lwpoly(polygon_vertices(c, n, rp, ins), true))?;
+                let c_ucs = ucs.to_local(c_wcs);
+                let rp = polygon_typed_radius_point(c_ucs.xy(), n, r, ins);
+                let vs = polygon_vertices(c_ucs.xy(), n, rp, ins);
+                let (k, ext) = polygon_entity_in_ucs(&ucs, vs, c_ucs.z);
+                s.add_entity_with_extrusion(k, ext)?;
                 return Ok(Step::Done);
             }
             _ => {}
         }
         Ok(Step::Continue)
     }
-    fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let n = self.sides.unwrap_or(4);
+        let ucs = s.ucs();
         if self.edge {
-            return self.edge_pts.first().map(|a| vec![lwpoly(polygon_from_edge(*a, c, n), true)]).unwrap_or_default();
+            return self.edge_pts.first().map(|a| vec![lwpoly(polygon_from_edge(ucs.to_local(*a).xy(), c, n), true)]).unwrap_or_default();
         }
         match (self.center, self.inscribed) {
-            (Some(ctr), Some(ins)) => vec![lwpoly(polygon_vertices(ctr, n, c, ins), true)],
+            (Some(ctr), Some(ins)) => vec![lwpoly(polygon_vertices(ucs.to_local(ctr).xy(), n, c, ins), true)],
             _ => Vec::new(),
         }
+    }
+    fn preview_objects(&self, s: &Session, c: Vec2) -> Vec<cadcraft_doc::Entity> {
+        let n = self.sides.unwrap_or(4);
+        let ucs = s.ucs();
+        let (vs, elev) = if self.edge {
+            let Some(a) = self.edge_pts.first() else { return Vec::new() };
+            let a_ucs = ucs.to_local(*a);
+            (polygon_from_edge(a_ucs.xy(), c, n), a_ucs.z)
+        } else if let (Some(ctr), Some(ins)) = (self.center, self.inscribed) {
+            let c_ucs = ucs.to_local(ctr);
+            (polygon_vertices(c_ucs.xy(), n, c, ins), c_ucs.z)
+        } else {
+            return Vec::new();
+        };
+        let (kind, ext) = polygon_entity_in_ucs(&ucs, vs, elev);
+        let mut common = s.current_common();
+        common.extrusion = ext;
+        vec![cadcraft_doc::Entity { handle: cadcraft_doc::Handle(0), common, kind }]
     }
 }
 

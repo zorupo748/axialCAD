@@ -648,3 +648,22 @@ fn render_metadata_resilience() {
         "MIME: image/png\nDimensions: 800x600\nSize: 33 bytes\nSHA-256: eb15527d06ff05e018598472c6cb9a2cc140bb1dfe1e155f8f0db040311537f8"
     );
 }
+
+#[test]
+fn mcp_ucs_circle_bounds_extents_and_window_query() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    tool(&mut s, "execute", json!({"command": "ucs", "params": {"option": "3point", "origin": [500, 0, 0], "x_axis": [500, 0, -1], "y_pt": [500, 1, 0]}}));
+    let created = tool(&mut s, "execute", json!({"command": "circle", "params": {"center": [-32, 182], "radius": 2}}));
+    let handle = created["handle"].as_str().unwrap().to_string();
+    tool(&mut s, "execute", json!({"command": "ucs", "params": {"option": "world"}}));
+
+    let props = tool(&mut s, "execute", json!({"command": "properties", "params": {"handles": [handle]}}));
+    assert_eq!(props["objects"][0]["bounds"], json!([[500.0, 180.0], [500.0, 184.0]]));
+
+    let inspect = tool(&mut s, "inspect_drawing", json!({}));
+    assert_eq!(inspect["extents"], json!([[500.0, 180.0], [500.0, 184.0]]));
+
+    let q = tool(&mut s, "query_entities", json!({"window": [[499.9, 179.0], [500.1, 185.0]]}));
+    assert_eq!(q["count"], 1);
+    assert_eq!(q["entities"][0]["handle"], handle);
+}

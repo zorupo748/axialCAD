@@ -222,6 +222,18 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
             let b3 = lwpolyline_bounds3(p, e.common.extrusion);
             if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
         }
+        EntityKind::Circle(c) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
+            let b3 = circle_bounds3(c.center, c.radius, e.common.extrusion);
+            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
+        }
+        EntityKind::Arc(a) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
+            let b3 = arc_bounds3(a.center, a.radius, a.start, a.end, e.common.extrusion);
+            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
+        }
+        EntityKind::LwPolyline(p) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
+            let b3 = lwpolyline_bounds3(p, e.common.extrusion);
+            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
+        }
         EntityKind::LwPolyline(p) => lwpolyline_bounds(p),
         EntityKind::Solid3d(s) => {
             if s.bbox.is_empty() {
