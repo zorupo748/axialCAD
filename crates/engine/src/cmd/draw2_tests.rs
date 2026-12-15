@@ -336,9 +336,9 @@ fn circle_ttt_ucs_translated_rotated_tilted() {
     s_tilt.cmdline("line 0,0 0,10 ").unwrap();
     s_tilt.cmdline("line 4,0 0,3 ").unwrap();
     s_tilt.cmdline("circle.ttt 2,0 0,1 2,1.5").unwrap();
-    assert!(s_tilt.running.is_none(), "tilted UCS TTR should succeed: {:?}", s_tilt.log);
+    assert!(s_tilt.running.is_none(), "tilted UCS TTT should succeed: {:?}", s_tilt.log);
     let (c, r) = as_circle(&last(&s_tilt));
-    assert!(near(c, 2.0, 0.0) && (r - 2.0).abs() < 1e-9, "{c:?} {r}");
+    assert!(near(c, 1.0, 0.0) && (r - 1.0).abs() < 1e-6, "{c:?} {r}");
 }
 
 #[test]

@@ -882,8 +882,8 @@ impl Interactive for TanCircleM {
         let n = self.picks.len();
         if self.radius_mode {
             match n {
-                0 => Prompt::new("Specify point on object for first tangent of circle", Accept::POINT),
-                1 => Prompt::new("Specify point on object for second tangent of circle", Accept::POINT),
+                0 => Prompt::new("Specify point on object for first tangent of circle", Accept::POINT).spatial_point(),
+                1 => Prompt::new("Specify point on object for second tangent of circle", Accept::POINT).spatial_point(),
                 _ => {
                     let r = s.doc().map(|d| d.header.f64("CIRCLERAD", 0.0)).unwrap_or(0.0);
                     let p = Prompt::new("Specify radius of circle", Accept::POINT_OR_NUMBER).base_opt(self.picks.last().map(|x| x.1)).distance();
@@ -892,7 +892,7 @@ impl Interactive for TanCircleM {
             }
         } else {
             let m = ["Specify first point on circle: _tan to", "Specify second point on circle: _tan to", "Specify third point on circle: _tan to"];
-            Prompt::new(m.get(n).copied().unwrap_or(""), Accept::POINT)
+            Prompt::new(m.get(n).copied().unwrap_or(""), Accept::POINT).spatial_point()
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
