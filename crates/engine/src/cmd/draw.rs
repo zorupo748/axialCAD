@@ -172,18 +172,19 @@ fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
             None => size_param("circle", p, "diameter", false)?.ok_or_else(|| bad("circle", "`radius` or `diameter` is required"))? / 2.0,
         };
         (ucs.to_world2(center2), r)
-    } else if let (Some(a), Some(b)) = (point_param(p, "p1"), point_param(p, "p2")) {
-        let a_w = ucs.to_world2(a);
-        let b_w = ucs.to_world2(b);
-        match point_param(p, "p3") {
+    } else if let (Some(a), Some(b)) = (
+        point3_param(p, "p1").or_else(|| point_param(p, "p1").map(|q| Vec3::new(q.x, q.y, 0.0))),
+        point3_param(p, "p2").or_else(|| point_param(p, "p2").map(|q| Vec3::new(q.x, q.y, 0.0))),
+    ) {
+        match point3_param(p, "p3").or_else(|| point_param(p, "p3").map(|q| Vec3::new(q.x, q.y, 0.0))) {
             Some(c3) => {
-                let c_w = ucs.to_world2(c3);
-                let ci = Circle::from_3_points(a_w.xy(), b_w.xy(), c_w.xy()).ok_or_else(|| bad("circle", "points are collinear"))?;
-                (ucs.to_world2(ci.center), ci.radius)
+                let ci = Circle::from_3_points(a.xy(), b.xy(), c3.xy()).ok_or_else(|| bad("circle", "points are collinear"))?;
+                (ucs.to_world(Vec3::new(ci.center.x, ci.center.y, a.z)), ci.radius)
             }
             None => {
-                let ci = Circle::from_2_points(a_w.xy(), b_w.xy());
-                (ucs.to_world2(ci.center), ci.radius)
+                let ci = Circle::from_2_points(a.xy(), b.xy());
+                let z = (a.z + b.z) * 0.5;
+                (ucs.to_world(Vec3::new(ci.center.x, ci.center.y, z)), ci.radius)
             }
         }
     } else {
@@ -1002,12 +1003,31 @@ impl CircleM {
                 Some((*c, r))
             }
             1 if self.pts.len() == 3 => {
-                let ci = Circle::from_3_points(self.pts[0].xy(), self.pts[1].xy(), self.pts[2].xy());
-                ci.map(|c| (s.ucs().to_world2(c.center), c.radius))
+                let ucs = s.ucs();
+                let p0 = ucs.to_local(self.pts[0]);
+                let p1 = ucs.to_local(self.pts[1]);
+                let p2 = ucs.to_local(self.pts[2]);
+                let Some(ci) = Circle::from_3_points(p0.xy(), p1.xy(), p2.xy()) else {
+                    self.pts.pop();
+                    return Err(crate::EngineError::Other("Points are collinear.".into()));
+                };
+                if !(ci.radius > 1e-12 && ci.radius.is_finite()) {
+                    self.pts.pop();
+                    return Err(crate::EngineError::Other("Value must be positive and nonzero.".into()));
+                }
+                Some((ucs.to_world(Vec3::new(ci.center.x, ci.center.y, p0.z)), ci.radius))
             }
             2 if self.pts.len() == 2 => {
-                let ci = Circle::from_2_points(self.pts[0].xy(), self.pts[1].xy());
-                Some((s.ucs().to_world2(ci.center), ci.radius))
+                let ucs = s.ucs();
+                let p0 = ucs.to_local(self.pts[0]);
+                let p1 = ucs.to_local(self.pts[1]);
+                let ci = Circle::from_2_points(p0.xy(), p1.xy());
+                if !(ci.radius > 1e-12 && ci.radius.is_finite()) {
+                    self.pts.pop();
+                    return Err(crate::EngineError::Other("Value must be positive and nonzero.".into()));
+                }
+                let z = (p0.z + p1.z) * 0.5;
+                Some((ucs.to_world(Vec3::new(ci.center.x, ci.center.y, z)), ci.radius))
             }
             _ => None,
         };
@@ -1113,15 +1133,27 @@ impl Interactive for CircleM {
         if let Some(d) = &self.delegate {
             return d.preview(s, c);
         }
+        let ucs = s.ucs();
         let cur_3d = self.radius_plane.map_or(s.cursor3, |plane| plane.to_world2(plane.to_local(s.cursor3).xy()));
         match (self.mode, self.pts.as_slice()) {
             (0, [center]) => {
                 vec![EntityKind::Line(cadcraft_doc::Line { a: *center, b: cur_3d })]
             }
-            (1, [a, b]) => Circle::from_3_points(a.xy(), b.xy(), c).map(|ci| vec![circle(ci.center, ci.radius)]).unwrap_or_default(),
+            (1, [a, b]) => {
+                let p0 = ucs.to_local(*a);
+                let p1 = ucs.to_local(*b);
+                Circle::from_3_points(p0.xy(), p1.xy(), c)
+                    .map(|ci| {
+                        let center = ucs.to_world(Vec3::new(ci.center.x, ci.center.y, p0.z));
+                        vec![EntityKind::Circle(cadcraft_doc::Circle { center, radius: ci.radius })]
+                    })
+                    .unwrap_or_default()
+            }
             (1, [a]) | (2, [a]) => {
-                let ci = Circle::from_2_points(a.xy(), c);
-                vec![circle(ci.center, ci.radius)]
+                let p0 = ucs.to_local(*a);
+                let ci = Circle::from_2_points(p0.xy(), c);
+                let center = ucs.to_world(Vec3::new(ci.center.x, ci.center.y, p0.z));
+                vec![EntityKind::Circle(cadcraft_doc::Circle { center, radius: ci.radius })]
             }
             _ => Vec::new(),
         }

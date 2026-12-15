@@ -526,6 +526,12 @@ impl Interactive for ArcContinueM {
     }
 }
 
+fn add_circle_in_ucs(s: &mut Session, center_ucs: Vec2, radius: f64) -> Result<Handle> {
+    let ucs = s.ucs();
+    let center_wcs = ucs.to_world2(center_ucs);
+    s.add_entity_with_extrusion(cadcraft_doc::EntityKind::Circle(cadcraft_doc::Circle { center: center_wcs, radius }), ucs.z_axis)
+}
+
 fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
     let c = if let (Some(c), Some(d)) = (point_param(p, "center"), p.get("diameter").and_then(Value::as_f64)) {
         Circle::new(c, d / 2.0)
@@ -540,7 +546,7 @@ fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
     if !(c.radius > 1e-12 && c.radius.is_finite()) {
         return Err(bad("circle", "radius must be positive"));
     }
-    let h = s.add_entity(circle(c.center, c.radius))?;
+    let h = add_circle_in_ucs(s, c.center, c.radius)?;
     s.doc_mut()?.header.set_f64("CIRCLERAD", c.radius);
     added(h)
 }
@@ -567,7 +573,7 @@ fn run_circle_ttr(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let c = curves::ttr(tan_obj(s, h1, p1)?, p1, tan_obj(s, h2, p2)?, p2, r)
         .ok_or_else(|| bad("circle.ttr", "no tangent circle for these entities, reference points and radius"))?;
-    let h = s.add_entity(circle(c.center, c.radius))?;
+    let h = add_circle_in_ucs(s, c.center, c.radius)?;
     s.doc_mut()?.header.set_f64("CIRCLERAD", c.radius);
     added(h)
 }
@@ -578,7 +584,7 @@ fn run_circle_ttt(s: &mut Session, p: &Value) -> Result<Value> {
     let (h3, p3) = pick_pair("circle.ttt", p, "h3", "p3")?;
     let objs = [(tan_obj(s, h1, p1)?, p1), (tan_obj(s, h2, p2)?, p2), (tan_obj(s, h3, p3)?, p3)];
     let c = curves::ttt(objs).ok_or_else(|| other("Circle does not exist."))?;
-    added(s.add_entity(circle(c.center, c.radius))?)
+    added(add_circle_in_ucs(s, c.center, c.radius)?)
 }
 
 /// TTR (two picks + radius) or TTT (three picks). Also used by CIRCLE's `Ttr` option.
@@ -619,7 +625,7 @@ impl Interactive for TanCircleM {
         if self.picks.len() < need {
             let pick = match i {
                 Input::Point(p) => Some(p),
-                Input::Point3(p3) => Some(p3.xy()),
+                Input::Point3(p3) => Some(s.ucs().to_local(p3).xy()),
                 Input::Enter => return Ok(Step::Cancel),
                 _ => None,
             };
@@ -637,14 +643,14 @@ impl Interactive for TanCircleM {
                     self.picks.clear();
                     other("Circle does not exist.")
                 })?;
-                s.add_entity(circle(c.center, c.radius))?;
+                add_circle_in_ucs(s, c.center, c.radius)?;
                 return Ok(Step::Done);
             }
             return Ok(Step::Continue);
         }
         let r = match i {
             Input::Point(p) => self.picks.last().map(|x| x.1.dist(p)).unwrap_or(0.0),
-            Input::Point3(p3) => self.picks.last().map(|x| x.1.dist(p3.xy())).unwrap_or(0.0),
+            Input::Point3(p3) => self.picks.last().map(|x| x.1.dist(s.ucs().to_local(p3).xy())).unwrap_or(0.0),
             Input::Text(t) => number(&t).ok_or_else(|| other("Requires numeric distance or second point."))?,
             Input::Enter => s.doc()?.header.f64("CIRCLERAD", 0.0),
             _ => return Ok(Step::Continue),
@@ -658,7 +664,7 @@ impl Interactive for TanCircleM {
         };
         match curves::ttr(o1, p1, o2, p2, r) {
             Some(c) => {
-                s.add_entity(circle(c.center, c.radius))?;
+                add_circle_in_ucs(s, c.center, c.radius)?;
                 s.doc_mut()?.header.set_f64("CIRCLERAD", r);
                 Ok(Step::Done)
             }
@@ -668,7 +674,7 @@ impl Interactive for TanCircleM {
             }
         }
     }
-    fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         if self.radius_mode && self.picks.len() == 2 {
             let r = self.picks.last().map(|x| x.1.dist(c)).unwrap_or(0.0);
             if r > 1e-6
@@ -676,7 +682,8 @@ impl Interactive for TanCircleM {
             {
                 let ((o1, p1), (o2, p2)) = (*first, *second);
                 if let Some(circ) = curves::ttr(o1, p1, o2, p2, r) {
-                    return vec![circle(circ.center, circ.radius)];
+                    let center = s.ucs().to_world2(circ.center);
+                    return vec![EntityKind::Circle(cadcraft_doc::Circle { center, radius: circ.radius })];
                 }
             }
         }
