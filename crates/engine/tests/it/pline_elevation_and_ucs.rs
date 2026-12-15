@@ -73,12 +73,12 @@ fn pline_tilted_ucs_dxf_dwg_roundtrip_and_undo_redo() {
     let dxf = cadcraft_io::write(s.doc().unwrap(), "pline.dxf").unwrap();
     let dxf_doc = cadcraft_io::read(&dxf, "pline.dxf").unwrap();
     assert_eq!(dxf_doc.model.len(), 1);
-    assert!(dxf_doc.model[0].common.extrusion.near(ucs.z_axis, 1e-6));
+    assert!(dxf_doc.model.iter().next().unwrap().common.extrusion.near(ucs.z_axis, 1e-6));
 
     let dwg = cadcraft_io::write(s.doc().unwrap(), "pline.dwg").unwrap();
     let dwg_doc = cadcraft_io::read(&dwg, "pline.dwg").unwrap();
     assert_eq!(dwg_doc.model.len(), 1);
-    assert!(dwg_doc.model[0].common.extrusion.near(ucs.z_axis, 1e-6));
+    assert!(dwg_doc.model.iter().next().unwrap().common.extrusion.near(ucs.z_axis, 1e-6));
 
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().model.len(), 0);

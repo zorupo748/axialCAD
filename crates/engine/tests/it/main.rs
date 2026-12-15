@@ -41,6 +41,7 @@ mod draworder;
 mod dyn_input;
 mod dynamic_block_data;
 mod dynamic_grips;
+mod ellipse_spline_precision;
 mod extrude_stl_mm;
 mod fillet_chamfer;
 mod fix_holds_grips;
