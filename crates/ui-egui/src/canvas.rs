@@ -7254,7 +7254,7 @@ mod hatch_pick_tests {
                 app.session.input(Input::Point3(first)).unwrap();
                 let prompt = app.session.current_prompt().unwrap();
                 assert!(!prompt.spatial_point);
-                assert_eq!(prompt.base3, (command == "line").then_some(first));
+                assert_eq!(prompt.base3, Some(first));
                 let expected = Vec3::new(2.0, -1.0, 0.0);
                 let resolved = resolve_at(&mut app, expected).expect("legacy point");
                 assert!(resolved.1.near(expected, 1e-5), "{command}: {resolved:?}");
