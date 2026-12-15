@@ -95,6 +95,7 @@ mod pick_text;
 mod pickdrag;
 mod plan_and_views;
 mod pline_arc_xline_options;
+mod pline_elevation_and_ucs;
 mod plot_styles;
 mod point_modifiers;
 mod point_ray_xline_validation;

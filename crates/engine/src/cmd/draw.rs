@@ -133,12 +133,44 @@ fn run_line(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handles": hs }))
 }
 
-fn vertex_value(v: &Value) -> Option<PolyVertex> {
-    if let Some(p) = point_value(v) {
-        return Some(PolyVertex::new(p));
+fn vertex3_value(v: &Value) -> Option<(PolyVertex, f64)> {
+    if let Some(p3) = point3_value(v) {
+        return Some((PolyVertex::new(p3.xy()), p3.z));
     }
-    let p = point_value(v.get("p")?)?;
-    Some(PolyVertex { p, bulge: f64_or(v, "bulge", 0.0), start_width: f64_or(v, "startWidth", 0.0), end_width: f64_or(v, "endWidth", 0.0) })
+    let p3 = point3_value(v.get("p")?)?;
+    Some((
+        PolyVertex { p: p3.xy(), bulge: f64_or(v, "bulge", 0.0), start_width: f64_or(v, "startWidth", 0.0), end_width: f64_or(v, "endWidth", 0.0) },
+        p3.z,
+    ))
+}
+
+fn pline_in_ucs(ucs: &cadcraft_geom::UcsFrame, verts: &[PolyVertex], elevation: f64, width: f64, closed: bool) -> (EntityKind, Vec3) {
+    if ucs.is_world() {
+        let mut k = lwpoly(verts.to_vec(), closed);
+        if let EntityKind::LwPolyline(pl) = &mut k {
+            pl.const_width = width;
+            pl.elevation = elevation;
+        }
+        (k, Vec3::Z)
+    } else {
+        let normal = ucs.z_axis;
+        let mut ocs_elevation = 0.0;
+        let vs = verts
+            .iter()
+            .map(|v| {
+                let wcs_3d = ucs.to_world(Vec3::new(v.p.x, v.p.y, elevation));
+                let ocs_3d = cadcraft_geom::Mat4::wcs_to_ocs(normal, wcs_3d);
+                ocs_elevation = ocs_3d.z;
+                PolyVertex { p: ocs_3d.xy(), bulge: v.bulge, start_width: v.start_width, end_width: v.end_width }
+            })
+            .collect();
+        let mut k = lwpoly(vs, closed);
+        if let EntityKind::LwPolyline(pl) = &mut k {
+            pl.const_width = width;
+            pl.elevation = ocs_elevation;
+        }
+        (k, normal)
+    }
 }
 
 fn run_pline(s: &mut Session, p: &Value) -> Result<Value> {
@@ -147,16 +179,20 @@ fn run_pline(s: &mut Session, p: &Value) -> Result<Value> {
         size_param("pline", v, "startWidth", true)?;
         size_param("pline", v, "endWidth", true)?;
     }
-    let vs: Vec<PolyVertex> = raw.map(|a| a.iter().filter_map(vertex_value).collect()).unwrap_or_default();
-    if vs.len() < 2 {
+    let parsed: Vec<(PolyVertex, f64)> = raw.map(|a| a.iter().filter_map(vertex3_value).collect()).unwrap_or_default();
+    if parsed.len() < 2 {
         return Err(bad("pline", "`vertices` needs at least 2 points"));
     }
-    let width = size_param("pline", p, "width", true)?.unwrap_or(0.0);
-    let mut k = lwpoly(vs, bool_or(p, "closed", false));
-    if let EntityKind::LwPolyline(pl) = &mut k {
-        pl.const_width = width;
+    let first_z = parsed[0].1;
+    if parsed.iter().any(|(_, z)| (*z - first_z).abs() > 1e-6) {
+        return Err(bad("pline", "PLINE vertices must be coplanar (use 3DPOLY for non-planar 3D polylines)"));
     }
-    added(s.add_entity(k)?)
+    let elevation = p.get("elevation").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(first_z);
+    let vs: Vec<PolyVertex> = parsed.into_iter().map(|(v, _)| v).collect();
+    let width = size_param("pline", p, "width", true)?.unwrap_or(0.0);
+    let ucs = s.ucs();
+    let (k, normal) = pline_in_ucs(&ucs, &vs, elevation, width, bool_or(p, "closed", false));
+    added(s.add_entity_with_extrusion(k, normal)?)
 }
 
 pub(crate) fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
@@ -760,6 +796,7 @@ impl Interactive for LineM {
 #[derive(Default)]
 struct PlineM {
     verts: Vec<PolyVertex>,
+    elevation: f64,
     arc_mode: bool,
     /// Total width at the start and end of the next segment (Width / Halfwidth answers).
     start_w: f64,
@@ -804,12 +841,29 @@ impl PlineM {
             }
             return Ok(());
         }
-        let k = self.entity(closed);
+        let (k, normal) = pline_in_ucs(&s.ucs(), &self.verts, self.elevation, 0.0, closed);
+        let k = match k {
+            EntityKind::LwPolyline(mut pl) => {
+                let segs = if closed { pl.vertices.len() } else { pl.vertices.len().saturating_sub(1) };
+                let w = pl.vertices.first().map_or(0.0, |v| v.start_width);
+                if pl.vertices.iter().take(segs).all(|v| v.start_width == w && v.end_width == w) {
+                    pl.const_width = w;
+                    for v in &mut pl.vertices {
+                        (v.start_width, v.end_width) = (0.0, 0.0);
+                    }
+                }
+                EntityKind::LwPolyline(pl)
+            }
+            other => other,
+        };
         match self.handle {
             Some(h) => {
-                s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
+                s.doc_mut()?.modify_entity(h, |e| {
+                    e.kind = k;
+                    e.common.extrusion = normal;
+                })?;
             }
-            None => self.handle = Some(s.add_entity(k)?),
+            None => self.handle = Some(s.add_entity_with_extrusion(k, normal)?),
         }
         Ok(())
     }
@@ -853,6 +907,8 @@ impl Interactive for PlineM {
             return Prompt::new(format!("Specify {which} {unit}"), Accept::NUMBER).default(format!("{shown:.4}"));
         }
         let base = self.verts.last().map(|v| v.p);
+        let base3 =
+            base.filter(|_| self.elevation.abs() > 1e-12 || !s.ucs().is_world()).map(|p| s.ucs().to_world(Vec3::new(p.x, p.y, self.elevation)));
         if let (Some(a), Some(st)) = (self.ask, base) {
             return a.prompt(st, self.tangent(), s);
         }
@@ -863,11 +919,12 @@ impl Interactive for PlineM {
                 if n >= 2 {
                     kw.insert(1, "Close");
                 }
-                Prompt::new("Specify next point", Accept::POINT).kw(&kw).base_opt(base)
+                Prompt::new("Specify next point", Accept::POINT).kw(&kw).base_opt(base).base3_opt(base3)
             }
             (_, true) => Prompt::new("Specify endpoint of arc", Accept::POINT)
                 .kw(&["Angle", "CEnter", "CLose", "Direction", "Halfwidth", "Line", "Radius", "Second pt", "Undo", "Width"])
-                .base_opt(base),
+                .base_opt(base)
+                .base3_opt(base3),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -910,6 +967,26 @@ impl Interactive for PlineM {
             return Ok(Step::Continue);
         }
         match i {
+            Input::Point3(p3) => {
+                let p_local = s.ucs().to_local(p3);
+                if self.verts.is_empty() {
+                    self.elevation = p_local.z;
+                    s.echo(format!("Current line-width is {:.4}", self.start_w));
+                } else if (p_local.z - self.elevation).abs() > 1e-6 {
+                    return Err(crate::EngineError::Other("Point is not coplanar with polyline plane.".into()));
+                }
+                let p = p_local.xy();
+                self.begin_segment();
+                if self.arc_mode && !self.verts.is_empty() {
+                    let b = self.tangent_bulge(p);
+                    if let Some(last) = self.verts.last_mut() {
+                        last.bulge = b;
+                    }
+                }
+                self.verts.push(PolyVertex::new(p));
+                self.sync(s, false)?;
+                Ok(Step::Continue)
+            }
             Input::Point(p) => {
                 if self.verts.is_empty() {
                     s.echo(format!("Current line-width is {:.4}", self.start_w));
