@@ -553,9 +553,79 @@ fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------------- tangent circles ----------------
 
-fn tan_obj(s: &Session, h: Handle, pick: Vec2) -> Result<TanObj> {
+pub(crate) fn ucs_tan_obj(s: &Session, h: Handle, pick_wcs: Vec3) -> Result<TanObj> {
     let e = curves::entity(s, h)?;
-    TanObj::from_kind(&e.kind, pick).ok_or_else(|| other("Select a line, circle, arc or polyline segment."))
+    let ucs = s.ucs();
+    let coplanar_err = || other("Entity is not coplanar with the current UCS.");
+    let check_extrusion = |ext: Vec3| -> Result<Vec3> {
+        let n = if ext.len() > 1e-12 { ext / ext.len() } else { Vec3::Z };
+        if n.dot(ucs.z_axis).abs() < 1.0 - 1e-6 {
+            return Err(coplanar_err());
+        }
+        Ok(n)
+    };
+    match &e.kind {
+        EntityKind::Line(l) => {
+            let a = ucs.to_local(l.a);
+            let b = ucs.to_local(l.b);
+            if a.z.abs() > 1e-6 || b.z.abs() > 1e-6 {
+                return Err(coplanar_err());
+            }
+            let ln = Line::new(a.xy(), b.xy());
+            (ln.len() > cadcraft_geom::EPS).then_some(TanObj::Line(ln)).ok_or_else(|| other("Select a line, circle, arc or polyline segment."))
+        }
+        EntityKind::Ray(r) | EntityKind::XLine(r) => {
+            let a = ucs.to_local(r.base);
+            let b = ucs.to_local(r.base + r.dir);
+            if a.z.abs() > 1e-6 || b.z.abs() > 1e-6 {
+                return Err(coplanar_err());
+            }
+            let ln = Line::new(a.xy(), b.xy());
+            (ln.len() > cadcraft_geom::EPS).then_some(TanObj::Line(ln)).ok_or_else(|| other("Select a line, circle, arc or polyline segment."))
+        }
+        EntityKind::Circle(c) => {
+            check_extrusion(e.common.extrusion)?;
+            let center = ucs.to_local(c.center);
+            if center.z.abs() > 1e-6 {
+                return Err(coplanar_err());
+            }
+            Ok(TanObj::Circle(Circle::new(center.xy(), c.radius)))
+        }
+        EntityKind::Arc(a) => {
+            check_extrusion(e.common.extrusion)?;
+            let center = ucs.to_local(a.center);
+            if center.z.abs() > 1e-6 {
+                return Err(coplanar_err());
+            }
+            Ok(TanObj::Circle(Circle::new(center.xy(), a.radius)))
+        }
+        EntityKind::LwPolyline(p) => {
+            let ext = check_extrusion(e.common.extrusion)?;
+            let ocs_origin_local = ucs.to_local(cadcraft_geom::Mat4::ocs_to_wcs(ext, Vec3::new(0.0, 0.0, p.elevation)));
+            if ocs_origin_local.z.abs() > 1e-6 {
+                return Err(coplanar_err());
+            }
+            let pick_ucs = ucs.to_local(pick_wcs).xy();
+            let to_ucs2 = |pt: Vec2| ucs.to_local(cadcraft_geom::Mat4::ocs_to_wcs(ext, Vec3::new(pt.x, pt.y, p.elevation))).xy();
+            let segs = cadcraft_geom::Polyline { vertices: p.vertices.clone(), closed: p.closed }.segments();
+            segs.iter()
+                .map(|sg| match sg {
+                    cadcraft_geom::Segment::Line(l) => {
+                        let ln = Line::new(to_ucs2(l.a), to_ucs2(l.b));
+                        (ln.closest(pick_ucs).dist(pick_ucs), TanObj::Line(ln))
+                    }
+                    cadcraft_geom::Segment::Arc { arc, .. } => {
+                        let c = Circle::new(to_ucs2(arc.center), arc.radius);
+                        let d = (c.center.dist(pick_ucs) - c.radius).abs();
+                        (d, TanObj::Circle(c))
+                    }
+                })
+                .min_by(|(da, _), (db, _)| da.total_cmp(db))
+                .map(|(_, obj)| obj)
+                .ok_or_else(|| other("Select a line, circle, arc or polyline segment."))
+        }
+        _ => Err(other("Select a line, circle, arc or polyline segment.")),
+    }
 }
 
 fn pick_pair(cmd: &str, p: &Value, hk: &str, pk: &str) -> Result<(Handle, Vec2)> {
@@ -571,8 +641,14 @@ fn run_circle_ttr(s: &mut Session, p: &Value) -> Result<Value> {
     if r <= 0.0 {
         return Err(bad("circle.ttr", "`radius` must be positive"));
     }
-    let c = curves::ttr(tan_obj(s, h1, p1)?, p1, tan_obj(s, h2, p2)?, p2, r)
-        .ok_or_else(|| bad("circle.ttr", "no tangent circle for these entities, reference points and radius"))?;
+    let c = curves::ttr(
+        ucs_tan_obj(s, h1, s.ucs().to_world2(p1))?,
+        p1,
+        ucs_tan_obj(s, h2, s.ucs().to_world2(p2))?,
+        p2,
+        r,
+    )
+    .ok_or_else(|| bad("circle.ttr", "no tangent circle for these entities, reference points and radius"))?;
     let h = add_circle_in_ucs(s, c.center, c.radius)?;
     s.doc_mut()?.header.set_f64("CIRCLERAD", c.radius);
     added(h)
@@ -582,7 +658,11 @@ fn run_circle_ttt(s: &mut Session, p: &Value) -> Result<Value> {
     let (h1, p1) = pick_pair("circle.ttt", p, "h1", "p1")?;
     let (h2, p2) = pick_pair("circle.ttt", p, "h2", "p2")?;
     let (h3, p3) = pick_pair("circle.ttt", p, "h3", "p3")?;
-    let objs = [(tan_obj(s, h1, p1)?, p1), (tan_obj(s, h2, p2)?, p2), (tan_obj(s, h3, p3)?, p3)];
+    let objs = [
+        (ucs_tan_obj(s, h1, s.ucs().to_world2(p1))?, p1),
+        (ucs_tan_obj(s, h2, s.ucs().to_world2(p2))?, p2),
+        (ucs_tan_obj(s, h3, s.ucs().to_world2(p3))?, p3),
+    ];
     let c = curves::ttt(objs).ok_or_else(|| other("Circle does not exist."))?;
     added(add_circle_in_ucs(s, c.center, c.radius)?)
 }
@@ -623,17 +703,14 @@ impl Interactive for TanCircleM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let need = if self.radius_mode { 2 } else { 3 };
         if self.picks.len() < need {
-            let pick = match i {
-                Input::Point(p) => Some(p),
-                Input::Point3(p3) => Some(p3.xy()),
+            let (p, pick_wcs) = match i {
+                Input::Point(p) => (p, s.ucs().to_world2(p)),
+                Input::Point3(p3) => (s.ucs().to_local(p3).xy(), p3),
                 Input::Enter => return Ok(Step::Cancel),
-                _ => None,
-            };
-            let Some(p) = pick else {
-                return Err(other("Select an object."));
+                _ => return Err(other("Select an object.")),
             };
             let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
-            let o = tan_obj(s, h, p)?;
+            let o = ucs_tan_obj(s, h, pick_wcs)?;
             self.picks.push((o, p));
             if !self.radius_mode && self.picks.len() == 3 {
                 let (Some(a), Some(b), Some(c)) = (self.picks.first(), self.picks.get(1), self.picks.get(2)) else {
@@ -643,7 +720,7 @@ impl Interactive for TanCircleM {
                     self.picks.clear();
                     other("Circle does not exist.")
                 })?;
-                s.add_entity(helpers::circle(c.center, c.radius))?;
+                add_circle_in_ucs(s, c.center, c.radius)?;
                 return Ok(Step::Done);
             }
             return Ok(Step::Continue);
@@ -664,7 +741,7 @@ impl Interactive for TanCircleM {
         };
         match curves::ttr(o1, p1, o2, p2, r) {
             Some(c) => {
-                s.add_entity(helpers::circle(c.center, c.radius))?;
+                add_circle_in_ucs(s, c.center, c.radius)?;
                 s.doc_mut()?.header.set_f64("CIRCLERAD", r);
                 Ok(Step::Done)
             }
@@ -1833,11 +1910,7 @@ impl Interactive for RectM2 {
                 RAsk::RotPick1 => Prompt::new("Specify first point", Accept::POINT),
                 RAsk::RotPick2(b) => {
                     let pr = Prompt::new("Specify second point", Accept::POINT).base(b);
-                    if self.elevation.abs() > 1e-12 {
-                        pr.base3(s.ucs().to_world(Vec3::new(b.x, b.y, self.elevation)))
-                    } else {
-                        pr
-                    }
+                    if self.elevation.abs() > 1e-12 { pr.base3(s.ucs().to_world(Vec3::new(b.x, b.y, self.elevation))) } else { pr }
                 }
             };
         }
