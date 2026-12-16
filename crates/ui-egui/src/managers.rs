@@ -130,11 +130,14 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 if app.services.pick_open.is_some() || app.services.pick_async.is_some() {
                     ui.separator();
                     if ui.selectable_label(false, "From File...").clicked() {
-                        app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Open, name: String::new(), dir: None }, |app, picked| {
-                            if let Some(path) = picked {
-                                let _ = app.run("linetype", json!({ "load": "*", "file": path }));
-                            }
-                        });
+                        app.pick_file_async(
+                            crate::FileDialogSpec { kind: crate::FileDialogKind::Open, name: String::new(), dir: None },
+                            |app, picked| {
+                                if let Some(path) = picked {
+                                    let _ = app.run("linetype", json!({ "load": "*", "file": path }));
+                                }
+                            },
+                        );
                     }
                 }
             });
