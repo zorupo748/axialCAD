@@ -122,10 +122,13 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 .button(crate::tl!("Import JSON..."))
                 .on_hover_text(crate::tl!("Import an axialCAD plot style table (.json) into the drawing"))
                 .clicked()
-                && let Some(pick) = app.services.pick_open.as_ref()
-                && let Some(path) = pick(None)
+                && (app.services.pick_open.is_some() || app.services.pick_async.is_some())
             {
-                action = Some(("stylesmanager", json!({ "action": "load", "path": path })));
+                app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Open, name: String::new(), dir: None }, |app, picked| {
+                    if let Some(path) = picked {
+                        let _ = app.run("stylesmanager", json!({ "action": "load", "path": path }));
+                    }
+                });
             }
             if ui.add_enabled(in_drawing, egui::Button::new(crate::tl!("Delete"))).clicked() {
                 action = Some(("stylesmanager", json!({ "action": "delete", "name": sel })));

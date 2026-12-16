@@ -32,7 +32,7 @@ pub fn render(app: &mut CadApp, ui: &mut egui::Ui, main_rect: Rect) {
     app.prune_thumbnail_textures();
 
     let mut actions = PendingActions::default();
-    let can_pick_files = !app.services.no_file_system && app.services.pick_open.is_some();
+    let can_pick_files = !app.services.no_file_system && (app.services.pick_open.is_some() || app.services.pick_async.is_some());
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(main_rect), |ui| {
         // Row 1: Title, Search, Grid/List toggle
@@ -298,16 +298,20 @@ pub fn render(app: &mut CadApp, ui: &mut egui::Ui, main_rect: Rect) {
         app.ui.pending_trash = Some(crate::PendingTrash { path, filename: fname, is_open_in_cadcraft: is_open, error: None });
     }
     if let Some(target_folder) = actions.add_to_folder {
-        let initial_dir = app.ui.default_drawings_dir.as_deref();
-        if let Some(picked) = app.services.pick_open.as_ref().and_then(|f| f(initial_dir)) {
-            app.catalog_add_drawing(&picked, target_folder.as_deref());
-        }
+        let dir = app.ui.default_drawings_dir.clone();
+        app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Open, name: String::new(), dir }, move |app, picked| {
+            if let Some(picked) = picked {
+                app.catalog_add_drawing(&picked, target_folder.as_deref());
+            }
+        });
     }
     if let Some(entry_id) = actions.locate_entry_id {
-        let initial_dir = app.ui.default_drawings_dir.as_deref();
-        if let Some(picked) = app.services.pick_open.as_ref().and_then(|f| f(initial_dir)) {
-            app.catalog_relocate_entry(&entry_id, &picked);
-        }
+        let dir = app.ui.default_drawings_dir.clone();
+        app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Open, name: String::new(), dir }, move |app, picked| {
+            if let Some(picked) = picked {
+                app.catalog_relocate_entry(&entry_id, &picked);
+            }
+        });
     }
     if let Some(path) = actions.open_path {
         app.open_path(&path);

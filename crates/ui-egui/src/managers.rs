@@ -127,12 +127,14 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     }
                 }
                 // The user's own .lin file (where the host has a file picker).
-                if let Some(pick) = app.services.pick_open.as_ref() {
+                if app.services.pick_open.is_some() || app.services.pick_async.is_some() {
                     ui.separator();
-                    if ui.selectable_label(false, "From File...").clicked()
-                        && let Some(path) = pick(None)
-                    {
-                        action = Some(("linetype", json!({ "load": "*", "file": path })));
+                    if ui.selectable_label(false, "From File...").clicked() {
+                        app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Open, name: String::new(), dir: None }, |app, picked| {
+                            if let Some(path) = picked {
+                                let _ = app.run("linetype", json!({ "load": "*", "file": path }));
+                            }
+                        });
                     }
                 }
             });
@@ -1114,15 +1116,20 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     }
     if ok {
         let mut params = plot_params(&st, None);
-        if let Some(pick) = app.services.pick_save.as_ref() {
+        if app.services.pick_save.is_some() || app.services.pick_async.is_some() {
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
             let suggested = format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), st.target);
-            // Cancelling the file dialog keeps the Plot dialog open with its settings.
-            let Some(path) = pick(&suggested, None) else { return action };
-            if let Some(o) = params.as_object_mut() {
-                o.insert("path".into(), json!(path));
-            }
+            app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Save, name: suggested, dir: None }, move |app, picked| {
+                // Cancelling the file dialog keeps the Plot dialog open with its settings.
+                let Some(path) = picked else { return };
+                if let Some(o) = params.as_object_mut() {
+                    o.insert("path".into(), json!(path));
+                }
+                app.ui.dialog = None;
+                let _ = app.run("plot", params);
+            });
+            return action;
         }
         *open = false;
         match app.run("plot", params) {
