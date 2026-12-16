@@ -244,7 +244,7 @@ impl Default for UiState {
             ribbon_collapsed: false,
             workspace_mode: WorkspaceMode::default(),
             show_history_bar: true,
-            show_model_browser: true,
+            show_model_browser: false,
             show_palettes: false,
             show_toolbar: true,
             show_file_tabs: true,
