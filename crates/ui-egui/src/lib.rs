@@ -72,15 +72,6 @@ pub const PREFS_KEY: &str = "cadcraft.prefs";
 /// How many recently opened drawings are kept (AutoCAD's default for its file history).
 pub const RECENT_FILES: usize = 9;
 
-/// Active workspace mode controlling which Ribbon tabs are shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum WorkspaceMode {
-    #[default]
-    Drafting2D,
-    Modeling3D,
-}
-
 /// Persisted UI state (serde, so automation can read and set it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
