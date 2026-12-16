@@ -26,6 +26,7 @@ pub mod debug_cursor;
 pub mod dialogs;
 pub mod docking;
 pub mod hatchdlg;
+mod history_bar;
 mod mtext_editor;
 pub mod spacemouse;
 pub mod start_catalog;
@@ -1173,6 +1174,7 @@ impl CadApp {
             chrome::file_tabs(self, ui);
         }
         if has_doc && self.ui.show_model_browser {
+            history_bar::show(self, ui);
             browser::show(self, ui);
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
