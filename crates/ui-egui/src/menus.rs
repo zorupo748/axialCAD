@@ -203,11 +203,12 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             Ok(json!({"interfaceLanguage": preference.code(), "shown": shown}))
         }
         "ui.open" | "open" if no_path => {
-            let initial_dir = app.ui.default_drawings_dir.as_deref();
-            let picked = app.services.pick_open.as_ref().and_then(|f| f(initial_dir));
-            if let Some(p) = picked {
-                app.open_path(&p);
-            }
+            let dir = app.ui.default_drawings_dir.clone();
+            app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Open, name: String::new(), dir }, |app, picked| {
+                if let Some(p) = picked {
+                    app.open_path(&p);
+                }
+            });
             Ok(Value::Null)
         }
         // APPLOAD typed or chosen from a menu: the `.lsp` file picker, starting where the last

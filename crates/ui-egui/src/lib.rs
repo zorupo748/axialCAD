@@ -284,9 +284,29 @@ impl Default for UiState {
     }
 }
 
+/// Kind of native file/folder dialog to open asynchronously.
+#[derive(Clone, Debug)]
+pub enum FileDialogKind {
+    Open,
+    Save,
+    Template,
+    Folder,
+    Lisp,
+    Script,
+}
+
+/// Request parameters for an asynchronous native file/folder dialog.
+#[derive(Clone, Debug)]
+pub struct FileDialogSpec {
+    pub kind: FileDialogKind,
+    pub name: String,
+    pub dir: Option<String>,
+}
+
 /// Host services (file pickers, clipboard) injected by the app so this crate stays portable.
 #[derive(Default)]
 pub struct Services {
+    pub pick_async: Option<Box<dyn Fn(FileDialogSpec, std::sync::mpsc::Sender<Option<String>>)>>,
     pub pick_open: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str, Option<&str>) -> Option<String>>>,
     pub pick_template: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
@@ -342,6 +362,7 @@ pub struct CadApp {
     fonts_language: Option<&'static str>,
     /// The theme last installed into egui (`None` until the first frame).
     shown_theme: Option<egui::Theme>,
+    pending_picker: Option<(std::sync::mpsc::Receiver<Option<String>>, Box<dyn FnOnce(&mut CadApp, Option<String>)>)>,
     /// Whether the last applied theme was handed to egui as the System preference.
     shown_follows_system: bool,
     /// Whether egui was last told to animate (`None` until the first frame).
@@ -403,6 +424,7 @@ impl CadApp {
             frame_cap: None,
             fonts_language: None,
             shown_theme: None,
+            pending_picker: None,
             shown_follows_system: false,
             shown_animations: None,
             shown_interface_scale: None,
@@ -1155,7 +1177,44 @@ impl CadApp {
         i18n::with_language(self.language(), || self.draw(ui));
     }
 
+    /// Open a native file/folder dialog without blocking the UI event loop when `services.pick_async` is set.
+    /// Falls back to synchronous `services.pick_*` in headless tests.
+    pub(crate) fn pick_file_async(&mut self, spec: FileDialogSpec, on_done: impl FnOnce(&mut CadApp, Option<String>) + 'static) {
+        if self.pending_picker.is_some() {
+            return;
+        }
+        if let Some(spawn_fn) = self.services.pick_async.as_ref() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            spawn_fn(spec, tx);
+            self.pending_picker = Some((rx, Box::new(on_done)));
+            return;
+        }
+        let res = match spec.kind {
+            FileDialogKind::Open => self.services.pick_open.as_ref().and_then(|f| f(spec.dir.as_deref())),
+            FileDialogKind::Save => self.services.pick_save.as_ref().and_then(|f| f(&spec.name, spec.dir.as_deref())),
+            FileDialogKind::Template => self
+                .services
+                .pick_template
+                .as_ref()
+                .and_then(|f| f(spec.dir.as_deref()))
+                .or_else(|| self.services.pick_open.as_ref().and_then(|f| f(spec.dir.as_deref()))),
+            FileDialogKind::Folder => self.services.pick_folder.as_ref().and_then(|f| f(spec.dir.as_deref())),
+            FileDialogKind::Lisp => self.services.pick_lisp.as_ref().and_then(|f| f(spec.dir.as_deref().unwrap_or(""))),
+            FileDialogKind::Script => self.services.pick_script.as_ref().and_then(|f| f(spec.dir.as_deref().unwrap_or(""))),
+        };
+        on_done(self, res);
+    }
+
     fn draw(&mut self, ui: &mut egui::Ui) {
+        if let Some((rx, cb)) = self.pending_picker.take() {
+            match rx.try_recv() {
+                Ok(res) => cb(self, res),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.pending_picker = Some((rx, cb));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
         let t0 = now_ms();
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
