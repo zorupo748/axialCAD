@@ -6295,7 +6295,7 @@ mod hatch_pick_tests {
                                 cam.orbit(40.0, 25.0, (1000.0, 800.0));
                                 app.session.set_camera(cam);
                             }
-                            _ => unreachable!(),
+                            _ => panic!("unexpected view {view}"),
                         }
                         app.session.settings.dynmode = dynmode;
                         app.session.settings.orthomode = orthomode;
