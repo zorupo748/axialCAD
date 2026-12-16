@@ -14,7 +14,7 @@ pub fn tab_visible_in_workspace(tab_id: &str, mode: WorkspaceMode) -> bool {
     match mode {
         WorkspaceMode::Drafting2D => tab_id != "Modeling3D",
         WorkspaceMode::Modeling3D => true,
-        WorkspaceMode::ElectricalReserved => tab != "Modeling3D",
+        WorkspaceMode::ElectricalReserved => false,
     }
 }
 
