@@ -1,5 +1,5 @@
-use cadcraft_engine::history::OperationHistory;
 use cadcraft_engine::Session;
+use cadcraft_engine::history::OperationHistory;
 use serde_json::json;
 
 #[test]
@@ -27,15 +27,8 @@ fn twelve_step_simplicity_workflow() {
     s.execute("extrude", &json!({"handles": [profile_handle], "height": 5.0})).unwrap();
 
     // 8: Boolean union on two solids (sphere + box)
-    let solid_handles: Vec<u64> = s
-        .doc()
-        .unwrap()
-        .model
-        .iter()
-        .filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Solid3d(_)))
-        .take(2)
-        .map(|e| e.handle.0)
-        .collect();
+    let solid_handles: Vec<u64> =
+        s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Solid3d(_))).take(2).map(|e| e.handle.0).collect();
     assert_eq!(solid_handles.len(), 2);
     s.execute("union", &json!({"handles": solid_handles})).unwrap();
 
