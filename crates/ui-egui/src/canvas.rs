@@ -6302,30 +6302,15 @@ mod hatch_pick_tests {
                         app.session.settings.osmode = cadcraft_engine::snap::mode::END;
 
                         // Existing geometry at (0,0,0) and (30,25,10)
-                        app.session
-                            .execute(
-                                "line",
-                                &json!({ "points": [[0.0, 0.0, 0.0], [30.0, 25.0, 10.0]] }),
-                            )
-                            .unwrap();
+                        app.session.execute("line", &json!({ "points": [[0.0, 0.0, 0.0], [30.0, 25.0, 10.0]] })).unwrap();
 
                         app.session.start("line").unwrap();
                         let first = resolve_at(&mut app, p0).expect("first point resolves");
-                        assert!(
-                            first.1.dist(p0) < 1e-6,
-                            "view={view} dyn={dynmode} ortho={orthomode}: first point {:?} != {:?}",
-                            first.1,
-                            p0
-                        );
+                        assert!(first.1.dist(p0) < 1e-6, "view={view} dyn={dynmode} ortho={orthomode}: first point {:?} != {:?}", first.1, p0);
                         super::super::submit_canvas_point(&mut app, first.1).unwrap();
 
                         let second = resolve_at(&mut app, p1).expect("second point resolves");
-                        assert!(
-                            second.1.dist(p1) < 1e-6,
-                            "view={view} dyn={dynmode} ortho={orthomode}: second point {:?} != {:?}",
-                            second.1,
-                            p1
-                        );
+                        assert!(second.1.dist(p1) < 1e-6, "view={view} dyn={dynmode} ortho={orthomode}: second point {:?} != {:?}", second.1, p1);
                         super::super::submit_canvas_point(&mut app, second.1).unwrap();
                         app.session.input(Input::Enter).unwrap();
 
