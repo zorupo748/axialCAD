@@ -437,6 +437,41 @@ fn color32(c: Rgb) -> Color32 {
     Color32::from_rgb(c.0, c.1, c.2)
 }
 
+/// Resolve an entity's effective preview colour against its layer and background.
+fn resolve_entity_preview_color(doc: &cadcraft_doc::Drawing, common: &cadcraft_doc::Common, bg: Rgb) -> Color32 {
+    let layer_col = doc.layer(&common.layer).map(|l| l.color).unwrap_or(cadcraft_color::Color::Index(7));
+    let rgb = common.color.resolve(layer_col, cadcraft_color::Color::Index(7));
+    let is_aci7 = matches!(
+        common.color,
+        cadcraft_color::Color::Index(7)
+            | cadcraft_color::Color::ByBlock
+            | cadcraft_color::Color::ByLayer if matches!(layer_col, cadcraft_color::Color::Index(7) | cadcraft_color::Color::ByLayer | cadcraft_color::Color::ByBlock)
+    ) || matches!(common.color, cadcraft_color::Color::Index(7) | cadcraft_color::Color::ByBlock);
+    color32(cadcraft_color::display_rgb(rgb, is_aci7, bg))
+}
+
+/// Return the UCS axis tint (`axis_x`, `axis_y`, or `axis_z`) if the 3D segment `a -> b` is
+/// aligned with an active UCS axis within `1e-3` radians in 3D UCS space.
+fn ucs_axis_alignment_color(a: Vec3, b: Vec3, ucs: &cadcraft_geom::UcsFrame, t: &crate::theme::Tokens) -> Option<Color32> {
+    const AXIS_ALIGN_TOL_RAD: f64 = 1e-3;
+    let d = b - a;
+    let len = d.len();
+    if len <= 1e-9 {
+        return None;
+    }
+    let dir = d / len;
+    let cos_tol = AXIS_ALIGN_TOL_RAD.cos();
+    if dir.dot(ucs.x_axis).abs() >= cos_tol {
+        Some(t.axis_x)
+    } else if dir.dot(ucs.y_axis).abs() >= cos_tol {
+        Some(t.axis_y)
+    } else if dir.dot(ucs.z_axis).abs() >= cos_tol {
+        Some(t.axis_z)
+    } else {
+        None
+    }
+}
+
 /// A primitive's colour on `bg`, with its transparency.
 fn prim_color32(prim: &cadcraft_render::DPrim, bg: Rgb) -> Color32 {
     let c = prim.display_rgb(bg);
@@ -4589,7 +4624,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 if let cadcraft_doc::EntityKind::Line(l) = &e.kind
                     && (l.a.z != 0.0 || l.b.z != 0.0)
                 {
-                    painter.line_segment([xf.to_screen3(l.a), xf.to_screen3(l.b)], Stroke::new(1.0, t.canvas_ink));
+                    let col = resolve_entity_preview_color(&st.doc, &e.common, bg);
+                    painter.line_segment([xf.to_screen3(l.a), xf.to_screen3(l.b)], Stroke::new(1.0, col));
                     false
                 } else {
                     true
@@ -4613,10 +4649,21 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             && let Ok(st) = app.session.state()
         {
             let is_trim_pick = app.session.current_prompt().is_some_and(|p| p.suppress_hover);
+            let ucs = app.session.ucs();
             let (mut dashed, normal): (Vec<_>, Vec<_>) =
                 ents.iter().cloned().partition(|e| is_trim_pick && e.common.linetype.eq_ignore_ascii_case("DASHED"));
-            if !normal.is_empty() {
-                let list = rebuilt_preview(&st.doc, normal.iter(), scale);
+            let normal_non_axis: Vec<_> = normal
+                .iter()
+                .filter(|e| {
+                    !matches!(
+                        &e.kind,
+                        cadcraft_doc::EntityKind::Line(l)
+                            if ucs_axis_alignment_color(l.a, l.b, &ucs, &t).is_some()
+                    )
+                })
+                .collect();
+            if !normal_non_axis.is_empty() {
+                let list = rebuilt_preview(&st.doc, normal_non_axis, scale);
                 draw_list(&painter, &xf, &list, bg, false);
             }
             if !dashed.is_empty() {
@@ -4653,16 +4700,18 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                     }
                 }
             }
-            let ucs = app.session.ucs();
             for k in &ents {
                 if is_trim_pick && k.common.linetype.eq_ignore_ascii_case("DASHED") {
                     continue;
                 }
+                let entity_col = resolve_entity_preview_color(&st.doc, &k.common, bg);
                 match &k.kind {
-                    cadcraft_doc::EntityKind::Line(l) if l.a.z != 0.0 || l.b.z != 0.0 => {
-                        let p1 = xf.to_screen3(l.a);
-                        let p2 = xf.to_screen3(l.b);
-                        painter.line_segment([p1, p2], Stroke::new(1.0, t.canvas_ink));
+                    cadcraft_doc::EntityKind::Line(l) => {
+                        if let Some(axis_col) = ucs_axis_alignment_color(l.a, l.b, &ucs, &t) {
+                            painter.line_segment([xf.to_screen3(l.a), xf.to_screen3(l.b)], Stroke::new(1.0, axis_col));
+                        } else if l.a.z != 0.0 || l.b.z != 0.0 {
+                            painter.line_segment([xf.to_screen3(l.a), xf.to_screen3(l.b)], Stroke::new(1.0, entity_col));
+                        }
                     }
                     cadcraft_doc::EntityKind::Circle(c)
                         if c.center.z.abs() > 1e-6 || !k.common.extrusion.near(Vec3::Z, 1e-6) || !ucs.z_axis.near(Vec3::Z, 1e-6) =>
@@ -4671,7 +4720,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                         let pts3 = c.sample_points_3d(ext, 64);
                         let screen_pts: Vec<Pos2> = pts3.into_iter().map(|p| xf.to_screen3(p)).collect();
                         if screen_pts.len() >= 2 {
-                            painter.add(Shape::line(screen_pts, Stroke::new(1.0, t.canvas_ink)));
+                            painter.add(Shape::line(screen_pts, Stroke::new(1.0, entity_col)));
                         }
                     }
                     cadcraft_doc::EntityKind::LwPolyline(pl)
@@ -4681,7 +4730,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                         let pts3 = spatial_lwpolyline_path(pl, ext, 1.0 / xf.scale.max(1e-12));
                         let screen_pts: Vec<Pos2> = pts3.into_iter().map(|p| xf.to_screen3(p)).collect();
                         if screen_pts.len() >= 2 {
-                            painter.add(Shape::line(screen_pts, Stroke::new(1.0, t.canvas_ink)));
+                            painter.add(Shape::line(screen_pts, Stroke::new(1.0, entity_col)));
                         }
                     }
                     _ => {}
@@ -9800,5 +9849,89 @@ mod hatch_pick_tests {
         assert!(orbit_center.0.distance(larger.0) < 0.05, "PDSIZE changes around the same projected XYZ centre");
         assert!((zoom_center.1 - swiso_center.1 * 2.0).abs() < 0.2, "zoom scales around a fixed centre");
         assert!((larger.1 - orbit_center.1 * 2.0).abs() < 0.2, "PDSIZE scales around a fixed centre");
+    }
+
+    #[test]
+    fn preview_color_respects_active_layer_and_explicit_color() {
+        use crate::canvas::{color32, rebuilt_preview, resolve_entity_preview_color};
+        let mut s = cadcraft_engine::Session::new();
+        {
+            let doc = s.doc_mut().unwrap();
+            doc.ensure_layer("YellowLayer");
+            doc.layer_mut("YellowLayer").unwrap().color = cadcraft_color::Color::Index(2);
+            doc.ensure_layer("CyanLayer");
+            doc.layer_mut("CyanLayer").unwrap().color = cadcraft_color::Color::Index(4);
+        }
+        s.execute("SETVAR", &serde_json::json!({"name": "CLAYER", "value": "YellowLayer"})).unwrap();
+
+        let bg = cadcraft_color::Rgb(0x22, 0x28, 0x2f);
+        s.cmdline("LINE").unwrap();
+        s.cmdline("0,0").unwrap();
+        let preview_yellow = s.preview(Vec2::new(5.0, 3.0));
+        assert_eq!(preview_yellow.len(), 1);
+        let doc = s.doc().unwrap();
+        assert_eq!(
+            resolve_entity_preview_color(doc, &preview_yellow[0].common, bg),
+            color32(cadcraft_color::aci_rgb(2))
+        );
+        let list = rebuilt_preview(doc, preview_yellow.iter(), 1.0);
+        assert_eq!(list.prims[0].color, cadcraft_color::aci_rgb(2));
+
+        // Switch to CyanLayer and verify preview & committed entity color.
+        s.cmdline("\x1b").unwrap();
+        s.execute("SETVAR", &serde_json::json!({"name": "CLAYER", "value": "CyanLayer"})).unwrap();
+        s.cmdline("LINE").unwrap();
+        s.cmdline("0,0").unwrap();
+        let preview_cyan = s.preview(Vec2::new(5.0, 3.0));
+        let doc = s.doc().unwrap();
+        assert_eq!(
+            resolve_entity_preview_color(doc, &preview_cyan[0].common, bg),
+            color32(cadcraft_color::aci_rgb(4))
+        );
+        s.cmdline("5,3 ").unwrap();
+        let doc = s.doc().unwrap();
+        let last = doc.space(&cadcraft_doc::Space::Model).unwrap().iter().last().unwrap();
+        assert_eq!(last.common.layer, "CyanLayer");
+        assert_eq!(last.common.color, cadcraft_color::Color::ByLayer);
+
+        // Explicit color overrides layer color in preview and committed entity.
+        s.execute("SETVAR", &serde_json::json!({"name": "CECOLOR", "value": "1"})).unwrap();
+        s.cmdline("LINE").unwrap();
+        s.cmdline("0,0").unwrap();
+        let preview_red = s.preview(Vec2::new(4.0, 2.0));
+        let doc = s.doc().unwrap();
+        assert_eq!(
+            resolve_entity_preview_color(doc, &preview_red[0].common, bg),
+            color32(cadcraft_color::aci_rgb(1))
+        );
+    }
+
+    #[test]
+    fn preview_ucs_axis_alignment_tints_xyz_and_restores_on_exit() {
+        use crate::canvas::ucs_axis_alignment_color;
+        let t = crate::theme::Tokens::DARK;
+        let ucs = cadcraft_geom::UcsFrame::world();
+
+        assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), &ucs, &t), Some(t.axis_x));
+        assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, Vec3::new(-10.0, 0.0, 0.0), &ucs, &t), Some(t.axis_x));
+        assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, Vec3::new(0.0, 10.0, 0.0), &ucs, &t), Some(t.axis_y));
+        assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, Vec3::new(0.0, 0.0, 10.0), &ucs, &t), Some(t.axis_z));
+        // Leaving axis restores None (so effective layer/entity color is used).
+        assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, Vec3::new(10.0, 10.0, 0.0), &ucs, &t), None);
+
+        // Custom tilted UCS: alignment is in 3D UCS space, not world/screen space.
+        let x_axis = Vec3::new(1.0, 1.0, 0.0).normalized();
+        let y_axis = Vec3::new(-1.0, 1.0, 1.0).normalized();
+        let z_axis = x_axis.cross(y_axis).normalized();
+        let tilted = cadcraft_geom::UcsFrame {
+            origin: Vec3::new(1.0, 2.0, 3.0),
+            x_axis,
+            y_axis,
+            z_axis,
+        };
+        assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, tilted.x_axis * 5.0, &tilted, &t), Some(t.axis_x));
+        assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, tilted.y_axis * 5.0, &tilted, &t), Some(t.axis_y));
+        assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, tilted.z_axis * 5.0, &tilted, &t), Some(t.axis_z));
+        assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, Vec3::X * 5.0, &tilted, &t), None);
     }
 }
