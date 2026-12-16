@@ -72,9 +72,31 @@ pub const PREFS_KEY: &str = "cadcraft.prefs";
 pub const RECENT_FILES: usize = 9;
 
 /// Persisted UI state (serde, so automation can read and set it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceMode {
+    #[default]
+    Drafting2D,
+    Modeling3D,
+    ElectricalReserved,
+}
+
+impl WorkspaceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Drafting2D => "Dibujo 2D",
+            Self::Modeling3D => "Modelado 3D",
+            Self::ElectricalReserved => "Electrical (próximamente)",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default = "default_true")]
+    pub show_history_bar: bool,
     pub docking: docking::Workspace,
 
     pub interface_language: i18n::Preference,

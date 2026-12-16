@@ -110,6 +110,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dialog.language", "Interface Language", &["Edit", "Interface Language"], None),
     ("ui.language", "Language", &[], None),
     ("ui.noop", "", &[], None),
+    ("ui.workspace.cycle", "Switch Workspace (2D / 3D)", &[], None),
+    ("ui.workspace.switch", "Switch Workspace", &[], None),
     ("ui.quit", "Quit axialCAD", &[], Some("Cmd+Q")),
 ];
 
@@ -532,6 +534,24 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             Ok(Value::Null)
         }
         "ui.noop" => Ok(Value::Null),
+        "ui.workspace.cycle" => {
+            app.ui.workspace_mode = match app.ui.workspace_mode {
+                crate::WorkspaceMode::Drafting2D => crate::WorkspaceMode::Modeling3D,
+                crate::WorkspaceMode::Modeling3D | crate::WorkspaceMode::ElectricalReserved => crate::WorkspaceMode::Drafting2D,
+            };
+            Ok(serde_json::json!({ "workspace": app.ui.workspace_mode }))
+        }
+        "ui.workspace.switch" => {
+            let mode = params.get("mode").and_then(|v| v.as_str()).unwrap_or("drafting2d");
+            app.ui.workspace_mode = match mode.to_ascii_lowercase().as_str() {
+                "modeling3d" | "3d" | "modeling" => crate::WorkspaceMode::Modeling3D,
+                "electrical" | "electricalreserved" => {
+                    return Err("Electrical workspace is reserved for future development".into());
+                }
+                _ => crate::WorkspaceMode::Drafting2D,
+            };
+            Ok(serde_json::json!({ "workspace": app.ui.workspace_mode }))
+        }
         // From a menu or typed, closing asks about unsaved changes; JSON calls close without asking.
         "close" if params.is_null() => {
             app.request_close(None);
