@@ -139,8 +139,72 @@ pub fn install_io() {
     });
 }
 
+fn run_rfd_dialog(spec: cadcraft_ui_egui::FileDialogSpec) -> Option<String> {
+    use cadcraft_ui_egui::FileDialogKind;
+    let dir = spec.dir.as_deref().filter(|d| !d.is_empty() && std::path::Path::new(d).is_dir());
+    match spec.kind {
+        FileDialogKind::Open => {
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter(i18n::t("Drawings (DWG, DXF)"), &["dwg", "dxf", "dwt"])
+                .add_filter(i18n::t("SVG drawings (SVG, SVGZ)"), &["svg", "svgz"])
+                .add_filter(i18n::t("All files"), &["*"]);
+            if let Some(d) = dir {
+                dialog = dialog.set_directory(d);
+            }
+            dialog.pick_file().map(|p| p.to_string_lossy().to_string())
+        }
+        FileDialogKind::Save => {
+            let mut dialog = rfd::FileDialog::new().set_file_name(&spec.name);
+            if let Some(d) = dir {
+                dialog = dialog.set_directory(d);
+            }
+            filters_for_save(&spec.name)
+                .iter()
+                .fold(dialog, |d, (label, ext)| d.add_filter(i18n::t(label), &[*ext]))
+                .save_file()
+                .map(|p| p.to_string_lossy().to_string())
+        }
+        FileDialogKind::Template => {
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter(i18n::t("Drawing Templates (DWT, DXF, DWG)"), &["dwt", "dxf", "dwg"])
+                .add_filter(i18n::t("All files"), &["*"]);
+            if let Some(d) = dir {
+                dialog = dialog.set_directory(d);
+            }
+            dialog.pick_file().map(|p| p.to_string_lossy().to_string())
+        }
+        FileDialogKind::Folder => {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(d) = dir {
+                dialog = dialog.set_directory(d);
+            }
+            dialog.pick_folder().map(|p| p.to_string_lossy().to_string())
+        }
+        FileDialogKind::Lisp => {
+            let mut dialog = rfd::FileDialog::new().add_filter(i18n::t("AutoLISP (LSP)"), &["lsp"]).add_filter(i18n::t("All files"), &["*"]);
+            if let Some(d) = dir {
+                dialog = dialog.set_directory(d);
+            }
+            dialog.pick_file().map(|p| p.to_string_lossy().to_string())
+        }
+        FileDialogKind::Script => {
+            let mut dialog = rfd::FileDialog::new().add_filter(i18n::t("Script Files (SCR)"), &["scr"]).add_filter(i18n::t("All files"), &["*"]);
+            if let Some(d) = dir {
+                dialog = dialog.set_directory(d);
+            }
+            dialog.pick_file().map(|p| p.to_string_lossy().to_string())
+        }
+    }
+}
+
 fn services() -> Services {
     Services {
+        pick_async: Some(Box::new(|spec, tx| {
+            std::thread::spawn(move || {
+                let res = run_rfd_dialog(spec);
+                let _ = tx.send(res);
+            });
+        })),
         pick_open: Some(Box::new(|dir: Option<&str>| {
             let mut dialog = rfd::FileDialog::new()
                 .add_filter(i18n::t("Drawings (DWG, DXF)"), &["dwg", "dxf", "dwt"])
