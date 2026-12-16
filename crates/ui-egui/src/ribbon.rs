@@ -14,6 +14,7 @@ pub fn tab_visible_in_workspace(tab_id: &str, mode: WorkspaceMode) -> bool {
     match mode {
         WorkspaceMode::Drafting2D => tab_id != "Modeling3D",
         WorkspaceMode::Modeling3D => true,
+        WorkspaceMode::ElectricalReserved => tab != "Modeling3D",
     }
 }
 
@@ -696,11 +697,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                     let ws_label = match app.ui.workspace_mode {
                         WorkspaceMode::Drafting2D => "2D Drafting",
                         WorkspaceMode::Modeling3D => "3D Modeling",
+                        WorkspaceMode::ElectricalReserved => "Electrical",
                     };
                     if ui.small_button(ws_label).on_hover_text("Switch workspace mode (2D Drafting / 3D Modeling)").clicked() {
                         app.ui.workspace_mode = match app.ui.workspace_mode {
                             WorkspaceMode::Drafting2D => WorkspaceMode::Modeling3D,
-                            WorkspaceMode::Modeling3D => WorkspaceMode::Drafting2D,
+                            WorkspaceMode::Modeling3D | WorkspaceMode::ElectricalReserved => WorkspaceMode::Drafting2D,
                         };
                         if !tab_visible_in_workspace(&app.ui.ribbon_tab, app.ui.workspace_mode) {
                             app.ui.ribbon_tab = "Home".to_string();

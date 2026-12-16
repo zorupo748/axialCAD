@@ -104,7 +104,6 @@ pub struct UiState {
     pub show_ribbon: bool,
     pub ribbon_tab: String,
     pub ribbon_collapsed: bool,
-    pub workspace_mode: WorkspaceMode,
     pub show_model_browser: bool,
     pub show_palettes: bool,
     pub show_toolbar: bool,

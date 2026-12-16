@@ -546,7 +546,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             app.ui.workspace_mode = match mode.to_ascii_lowercase().as_str() {
                 "modeling3d" | "3d" | "modeling" => crate::WorkspaceMode::Modeling3D,
                 "electrical" | "electricalreserved" => {
-                    return Err("Electrical workspace is reserved for future development".into());
+                    return Some(Err("Electrical workspace is reserved for future development".into()));
                 }
                 _ => crate::WorkspaceMode::Drafting2D,
             };
