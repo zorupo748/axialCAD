@@ -22,6 +22,7 @@ mod finite;
 pub mod grip_dims;
 pub mod grips;
 mod guard;
+pub mod history;
 pub mod lisp;
 pub mod mtext_edit;
 pub mod pointmod;
@@ -158,6 +159,8 @@ pub struct DocState {
     pub ucs_history: Vec<cadcraft_geom::UcsFrame>,
     /// Framing height of the working set for adaptive orbit sensitivity.
     pub ref_height: f64,
+    /// Incremental operation history log.
+    pub history: history::OperationHistory,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -195,6 +198,7 @@ impl DocState {
             ucs,
             ucs_history: Vec::new(),
             ref_height: 10.0,
+            history: history::OperationHistory::new(),
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -1406,6 +1410,8 @@ impl Session {
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
+            let affected = history::diff_affected_handles(&doc, &st.doc);
+            st.history.push(spec.id, spec.label, affected, false);
             // Inside a LISP routine the routine's single undo step records it.
             if !grouped {
                 st.push_undo(Snapshot { label: spec.label.to_string(), doc, selection: sel });
@@ -1923,6 +1929,8 @@ impl Session {
         if let Ok(st) = self.state_mut()
             && !Arc::ptr_eq(&run.before, &st.doc)
         {
+            let affected = history::diff_affected_handles(&run.before, &st.doc);
+            st.history.push(label.to_ascii_lowercase(), label, affected, false);
             st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
             st.revision += 1;
         }
@@ -2604,6 +2612,7 @@ impl Session {
         st.follow_layout(&cur.doc);
         st.selection = Vec::new();
         st.redo.push(cur);
+        st.history.mark_last_undone();
         st.revision += 1;
         Ok(Some(snap.label))
     }
@@ -2615,8 +2624,26 @@ impl Session {
         st.follow_layout(&cur.doc);
         st.selection = Vec::new();
         st.undo.push(cur);
+        st.history.mark_next_redone();
         st.revision += 1;
         Ok(Some(snap.label))
+    }
+
+    /// Read-only access to the active document's incremental operation history.
+    pub fn history(&self) -> Option<&history::OperationHistory> {
+        self.state().ok().map(|st| &st.history)
+    }
+
+    /// Mutable access to the active document's incremental operation history.
+    pub fn history_mut(&mut self) -> Option<&mut history::OperationHistory> {
+        self.state_mut().ok().map(|st| &mut st.history)
+    }
+
+    /// Record a UI-only marker (such as a workspace switch) in the active document's history.
+    pub fn record_ui_marker(&mut self, cmd: impl Into<String>, summary: impl Into<String>) {
+        if let Ok(st) = self.state_mut() {
+            st.history.push(cmd, summary, Vec::new(), true);
+        }
     }
 
     // ---------------- picking without a command ----------------
