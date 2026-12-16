@@ -9794,10 +9794,7 @@ mod hatch_pick_tests {
         let preview_yellow = s.preview(Vec2::new(5.0, 3.0));
         assert_eq!(preview_yellow.len(), 1);
         let doc = s.doc().unwrap();
-        assert_eq!(
-            resolve_entity_preview_color(doc, &preview_yellow[0].common, bg),
-            color32(cadcraft_color::aci_rgb(2))
-        );
+        assert_eq!(resolve_entity_preview_color(doc, &preview_yellow[0].common, bg), color32(cadcraft_color::aci_rgb(2)));
         let list = rebuilt_preview(doc, preview_yellow.iter(), 1.0);
         assert_eq!(list.prims[0].color, cadcraft_color::aci_rgb(2));
 
@@ -9808,10 +9805,7 @@ mod hatch_pick_tests {
         s.cmdline("0,0").unwrap();
         let preview_cyan = s.preview(Vec2::new(5.0, 3.0));
         let doc = s.doc().unwrap();
-        assert_eq!(
-            resolve_entity_preview_color(doc, &preview_cyan[0].common, bg),
-            color32(cadcraft_color::aci_rgb(4))
-        );
+        assert_eq!(resolve_entity_preview_color(doc, &preview_cyan[0].common, bg), color32(cadcraft_color::aci_rgb(4)));
         s.cmdline("5,3 ").unwrap();
         let doc = s.doc().unwrap();
         let last = doc.space(&cadcraft_doc::Space::Model).unwrap().iter().last().unwrap();
@@ -9824,10 +9818,7 @@ mod hatch_pick_tests {
         s.cmdline("0,0").unwrap();
         let preview_red = s.preview(Vec2::new(4.0, 2.0));
         let doc = s.doc().unwrap();
-        assert_eq!(
-            resolve_entity_preview_color(doc, &preview_red[0].common, bg),
-            color32(cadcraft_color::aci_rgb(1))
-        );
+        assert_eq!(resolve_entity_preview_color(doc, &preview_red[0].common, bg), color32(cadcraft_color::aci_rgb(1)));
     }
 
     #[test]
@@ -9847,12 +9838,7 @@ mod hatch_pick_tests {
         let x_axis = Vec3::new(1.0, 1.0, 0.0).normalized();
         let y_axis = Vec3::new(-1.0, 1.0, 1.0).normalized();
         let z_axis = x_axis.cross(y_axis).normalized();
-        let tilted = cadcraft_geom::UcsFrame {
-            origin: Vec3::new(1.0, 2.0, 3.0),
-            x_axis,
-            y_axis,
-            z_axis,
-        };
+        let tilted = cadcraft_geom::UcsFrame { origin: Vec3::new(1.0, 2.0, 3.0), x_axis, y_axis, z_axis };
         assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, tilted.x_axis * 5.0, &tilted, &t), Some(t.axis_x));
         assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, tilted.y_axis * 5.0, &tilted, &t), Some(t.axis_y));
         assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, tilted.z_axis * 5.0, &tilted, &t), Some(t.axis_z));
