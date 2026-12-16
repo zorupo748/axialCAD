@@ -229,7 +229,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     hint(ui, crate::tl!("Screen magnifiers, screen readers and recorders follow the system cursor."));
 }
 
-fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+fn files(app: &mut CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     grid(ui, "options_files", |ui| {
         let current_format = changes.get("saveFormat").and_then(Value::as_str).and_then(crate::SaveFormat::parse).unwrap_or(app.ui.save_format);
         ui.label(crate::tl!("Save new drawings as"));
@@ -314,10 +314,14 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
                 ui.label(RichText::new(format!("⚠️ {}", crate::tl!("Folder not found or not accessible"))).small().color(Tokens::get().text_faint));
             }
             if ui.button(crate::tl!("Browse...")).clicked() {
-                let picked = app.services.pick_folder.as_ref().and_then(|f| f(drawings_dir.as_deref()));
-                if let Some(dir) = picked {
-                    changes.insert("drawingsDir".into(), json!(dir));
-                }
+                app.pick_file_async(
+                    crate::FileDialogSpec { kind: crate::FileDialogKind::Folder, name: String::new(), dir: drawings_dir.clone() },
+                    |app, picked| {
+                        if let Some(dir) = picked {
+                            let _ = app.run("options", json!({ "drawingsDir": dir }));
+                        }
+                    },
+                );
             }
             if drawings_dir.is_some() && ui.button(crate::tl!("Clear")).clicked() {
                 changes.insert("drawingsDir".into(), Value::Null);
@@ -338,10 +342,14 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
                 ui.label(RichText::new(format!("⚠️ {}", crate::tl!("Folder not found or not accessible"))).small().color(Tokens::get().text_faint));
             }
             if ui.button(crate::tl!("Browse...")).clicked() {
-                let picked = app.services.pick_folder.as_ref().and_then(|f| f(templates_dir.as_deref()));
-                if let Some(dir) = picked {
-                    changes.insert("templatesDir".into(), json!(dir));
-                }
+                app.pick_file_async(
+                    crate::FileDialogSpec { kind: crate::FileDialogKind::Folder, name: String::new(), dir: templates_dir.clone() },
+                    |app, picked| {
+                        if let Some(dir) = picked {
+                            let _ = app.run("options", json!({ "templatesDir": dir }));
+                        }
+                    },
+                );
             }
             if templates_dir.is_some() && ui.button(crate::tl!("Clear")).clicked() {
                 changes.insert("templatesDir".into(), Value::Null);
@@ -361,15 +369,14 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
                 ui.label(RichText::new(format!("⚠️ {}", crate::tl!("File not found or not accessible"))).small().color(Tokens::get().text_faint));
             }
             if ui.button(crate::tl!("Browse...")).clicked() {
-                let initial_dir = templates_dir.as_deref();
-                let picked = if let Some(pick) = app.services.pick_template.as_ref() {
-                    pick(initial_dir)
-                } else {
-                    app.services.pick_open.as_ref().and_then(|f| f(initial_dir))
-                };
-                if let Some(p) = picked {
-                    changes.insert("QNEWTEMPLATE".into(), json!(p));
-                }
+                app.pick_file_async(
+                    crate::FileDialogSpec { kind: crate::FileDialogKind::Template, name: String::new(), dir: templates_dir.clone() },
+                    |app, picked| {
+                        if let Some(p) = picked {
+                            let _ = app.run("options", json!({ "QNEWTEMPLATE": p }));
+                        }
+                    },
+                );
             }
             if !template.is_empty() && ui.button(crate::tl!("Clear")).clicked() {
                 changes.insert("QNEWTEMPLATE".into(), json!(""));

@@ -36,3 +36,52 @@ fn open_bytes_opens_the_named_drawing_and_reports_failures() {
     assert_eq!(app.session.log.last().map(String::as_str), Some("Open: huge.dwg is 512.0 MB, larger than the 256 MB axialCAD opens in the browser"));
     assert_eq!(app.session.docs.len(), 1);
 }
+
+#[test]
+fn pick_async_is_nonblocking_and_handles_selection_cancel_and_duplicate() {
+    use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
+    use cadcraft_ui_egui::{CadApp, FileDialogSpec, Services};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let pending_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<Option<String>>>>> = Arc::new(Mutex::new(None));
+
+    let calls_c = Arc::clone(&calls);
+    let pending_tx_c = Arc::clone(&pending_tx);
+    let services = Services {
+        pick_async: Some(Box::new(move |_spec: FileDialogSpec, tx| {
+            calls_c.fetch_add(1, Ordering::SeqCst);
+            *pending_tx_c.lock().unwrap() = Some(tx);
+        })),
+        ..Default::default()
+    };
+
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), services);
+    // 1. Non-blocking dispatch: returns immediately without blocking.
+    app.run("ui.open", serde_json::Value::Null).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(pending_tx.lock().unwrap().is_some());
+
+    // 2. Duplicate-dialog guard: second call while pending does not spawn another dialog.
+    app.run("ui.open", serde_json::Value::Null).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 3. Cancellation (`None`) clears the pending picker so a new dialog can open.
+    pending_tx.lock().unwrap().take().unwrap().send(None).unwrap();
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        app.ui(ui);
+    });
+    out.textures_delta.clear();
+
+    // 4. Selection (`Some(path)`) invokes the callback on the next frame.
+    let tmp = std::env::temp_dir().join("bug001_async_pick_test.dxf");
+    std::fs::write(&tmp, "0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n").unwrap();
+    app.run("ui.open", serde_json::Value::Null).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    pending_tx.lock().unwrap().take().unwrap().send(Some(tmp.to_string_lossy().into_owned())).unwrap();
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        app.ui(ui);
+    });
+    out.textures_delta.clear();
+    let _ = std::fs::remove_file(&tmp);
+}

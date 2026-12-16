@@ -222,16 +222,21 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 app.set_status(hint);
                 return Some(Ok(Value::Null));
             }
-            let pick = app.services.pick_lisp.as_ref()?;
-            let dir = app.ui.last_lisp_dir.clone().unwrap_or_default();
-            let Some(path) = pick(&dir) else { return Some(Ok(Value::Null)) };
-            if let Some(dir) = std::path::Path::new(&path).parent().and_then(|p| p.to_str()).filter(|d| !d.is_empty()) {
-                app.ui.last_lisp_dir = Some(dir.to_string());
+            if app.services.pick_lisp.is_none() && app.services.pick_async.is_none() {
+                return None;
             }
-            if let Err(e) = app.session.start("appload") {
-                return Some(Err(e.to_string()));
-            }
-            app.cmdline(&path);
+            let dir = app.ui.last_lisp_dir.clone();
+            app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Lisp, name: String::new(), dir }, |app, picked| {
+                let Some(path) = picked else { return };
+                if let Some(dir) = std::path::Path::new(&path).parent().and_then(|p| p.to_str()).filter(|d| !d.is_empty()) {
+                    app.ui.last_lisp_dir = Some(dir.to_string());
+                }
+                if let Err(e) = app.session.start("appload") {
+                    app.session.echo(e.to_string());
+                    return;
+                }
+                app.cmdline(&path);
+            });
             Ok(Value::Null)
         }
         // SCRIPT / SCR typed or chosen from the menu: the `.scr` file picker, starting where the last
@@ -249,43 +254,40 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 app.set_status(hint);
                 return Some(Ok(Value::Null));
             }
-            let pick = app.services.pick_script.as_ref()?;
-            let dir = app.ui.last_script_dir.clone().unwrap_or_default();
-            let Some(path) = pick(&dir) else { return Some(Ok(Value::Null)) };
-            if let Some(dir) = std::path::Path::new(&path).parent().and_then(|p| p.to_str()).filter(|d| !d.is_empty()) {
-                app.ui.last_script_dir = Some(dir.to_string());
+            if app.services.pick_script.is_none() && app.services.pick_async.is_none() {
+                return None;
             }
-            app.load_script(&path);
+            let dir = app.ui.last_script_dir.clone();
+            app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Script, name: String::new(), dir }, |app, picked| {
+                let Some(path) = picked else { return };
+                if let Some(dir) = std::path::Path::new(&path).parent().and_then(|p| p.to_str()).filter(|d| !d.is_empty()) {
+                    app.ui.last_script_dir = Some(dir.to_string());
+                }
+                app.load_script(&path);
+            });
             Ok(Value::Null)
         }
         // Pick a template (.dwt or .dxf) and start a new drawing from it without modifying default template.
         "ui.newtemplate" => {
-            let initial_dir = app.ui.default_templates_dir.as_deref();
-            let picked = if let Some(pick) = app.services.pick_template.as_ref() {
-                pick(initial_dir)
-            } else {
-                app.services.pick_open.as_ref().and_then(|f| f(initial_dir))
-            };
-            if let Some(p) = picked {
-                let r = app.session.execute("new", &json!({ "template": p })).map_err(|e| e.to_string());
-                if r.is_ok() {
-                    app.ui.start_tab = false;
+            let dir = app.ui.default_templates_dir.clone();
+            app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Template, name: String::new(), dir }, |app, picked| {
+                if let Some(p) = picked {
+                    match app.session.execute("new", &json!({ "template": p })) {
+                        Ok(_) => app.ui.start_tab = false,
+                        Err(e) => app.session.echo(e.to_string()),
+                    }
                 }
-                return Some(r);
-            }
+            });
             Ok(Value::Null)
         }
         // Choose default template: validates selection, sets preference, persists, creates no document.
         "ui.defaulttemplate.choose" => {
-            let initial_dir = app.ui.default_templates_dir.as_deref();
-            let picked = if let Some(pick) = app.services.pick_template.as_ref() {
-                pick(initial_dir)
-            } else {
-                app.services.pick_open.as_ref().and_then(|f| f(initial_dir))
-            };
-            if let Some(p) = picked.filter(|p| is_valid_template_path(p)) {
-                let _ = app.run("options", json!({ "QNEWTEMPLATE": p }));
-            }
+            let dir = app.ui.default_templates_dir.clone();
+            app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Template, name: String::new(), dir }, |app, picked| {
+                if let Some(p) = picked.filter(|p| is_valid_template_path(p)) {
+                    let _ = app.run("options", json!({ "QNEWTEMPLATE": p }));
+                }
+            });
             Ok(Value::Null)
         }
         // Clear default template: resets and persists preference.
@@ -295,12 +297,14 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         }
         // RECOVER from the menu or typed: pick the file. Without a picker the engine asks for the
         // file name on the command line.
-        "recover" if no_path && app.services.pick_open.is_some() => {
-            let initial_dir = app.ui.default_drawings_dir.as_deref();
-            if let Some(p) = app.services.pick_open.as_ref().and_then(|f| f(initial_dir)) {
-                let r = app.run("recover", json!({ "path": p }));
-                app.opened(r);
-            }
+        "recover" if no_path && (app.services.pick_open.is_some() || app.services.pick_async.is_some()) => {
+            let dir = app.ui.default_drawings_dir.clone();
+            app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Open, name: String::new(), dir }, |app, picked| {
+                if let Some(p) = picked {
+                    let r = app.run("recover", json!({ "path": p }));
+                    app.opened(r);
+                }
+            });
             Ok(Value::Null)
         }
         "ui.saveas" | "saveas" if no_path => {
@@ -311,17 +315,21 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 Some(p) => std::path::Path::new(p).parent().and_then(|d| d.to_str()).map(str::to_string),
                 None => app.ui.default_drawings_dir.clone(),
             };
-            if let Some(p) = app.services.pick_save.as_ref().and_then(|f| f(&name, initial_dir.as_deref())) {
-                let res = app.session.execute("saveas", &saveas_params(&app.ui, &app.session, &p)).map_err(|e| e.to_string());
-                if res.is_ok() {
-                    app.remember_recent(p.clone());
-                    if let Ok(st) = app.session.state() {
-                        crate::thumbnails::update_thumbnail(&st.doc, Some(st.view()), &p);
-                        app.invalidate_thumbnail(&p);
+            app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Save, name, dir: initial_dir }, |app, picked| {
+                if let Some(p) = picked {
+                    let res = app.session.execute("saveas", &saveas_params(&app.ui, &app.session, &p)).map_err(|e| e.to_string());
+                    match res {
+                        Ok(_) => {
+                            app.remember_recent(p.clone());
+                            if let Ok(st) = app.session.state() {
+                                crate::thumbnails::update_thumbnail(&st.doc, Some(st.view()), &p);
+                                app.invalidate_thumbnail(&p);
+                            }
+                        }
+                        Err(e) => app.session.echo(e),
                     }
                 }
-                return Some(res);
-            }
+            });
             Ok(Value::Null)
         }
         "qsave" if no_path && app.session.state().is_ok_and(|s| s.path.is_none()) => return run_ui_command(app, "ui.saveas", &Value::Null),
@@ -329,16 +337,21 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         // dialog, `managers::route`). JSON calls (scripts, control channel, MCP) always carry
         // params, never get here and never open a dialog.
         "exportpdf" if params.is_null() && app.session.state().is_ok() => {
-            let pick = app.services.pick_save.as_ref()?;
+            if app.services.pick_save.is_none() && app.services.pick_async.is_none() {
+                return None;
+            }
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
-            let Some(path) = pick(&format!("{}.pdf", stem.unwrap_or_else(|| "Drawing".into())), None) else { return Some(Ok(Value::Null)) };
-            let r = app.session.execute("exportpdf", &json!({ "path": path })).map_err(|e| e.to_string());
-            app.session.echo(match &r {
-                Ok(_) => format!("Plotted to {path}"),
-                Err(e) => e.clone(),
+            let name = format!("{}.pdf", stem.unwrap_or_else(|| "Drawing".into()));
+            app.pick_file_async(crate::FileDialogSpec { kind: crate::FileDialogKind::Save, name, dir: None }, |app, picked| {
+                let Some(path) = picked else { return };
+                let r = app.session.execute("exportpdf", &json!({ "path": path })).map_err(|e| e.to_string());
+                app.session.echo(match &r {
+                    Ok(_) => format!("Plotted to {path}"),
+                    Err(e) => e.clone(),
+                });
             });
-            r
+            Ok(Value::Null)
         }
         "ui.sample" => {
             let d = cadcraft_engine::sample::default_sample();

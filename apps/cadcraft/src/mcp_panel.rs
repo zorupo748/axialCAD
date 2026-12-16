@@ -52,6 +52,7 @@ pub(crate) struct Panel {
     edit: bool,
     destructive: bool,
     export_directory: String,
+    pending_export_folder: Option<std::sync::mpsc::Receiver<Option<String>>>,
     port: u16,
     guide: bool,
     remember: bool,
@@ -143,6 +144,7 @@ impl Panel {
             edit: flag("edit"),
             destructive: flag("destructive"),
             export_directory,
+            pending_export_folder: None,
             port: config.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).unwrap_or(DEFAULT_PORT),
             guide: false,
             remember: flag("remember"),
@@ -946,15 +948,30 @@ impl Panel {
                 ui.label(tl!("Pairing is stored in Secret Service."));
             }
             ui.separator();
+            if let Some(rx) = self.pending_export_folder.take() {
+                match rx.try_recv() {
+                    Ok(Some(path)) => {
+                        self.export_directory = path;
+                        if let Ok(mut selected) = self.backend.export_directory.lock() {
+                            *selected = resolve_export_directory(&self.export_directory);
+                        }
+                    }
+                    Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.pending_export_folder = Some(rx);
+                    }
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label(tl!("STL export folder"));
-                if ui.button(tl!("Choose folder")).clicked()
-                    && let Some(path) = rfd::FileDialog::new().set_title(tl!("Choose STL export folder")).pick_folder()
-                {
-                    self.export_directory = path.to_string_lossy().into_owned();
-                    if let Ok(mut selected) = self.backend.export_directory.lock() {
-                        *selected = resolve_export_directory(&self.export_directory);
-                    }
+                if ui.button(tl!("Choose folder")).clicked() && self.pending_export_folder.is_none() {
+                    let title = tl!("Choose STL export folder").to_owned();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let picked = rfd::FileDialog::new().set_title(title).pick_folder().map(|p| p.to_string_lossy().into_owned());
+                        let _ = tx.send(picked);
+                    });
+                    self.pending_export_folder = Some(rx);
                 }
             });
             if self.export_directory.is_empty() {
