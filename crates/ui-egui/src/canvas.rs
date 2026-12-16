@@ -6271,6 +6271,97 @@ mod hatch_pick_tests {
         }
 
         #[test]
+        fn bug_002_line_osnap_3d_endpoint_all_combinations() {
+            use cadcraft_doc::{EntityKind, Line};
+
+            let p0 = Vec3::ZERO;
+            let p1 = Vec3::new(30.0, 25.0, 10.0);
+            let expected_len = 1625.0_f64.sqrt();
+
+            for view in ["top", "swiso", "orbited"] {
+                for dynmode in [false, true] {
+                    for orthomode in [false, true] {
+                        let mut app = CadApp::new(Session::new(), Services::default());
+                        match view {
+                            "top" => {
+                                app.session.execute("view.top", &json!({})).unwrap();
+                            }
+                            "swiso" => {
+                                app.session.execute("view.swiso", &json!({})).unwrap();
+                            }
+                            "orbited" => {
+                                app.session.execute("view.swiso", &json!({})).unwrap();
+                                let mut cam = app.session.camera();
+                                cam.orbit(40.0, 25.0, (1000.0, 800.0));
+                                app.session.set_camera(cam);
+                            }
+                            _ => unreachable!(),
+                        }
+                        app.session.settings.dynmode = dynmode;
+                        app.session.settings.orthomode = orthomode;
+                        app.session.settings.osmode = cadcraft_engine::snap::mode::END;
+
+                        // Existing geometry at (0,0,0) and (30,25,10)
+                        app.session
+                            .execute(
+                                "line",
+                                &json!({ "points": [[0.0, 0.0, 0.0], [30.0, 25.0, 10.0]] }),
+                            )
+                            .unwrap();
+
+                        app.session.start("line").unwrap();
+                        let first = resolve_at(&mut app, p0).expect("first point resolves");
+                        assert!(
+                            first.1.dist(p0) < 1e-6,
+                            "view={view} dyn={dynmode} ortho={orthomode}: first point {:?} != {:?}",
+                            first.1,
+                            p0
+                        );
+                        super::super::submit_canvas_point(&mut app, first.1).unwrap();
+
+                        let second = resolve_at(&mut app, p1).expect("second point resolves");
+                        assert!(
+                            second.1.dist(p1) < 1e-6,
+                            "view={view} dyn={dynmode} ortho={orthomode}: second point {:?} != {:?}",
+                            second.1,
+                            p1
+                        );
+                        super::super::submit_canvas_point(&mut app, second.1).unwrap();
+                        app.session.input(Input::Enter).unwrap();
+
+                        let st = app.session.state().unwrap();
+                        let lines: Vec<_> = st
+                            .doc
+                            .space(&st.edit_space())
+                            .unwrap()
+                            .iter()
+                            .filter_map(|e| match &e.kind {
+                                EntityKind::Line(l) => Some(l),
+                                _ => None,
+                            })
+                            .collect();
+                        assert_eq!(lines.len(), 2, "view={view} dyn={dynmode} ortho={orthomode}");
+                        let drawn: &Line = lines[1];
+                        assert!(
+                            drawn.a.dist(p0) < 1e-6 && drawn.b.dist(p1) < 1e-6,
+                            "view={view} dyn={dynmode} ortho={orthomode}: drawn line {:?} -> {:?}, expected {:?} -> {:?}",
+                            drawn.a,
+                            drawn.b,
+                            p0,
+                            p1
+                        );
+                        assert!(
+                            (drawn.b.dist(drawn.a) - expected_len).abs() < 1e-6,
+                            "view={view} dyn={dynmode} ortho={orthomode}: length {} != {}",
+                            drawn.b.dist(drawn.a),
+                            expected_len
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
         fn base3_grip_stretch_follows_the_pointer_and_respects_spatial_snaps() {
             use cadcraft_doc::{EntityKind, Line};
 
