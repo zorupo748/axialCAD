@@ -5,9 +5,22 @@ use cadcraft_color::Color;
 use cadcraft_engine::Session;
 use egui::{Rect, Sense, Stroke, pos2, vec2};
 
-use crate::CadApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
+use crate::{CadApp, WorkspaceMode};
+
+/// Whether a Ribbon tab is visible in the given [`WorkspaceMode`].
+pub fn tab_visible_in_workspace(tab_id: &str, mode: WorkspaceMode) -> bool {
+    match mode {
+        WorkspaceMode::Drafting2D => tab_id != "Modeling3D",
+        WorkspaceMode::Modeling3D => true,
+    }
+}
+
+/// Iterator over the Ribbon tabs visible in the given [`WorkspaceMode`].
+pub fn visible_tabs(mode: WorkspaceMode) -> impl Iterator<Item = &'static RibbonTab> {
+    TABS.iter().filter(move |tab| tab_visible_in_workspace(tab.id, mode))
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum RibbonItem {
@@ -636,7 +649,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
                 let active_tab_id = app.ui.ribbon_tab.clone();
 
-                for tab in TABS {
+                for tab in visible_tabs(app.ui.workspace_mode) {
                     let active = active_tab_id == tab.id;
                     let translated = crate::i18n::t(tab.label);
                     let galley = ui.painter().layout_no_wrap(
@@ -667,7 +680,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                     }
                 }
 
-                // Right side chevron to collapse / expand ribbon panels
+                // Right side: collapse chevron + workspace mode switcher
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let btn_r = Rect::from_center_size(pos2(ui.available_rect_before_wrap().right() - 14.0, tab_row_r.center().y), vec2(18.0, 18.0));
                     let resp = ui.interact(btn_r, ui.id().with("ribbon_collapse_btn"), Sense::click());
@@ -678,6 +691,20 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                     let tip = if collapsed { crate::tl!("Expand the Ribbon") } else { crate::tl!("Minimize the Ribbon") };
                     if resp.on_hover_text(tip).clicked() {
                         app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
+                    }
+
+                    let ws_label = match app.ui.workspace_mode {
+                        WorkspaceMode::Drafting2D => "2D Drafting",
+                        WorkspaceMode::Modeling3D => "3D Modeling",
+                    };
+                    if ui.small_button(ws_label).on_hover_text("Switch workspace mode (2D Drafting / 3D Modeling)").clicked() {
+                        app.ui.workspace_mode = match app.ui.workspace_mode {
+                            WorkspaceMode::Drafting2D => WorkspaceMode::Modeling3D,
+                            WorkspaceMode::Modeling3D => WorkspaceMode::Drafting2D,
+                        };
+                        if !tab_visible_in_workspace(&app.ui.ribbon_tab, app.ui.workspace_mode) {
+                            app.ui.ribbon_tab = "Home".to_string();
+                        }
                     }
                 });
             });
@@ -694,7 +721,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 egui::ScrollArea::horizontal().id_salt("cc_ribbon_panels_scroll").auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     ui.horizontal(|ui| {
-                        let active_tab = TABS.iter().find(|tab| tab.id == app.ui.ribbon_tab).or_else(|| TABS.first());
+                        let active_tab = visible_tabs(app.ui.workspace_mode)
+                            .find(|tab| tab.id == app.ui.ribbon_tab)
+                            .or_else(|| visible_tabs(app.ui.workspace_mode).next());
 
                         if let Some(active_tab) = active_tab {
                             for panel in active_tab.panels {

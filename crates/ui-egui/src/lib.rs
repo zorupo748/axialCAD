@@ -12,6 +12,7 @@ pub mod aliasdlg;
 pub mod animation;
 pub mod autosave;
 pub mod bedit;
+pub mod browser;
 pub mod canvas;
 pub mod catalog;
 pub mod chrome;
@@ -71,6 +72,15 @@ pub const PREFS_KEY: &str = "cadcraft.prefs";
 /// How many recently opened drawings are kept (AutoCAD's default for its file history).
 pub const RECENT_FILES: usize = 9;
 
+/// Active workspace mode controlling which Ribbon tabs are shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceMode {
+    #[default]
+    Drafting2D,
+    Modeling3D,
+}
+
 /// Persisted UI state (serde, so automation can read and set it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +113,8 @@ pub struct UiState {
     pub show_ribbon: bool,
     pub ribbon_tab: String,
     pub ribbon_collapsed: bool,
+    pub workspace_mode: WorkspaceMode,
+    pub show_model_browser: bool,
     pub show_palettes: bool,
     pub show_toolbar: bool,
     pub show_file_tabs: bool,
@@ -240,6 +252,8 @@ impl Default for UiState {
             show_ribbon: true,
             ribbon_tab: "Home".into(),
             ribbon_collapsed: false,
+            workspace_mode: WorkspaceMode::default(),
+            show_model_browser: true,
             show_palettes: false,
             show_toolbar: true,
             show_file_tabs: true,
@@ -310,6 +324,7 @@ pub struct CadApp {
     pub options: options::UiOptions,
     pub services: Services,
     pub canvas: canvas::CanvasState,
+    pub browser: browser::BrowserState,
     /// Desktop HID status and navigation preferences; the web host supplies no HID backend.
     pub spacemouse: spacemouse::State,
     pub cmd: cmdline::CmdLine,
@@ -412,6 +427,7 @@ impl CadApp {
             bedit: bedit::State::default(),
             status_bar: chrome::StatusBarState::default(),
             thumbnail_textures: std::collections::HashMap::new(),
+            browser: browser::BrowserState::default(),
         }
     }
 
@@ -1164,6 +1180,9 @@ impl CadApp {
         }
         if self.ui.show_file_tabs {
             chrome::file_tabs(self, ui);
+        }
+        if has_doc && self.ui.show_model_browser {
+            browser::show(self, ui);
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
             if has_doc {
