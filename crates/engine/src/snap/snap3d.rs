@@ -1154,13 +1154,11 @@ mod tests {
     #[test]
     fn drawing6_spatial_circle_circle_intersection_exact() {
         let mut doc = Drawing::new_imperial();
-        let mut c1 = Common::default();
-        c1.extrusion = Vec3::new(0.0, 0.0, 1.0);
+        let c1 = Common { extrusion: Vec3::new(0.0, 0.0, 1.0), ..Default::default() };
         doc.add(&Space::Model, c1, EntityKind::Circle(Circle { center: Vec3::new(100.0, 100.0, 156.06601717798213), radius: 106.06601717798213 }))
             .unwrap();
 
-        let mut c2 = Common::default();
-        c2.extrusion = Vec3::new(-1.0, 0.0, 0.0);
+        let c2 = Common { extrusion: Vec3::new(-1.0, 0.0, 0.0), ..Default::default() };
         doc.add(&Space::Model, c2, EntityKind::Circle(Circle { center: Vec3::new(175.0, 100.0, 50.0), radius: 129.9038105676658 })).unwrap();
 
         let mut cam = OrbitCamera::plan(Vec3::new(100.0, 100.0, 100.0), 500.0);
