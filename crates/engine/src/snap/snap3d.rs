@@ -351,16 +351,7 @@ impl<'a> Collector<'a> {
                         let v = v_vec / v_len;
                         let normal = u.cross(v).normalized();
                         if (u_len - v_len).abs() <= 1e-9 * u_len.max(v_len) && u.dot(v).abs() <= 1e-9 {
-                            self.arcs.push(Arc3 {
-                                handle,
-                                sub_idx: 0,
-                                center: xform(c.center),
-                                u,
-                                v,
-                                normal,
-                                radius: c.radius * u_len,
-                                arc: None,
-                            });
+                            self.arcs.push(Arc3 { handle, sub_idx: 0, center: xform(c.center), u, v, normal, radius: c.radius * u_len, arc: None });
                         } else {
                             self.ellipses.push(Ellipse3 {
                                 handle,
@@ -1165,27 +1156,12 @@ mod tests {
         let mut doc = Drawing::new_imperial();
         let mut c1 = Common::default();
         c1.extrusion = Vec3::new(0.0, 0.0, 1.0);
-        doc.add(
-            &Space::Model,
-            c1,
-            EntityKind::Circle(Circle {
-                center: Vec3::new(100.0, 100.0, 156.06601717798213),
-                radius: 106.06601717798213,
-            }),
-        )
-        .unwrap();
+        doc.add(&Space::Model, c1, EntityKind::Circle(Circle { center: Vec3::new(100.0, 100.0, 156.06601717798213), radius: 106.06601717798213 }))
+            .unwrap();
 
         let mut c2 = Common::default();
         c2.extrusion = Vec3::new(-1.0, 0.0, 0.0);
-        doc.add(
-            &Space::Model,
-            c2,
-            EntityKind::Circle(Circle {
-                center: Vec3::new(175.0, 100.0, 50.0),
-                radius: 129.9038105676658,
-            }),
-        )
-        .unwrap();
+        doc.add(&Space::Model, c2, EntityKind::Circle(Circle { center: Vec3::new(175.0, 100.0, 50.0), radius: 129.9038105676658 })).unwrap();
 
         let mut cam = OrbitCamera::plan(Vec3::new(100.0, 100.0, 100.0), 500.0);
         cam.azimuth = 0.6;
@@ -1193,44 +1169,21 @@ mod tests {
         let osmode = 5231_u32;
         assert_ne!(osmode & mode::INT, 0);
 
-        for expected in [
-            Vec3::new(175.0, 25.0, 156.06601717798213),
-            Vec3::new(175.0, 175.0, 156.06601717798213),
-        ] {
+        for expected in [Vec3::new(175.0, 25.0, 156.06601717798213), Vec3::new(175.0, 175.0, 156.06601717798213)] {
             let cursor_q = cam.project_point(expected);
             let hit = snap_3d_endpoints_with_base_and_deferred(&doc, &Space::Model, &cam, cursor_q, 10.0, osmode, None, false, 0)
                 .expect("expected 3D intersection hit");
             assert_eq!(hit.mode, mode::INT);
             let p3 = hit.point3.expect("expected 3D point");
-            assert!(
-                p3.dist(expected) < 1e-12,
-                "expected {expected:?}, got {p3:?} (err={})",
-                p3.dist(expected)
-            );
+            assert!(p3.dist(expected) < 1e-12, "expected {expected:?}, got {p3:?} (err={})", p3.dist(expected));
         }
     }
 
     #[test]
     fn skew_3d_lines_do_not_snap_in_intersection_mode() {
         let mut doc = Drawing::new_imperial();
-        doc.add(
-            &Space::Model,
-            Common::default(),
-            EntityKind::Line(Line {
-                a: Vec3::new(0.0, 0.0, 0.0),
-                b: Vec3::new(10.0, 0.0, 0.0),
-            }),
-        )
-        .unwrap();
-        doc.add(
-            &Space::Model,
-            Common::default(),
-            EntityKind::Line(Line {
-                a: Vec3::new(5.0, -5.0, 10.0),
-                b: Vec3::new(5.0, 5.0, 10.0),
-            }),
-        )
-        .unwrap();
+        doc.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) })).unwrap();
+        doc.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(5.0, -5.0, 10.0), b: Vec3::new(5.0, 5.0, 10.0) })).unwrap();
 
         let cam = OrbitCamera::plan(Vec3::new(5.0, 0.0, 0.0), 100.0);
         let cursor_q = cam.project_point(Vec3::new(5.0, 0.0, 0.0));

@@ -197,11 +197,7 @@ pub(super) fn intersect_arc_arc_3d(a: &Arc3, b: &Arc3) -> Vec<Vec3> {
     if let Some((p0, dir)) = plane_plane_line(a.center, a.normal, b.center, b.normal) {
         let oc = p0 - a.center;
         let ts = solve_quadratic(1.0, 2.0 * oc.dot(dir), oc.dot(oc) - a.radius * a.radius);
-        return ts
-            .into_iter()
-            .map(|t| p0 + dir * t)
-            .filter(|&p| point_on_arc3(a, p, tol) && point_on_arc3(b, p, tol))
-            .collect();
+        return ts.into_iter().map(|t| p0 + dir * t).filter(|&p| point_on_arc3(a, p, tol) && point_on_arc3(b, p, tol)).collect();
     }
     // Coplanar or parallel planes.
     if (b.center - a.center).dot(a.normal).abs() > tol {
@@ -276,10 +272,7 @@ pub(super) fn intersect_ellipse_arc_3d(el: &Ellipse3, arc: &Arc3) -> Vec<Vec3> {
     let tol = 1e-8 * (1.0 + arc.radius);
     let oc = p0 - arc.center;
     let ts = solve_quadratic(1.0, 2.0 * oc.dot(dir), oc.dot(oc) - arc.radius * arc.radius);
-    ts.into_iter()
-        .map(|t| p0 + dir * t)
-        .filter(|&p| point_on_arc3(arc, p, tol) && point_on_ellipse3(el, p, tol))
-        .collect()
+    ts.into_iter().map(|t| p0 + dir * t).filter(|&p| point_on_arc3(arc, p, tol) && point_on_ellipse3(el, p, tol)).collect()
 }
 
 /// True 3D intersection between two ellipses (non-coplanar).
@@ -299,8 +292,5 @@ pub(super) fn intersect_ellipse_ellipse_3d(e1: &Ellipse3, e2: &Ellipse3) -> Vec<
     let dx = dir.dot(e1.major) / m2;
     let dy = dir.dot(e1.minor) / n2;
     let ts = solve_quadratic(dx * dx + dy * dy, 2.0 * (ox * dx + oy * dy), ox * ox + oy * oy - 1.0);
-    ts.into_iter()
-        .map(|t| p0 + dir * t)
-        .filter(|&p| point_on_ellipse3(e1, p, tol) && point_on_ellipse3(e2, p, tol))
-        .collect()
+    ts.into_iter().map(|t| p0 + dir * t).filter(|&p| point_on_ellipse3(e1, p, tol) && point_on_ellipse3(e2, p, tol)).collect()
 }
