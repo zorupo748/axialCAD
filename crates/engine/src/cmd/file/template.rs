@@ -45,14 +45,8 @@ fn template_for(p: &Value) -> Result<Option<(String, bool)>> {
 /// If the default template is missing or unreadable, a warning is echoed and a blank drawing is created.
 pub(super) fn run_new(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     let Some((path, is_default)) = template_for(p)? else { return Ok(None) };
-    let d = match read_template(&path) {
-        Ok(d) => d,
-        Err(e) if is_default => {
-            s.echo(format!("Template '{path}' could not be read: {e}. Starting a blank drawing instead."));
-            return Ok(None);
-        }
-        Err(e) => return Err(e),
-    };
+    let _ = is_default;
+    let d = read_template(&path)?;
     s.untitled_counter = s.untitled_counter.saturating_add(1);
     let title = format!("Drawing{}", s.untitled_counter);
     let i = s.open_drawing(d, &title, None);
