@@ -11,10 +11,7 @@ fn create_test_app() -> (CadApp, egui::Context) {
     doc.add(
         &cadcraft_doc::Space::Model,
         cadcraft_doc::Common::default(),
-        cadcraft_doc::EntityKind::Line(cadcraft_doc::Line {
-            a: Vec3::new(0.0, 0.0, 0.0),
-            b: Vec3::new(100.0, 100.0, 0.0),
-        }),
+        cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 100.0, 0.0) }),
     )
     .unwrap();
     session.open_drawing(doc, "ProportionalZoomTest", None);
@@ -53,12 +50,7 @@ fn test_extreme_zoom_out_and_zoom_in_is_multiplicative() {
             &ctx,
             vec![
                 Event::PointerMoved(center),
-                Event::MouseWheel {
-                    unit: MouseWheelUnit::Line,
-                    delta: vec2(0.0, -1.0),
-                    modifiers: Modifiers::default(),
-                    phase: TouchPhase::Move,
-                },
+                Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, -1.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
             ],
         );
     }
@@ -72,22 +64,14 @@ fn test_extreme_zoom_out_and_zoom_in_is_multiplicative() {
         &ctx,
         vec![
             Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Line,
-                delta: vec2(0.0, 1.0),
-                modifiers: Modifiers::default(),
-                phase: TouchPhase::Move,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, 1.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
         ],
     );
 
     let after_one_in = app.session.camera().height;
     let ratio = zoomed_out_height / after_one_in;
     let expected_factor = app.session.wheel_zoom_factor(f64::from(ctx.options(|o| o.input_options.line_scroll_speed)));
-    assert!(
-        (ratio - expected_factor).abs() < 1e-6,
-        "one zoom-in notch after extreme zoom-out must scale by {expected_factor}, got {ratio}"
-    );
+    assert!((ratio - expected_factor).abs() < 1e-6, "one zoom-in notch after extreme zoom-out must scale by {expected_factor}, got {ratio}");
 
     // Zoom in the remaining 59 notches: should return to initial_height
     for _ in 0..59 {
@@ -96,12 +80,7 @@ fn test_extreme_zoom_out_and_zoom_in_is_multiplicative() {
             &ctx,
             vec![
                 Event::PointerMoved(center),
-                Event::MouseWheel {
-                    unit: MouseWheelUnit::Line,
-                    delta: vec2(0.0, 1.0),
-                    modifiers: Modifiers::default(),
-                    phase: TouchPhase::Move,
-                },
+                Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, 1.0), modifiers: Modifiers::default(), phase: TouchPhase::Move },
             ],
         );
     }
