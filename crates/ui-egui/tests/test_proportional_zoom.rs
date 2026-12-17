@@ -191,14 +191,8 @@ fn test_zoom_factor_acceptance_2d_3d_scales_and_speeds() {
             "[ZOOM_ACCEPT] {label}: expected={expected_factor:.6} | before: {h_before_0:.4e} -> {h_after_0:.4e} (ratio={ratio_before:.6}) | after: {h_before_1:.4e} -> {h_after_1:.4e} (ratio={ratio_after:.6})"
         );
 
-        assert!(
-            (ratio_before - expected_factor).abs() < 1e-6,
-            "{label}: ratio_before {ratio_before} != expected {expected_factor}"
-        );
-        assert!(
-            (ratio_after - expected_factor).abs() < 1e-6,
-            "{label}: ratio_after {ratio_after} != expected {expected_factor}"
-        );
+        assert!((ratio_before - expected_factor).abs() < 1e-6, "{label}: ratio_before {ratio_before} != expected {expected_factor}");
+        assert!((ratio_after - expected_factor).abs() < 1e-6, "{label}: ratio_after {ratio_after} != expected {expected_factor}");
     }
 }
 
