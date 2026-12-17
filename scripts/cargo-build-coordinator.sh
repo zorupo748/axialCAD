@@ -401,7 +401,8 @@ cmd_daemon() {
         fi
 
         mv "$req_meta" "$DONE_DIR/done-${req_id}.meta"
-        rm -f "$req_args_file" "$STATE_DIR/running" "$STATE_DIR/running.pid"
+        rm -f "$req_args_file" "$STATE_DIR/running" "$STATE_DIR/running.pid" \
+              "$QUEUE_DIR/$req_id.meta"
 
         # Rotación: conservar solo las últimas MAX_REQUESTS solicitudes.
         rotate_requests
