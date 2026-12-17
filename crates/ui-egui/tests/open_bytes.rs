@@ -39,8 +39,11 @@ fn open_bytes_opens_the_named_drawing_and_reports_failures() {
 
 #[test]
 fn pick_async_is_nonblocking_and_handles_selection_cancel_and_duplicate() {
-    use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
     use cadcraft_ui_egui::{CadApp, FileDialogSpec, Services};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     let calls = Arc::new(AtomicUsize::new(0));
     let pending_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<Option<String>>>>> = Arc::new(Mutex::new(None));
