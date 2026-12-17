@@ -91,12 +91,38 @@ impl WorkspaceMode {
             Self::ElectricalReserved => "Electrical (próximamente)",
         }
     }
+
+    /// The stable preference string persisted by [`CadApp::prefs_json`].
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Drafting2D => "drafting2d",
+            Self::Modeling3D => "modeling3d",
+            Self::ElectricalReserved => "electrical",
+        }
+    }
+
+    /// Parse a persisted preference; `None` for unknown or malformed values (the caller keeps the
+    /// default). Accepts the serde variant spellings too.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "drafting2d" | "drafting" | "2d" => Some(Self::Drafting2D),
+            "modeling3d" | "modeling" | "3d" => Some(Self::Modeling3D),
+            "electrical" | "electricalreserved" => Some(Self::ElectricalReserved),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
     pub workspace_mode: WorkspaceMode,
+    /// The ribbon tab to return to when the 2D drafting workspace is re-entered.
+    #[serde(skip)]
+    pub last_tab_drafting: String,
+    /// The ribbon tab to return to when the 3D modeling workspace is re-entered.
+    #[serde(skip)]
+    pub last_tab_modeling: String,
     #[serde(default = "default_true")]
     pub show_history_bar: bool,
     pub docking: docking::Workspace,
@@ -244,6 +270,8 @@ impl Default for UiState {
             ribbon_tab: "Home".into(),
             ribbon_collapsed: false,
             workspace_mode: WorkspaceMode::default(),
+            last_tab_drafting: "Home".into(),
+            last_tab_modeling: "Modeling3D".into(),
             show_history_bar: true,
             show_model_browser: false,
             show_palettes: false,
@@ -503,6 +531,27 @@ impl CadApp {
         }
     }
 
+    /// Switch the active workspace. Purely visual: the document, entities, layers, selection, UCS,
+    /// camera, undo/redo history and the command line are untouched. Each workspace remembers the
+    /// ribbon tab it last showed, so repeated switching restores each space's context.
+    pub fn set_workspace_mode(&mut self, mode: WorkspaceMode) {
+        if self.ui.workspace_mode == mode {
+            return;
+        }
+        match self.ui.workspace_mode {
+            WorkspaceMode::Modeling3D => self.ui.last_tab_modeling = self.ui.ribbon_tab.clone(),
+            _ => self.ui.last_tab_drafting = self.ui.ribbon_tab.clone(),
+        }
+        let restore = match mode {
+            WorkspaceMode::Modeling3D => self.ui.last_tab_modeling.clone(),
+            _ => self.ui.last_tab_drafting.clone(),
+        };
+        if ribbon::tab_visible_in_workspace(&restore, mode) {
+            self.ui.ribbon_tab = restore;
+        }
+        self.ui.workspace_mode = mode;
+    }
+
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
     /// also returned.
     pub fn cmdline(&mut self, text: &str) -> Option<String> {
@@ -581,6 +630,7 @@ impl CadApp {
             "interfaceLanguage": self.ui.interface_language.code(),
             "saveFormat": self.ui.save_format.as_str(),
             "saveVersion": self.ui.save_version,
+            "workspaceMode": self.ui.workspace_mode.as_str(),
         });
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
@@ -682,6 +732,13 @@ impl CadApp {
         }
         if let Some(s) = v.get("startupCreateDrawing").and_then(Value::as_bool) {
             self.ui.startup_create_drawing = s;
+        }
+        // The reserved Electrical workspace never comes back as the active one: it is not
+        // selectable yet, so a stale or hand-edited preference falls back to 2D drafting.
+        if let Some(m) = v.get("workspaceMode").and_then(Value::as_str).and_then(WorkspaceMode::parse)
+            && m != WorkspaceMode::ElectricalReserved
+        {
+            self.set_workspace_mode(m);
         }
     }
 
@@ -1394,6 +1451,54 @@ mod tests {
     }
 
     #[test]
+    fn workspace_mode_persists_across_restart() {
+        let mut a = app();
+        assert_eq!(a.ui.workspace_mode, WorkspaceMode::Drafting2D, "2D drafting is the default workspace");
+        let v = a.run("ui.workspace.modeling3d", json!({})).expect("the switch command runs");
+        assert_eq!(v.get("workspace").and_then(|w| w.as_str()).and_then(WorkspaceMode::parse), Some(WorkspaceMode::Modeling3D));
+        assert_eq!(a.ui.workspace_mode, WorkspaceMode::Modeling3D);
+        // Saved by the host storage and restored on the next run.
+        let saved = a.prefs_json();
+        assert!(saved.contains(r#""workspaceMode":"modeling3d""#), "the preference is persisted: {saved}");
+        let mut b = app();
+        b.load_prefs(&saved);
+        assert_eq!(b.ui.workspace_mode, WorkspaceMode::Modeling3D, "the workspace survives a restart");
+        // The reserved Electrical workspace never comes back as the active one.
+        let mut c = app();
+        c.load_prefs(r#"{ "workspaceMode": "electrical" }"#);
+        assert_eq!(c.ui.workspace_mode, WorkspaceMode::Drafting2D);
+        // Unknown or malformed values are ignored.
+        let mut d = app();
+        d.load_prefs(r#"{ "workspaceMode": "sepia" }"#);
+        d.load_prefs("not json");
+        assert_eq!(d.ui.workspace_mode, WorkspaceMode::Drafting2D);
+    }
+
+    #[test]
+    fn workspace_switch_rejects_the_reserved_electrical_space() {
+        let mut a = app();
+        assert!(a.run("ui.workspace.switch", json!({ "mode": "electrical" })).is_err());
+        assert!(a.run("ui.workspace.electrical", json!({})).is_ok(), "the menu entry echoes instead of failing");
+        assert_eq!(a.ui.workspace_mode, WorkspaceMode::Drafting2D, "Electrical never activates");
+    }
+
+    #[test]
+    fn workspace_switch_keeps_each_space_last_ribbon_tab() {
+        let mut a = app();
+        a.ui.ribbon_tab = "Annotate".into();
+        a.set_workspace_mode(WorkspaceMode::Modeling3D);
+        assert_eq!(a.ui.ribbon_tab, "Modeling3D", "entering 3D modeling shows its tab");
+        a.ui.ribbon_tab = "View".into();
+        a.set_workspace_mode(WorkspaceMode::Drafting2D);
+        assert_eq!(a.ui.ribbon_tab, "Annotate", "back to drafting: the drafting tab is restored");
+        a.set_workspace_mode(WorkspaceMode::Modeling3D);
+        assert_eq!(a.ui.ribbon_tab, "View", "back to modeling: the modeling tab is restored");
+        // Repeated switching of the same mode is a no-op.
+        a.set_workspace_mode(WorkspaceMode::Modeling3D);
+        assert_eq!(a.ui.ribbon_tab, "View");
+    }
+
+    #[test]
     fn theme_choice_persists_and_drives_tokens() {
         let mut a = app();
         assert_eq!(a.ui.theme, ThemePref::Dark, "default keeps today's look");
@@ -1434,7 +1539,10 @@ mod tests {
         frame(&mut a, &ctx, None);
         assert_eq!(Tokens::get(), Tokens::of(theme::SYSTEM_FALLBACK), "no OS appearance: the documented fallback");
         assert_eq!(a.ui.theme, ThemePref::System);
-        assert_eq!(a.prefs_json(), r#"{"animations":"system","interfaceLanguage":"auto","saveFormat":"dwg","saveVersion":"2018","theme":"system"}"#);
+        assert_eq!(
+            a.prefs_json(),
+            r#"{"animations":"system","interfaceLanguage":"auto","saveFormat":"dwg","saveVersion":"2018","theme":"system","workspaceMode":"drafting2d"}"#
+        );
     }
 
     #[test]

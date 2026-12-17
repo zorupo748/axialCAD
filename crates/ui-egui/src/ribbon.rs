@@ -9,11 +9,13 @@ use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 use crate::{CadApp, WorkspaceMode};
 
-/// Whether a Ribbon tab is visible in the given [`WorkspaceMode`].
+/// Whether a Ribbon tab is visible in the given [`WorkspaceMode`]. The 3D modeling workspace has
+/// its own top bar: the modeling, view, manage and output tools; the 2D drafting tabs stay in the
+/// drafting workspace.
 pub fn tab_visible_in_workspace(tab_id: &str, mode: WorkspaceMode) -> bool {
     match mode {
         WorkspaceMode::Drafting2D => tab_id != "Modeling3D",
-        WorkspaceMode::Modeling3D => true,
+        WorkspaceMode::Modeling3D => matches!(tab_id, "Modeling3D" | "View" | "Manage" | "Output"),
         WorkspaceMode::ElectricalReserved => false,
     }
 }
@@ -302,36 +304,120 @@ pub const TABS: &[RibbonTab] = &[
         id: "Modeling3D",
         label: "3D Modeling",
         panels: &[
+            // Profile geometry for extrusion: direct drawing, no sketch or plane step required.
+            RibbonPanel {
+                title: "Draw",
+                items: &[
+                    RibbonItem::Large { icon: Icon::Line, id: "line", label: "Line", tip: "Line (L)" },
+                    RibbonItem::Large { icon: Icon::Polyline, id: "pline", label: "Polyline", tip: "Polyline (PL)" },
+                    RibbonItem::Large { icon: Icon::Circle, id: "circle", label: "Circle", tip: "Circle (C)" },
+                    RibbonItem::CompactColumn(&[
+                        CompactItem::Dropdown {
+                            icon: Icon::Rectangle,
+                            id: "rectang",
+                            label: "",
+                            tip: "Rectangle (REC)",
+                            menu: &[("rectang", "Rectangle", Icon::Rectangle), ("polygon", "Polygon", Icon::Polygon)],
+                        },
+                        CompactItem::Button { icon: Icon::Spline, id: "spline", label: "", tip: "Spline Fit (SPL)" },
+                    ]),
+                ],
+                more: &[("boundary", "Boundary (closed profile)", Icon::Boundary)],
+            },
+            // 3D primitives placed directly (only implemented commands; no placeholder buttons).
             RibbonPanel {
                 title: "Primitives",
                 items: &[
-                    RibbonItem::Large { icon: Icon::Blocks, id: "box", label: "Box", tip: "Box" },
-                    RibbonItem::Large { icon: Icon::Circle, id: "cylinder", label: "Cylinder", tip: "Cylinder" },
-                    RibbonItem::Large { icon: Icon::Polygon, id: "pyramid", label: "Pyramid", tip: "Pyramid" },
-                    RibbonItem::Large { icon: Icon::Ellipse, id: "sphere", label: "Sphere", tip: "Sphere" },
-                    RibbonItem::Large { icon: Icon::Donut, id: "torus", label: "Torus", tip: "Torus" },
-                    RibbonItem::Large { icon: Icon::Arc, id: "cone", label: "Cone", tip: "Cone" },
+                    RibbonItem::Large { icon: Icon::Blocks, id: "solid.box", label: "Box", tip: "Box" },
+                    RibbonItem::Large { icon: Icon::Circle, id: "cylinder", label: "Cylinder", tip: "Cylinder (CYL)" },
+                    RibbonItem::Large { icon: Icon::Ellipse, id: "sphere", label: "Sphere", tip: "Sphere (SPH)" },
                 ],
-                more: &[],
+                more: &[("solid.cylinder", "Cylinder (JSON form)", Icon::Circle), ("solid.sphere", "Sphere (JSON form)", Icon::Ellipse)],
             },
+            // Extrusion of drawn profiles. (Revolution is not implemented yet: no button.)
             RibbonPanel {
                 title: "Solid",
                 items: &[
-                    RibbonItem::Large { icon: Icon::Extend, id: "extrude", label: "Extrude", tip: "Extrude" },
-                    RibbonItem::Large { icon: Icon::Rotate, id: "revolve", label: "Revolve", tip: "Revolve" },
-                    RibbonItem::Large { icon: Icon::Spline, id: "sweep", label: "Sweep", tip: "Sweep" },
-                    RibbonItem::Large { icon: Icon::Offset, id: "loft", label: "Loft", tip: "Loft" },
+                    RibbonItem::Large { icon: Icon::Extend, id: "extrude", label: "Extrude", tip: "Extrude (EXT)" },
+                    RibbonItem::CompactColumn(&[CompactItem::Button {
+                        icon: Icon::Offset,
+                        id: "dmextrude",
+                        label: "Planar",
+                        tip: "Planar Extrude (DMEXTRUDE)",
+                    }]),
                 ],
-                more: &[],
+                more: &[("solid.extrude", "Extrude Profile (JSON form)", Icon::Extend)],
             },
+            // Boolean operations on solids and regions.
             RibbonPanel {
                 title: "Boolean",
                 items: &[
-                    RibbonItem::Large { icon: Icon::Join, id: "union", label: "Union", tip: "Union" },
-                    RibbonItem::Large { icon: Icon::Trim, id: "subtract", label: "Subtract", tip: "Subtract" },
-                    RibbonItem::Large { icon: Icon::Region, id: "intersect", label: "Intersect", tip: "Intersect" },
+                    RibbonItem::Large { icon: Icon::Join, id: "union", label: "Union", tip: "Union (UNI)" },
+                    RibbonItem::Large { icon: Icon::Trim, id: "subtract", label: "Subtract", tip: "Subtract (SU)" },
+                    RibbonItem::Large { icon: Icon::Region, id: "intersect", label: "Intersect", tip: "Intersect (IN)" },
                 ],
-                more: &[],
+                more: &[
+                    ("solid.union", "Union Solids (JSON form)", Icon::Join),
+                    ("solid.subtract", "Subtract Solids (JSON form)", Icon::Trim),
+                    ("solid.intersect", "Intersect Solids (JSON form)", Icon::Region),
+                ],
+            },
+            // Modification: the general tools work on solids; the solid.* JSON forms edit in place.
+            RibbonPanel {
+                title: "Modify",
+                items: &[
+                    RibbonItem::Large { icon: Icon::Move, id: "move", label: "Move", tip: "Move (M)" },
+                    RibbonItem::CompactColumn(&[
+                        CompactItem::Button { icon: Icon::Copy, id: "copy", label: "", tip: "Copy (CO)" },
+                        CompactItem::Button { icon: Icon::Rotate, id: "rotate", label: "", tip: "Rotate (RO)" },
+                        CompactItem::Button { icon: Icon::Scale, id: "scale", label: "", tip: "Scale (SC)" },
+                    ]),
+                    RibbonItem::CompactColumn(&[
+                        CompactItem::Dropdown {
+                            icon: Icon::Mirror,
+                            id: "solid.mirror",
+                            label: "",
+                            tip: "Mirror Solid (JSON form)",
+                            menu: &[
+                                ("solid.translate", "3D Translate", Icon::Move),
+                                ("solid.rotate", "3D Rotate", Icon::Rotate),
+                                ("solid.scale", "3D Scale", Icon::Scale),
+                                ("solid.mirror", "3D Mirror", Icon::Mirror),
+                            ],
+                        },
+                        CompactItem::Button { icon: Icon::Erase, id: "erase", label: "", tip: "Erase (E)" },
+                    ]),
+                ],
+                more: &[("explode", "Explode", Icon::Explode)],
+            },
+            // Navigation and visualization. (3DORBIT is still an incomplete command and stays off
+            // the ribbon, per `pending_incomplete_commands_are_not_in_ribbon`; orbiting remains
+            // available through the ViewCube and the mouse.)
+            RibbonPanel {
+                title: "Navigate",
+                items: &[
+                    RibbonItem::LargeDropdown {
+                        icon: Icon::Isodraft,
+                        id: "view.top",
+                        label: "Views",
+                        tip: "Standard Views",
+                        menu: &[
+                            ("view.top", "Top", Icon::Isodraft),
+                            ("view.front", "Front", Icon::Isodraft),
+                            ("view.right", "Right", Icon::Isodraft),
+                            ("view.swiso", "SW Isometric", Icon::Isodraft),
+                            ("view.seiso", "SE Isometric", Icon::Isodraft),
+                            ("view.neiso", "NE Isometric", Icon::Isodraft),
+                            ("view.nwiso", "NW Isometric", Icon::Isodraft),
+                        ],
+                    },
+                    RibbonItem::CompactColumn(&[
+                        CompactItem::Button { icon: Icon::ZoomExtents, id: "zoom.extents", label: "", tip: "Zoom Extents" },
+                        CompactItem::Button { icon: Icon::Orbit, id: "ui.toggle.viewcube", label: "", tip: "ViewCube" },
+                        CompactItem::Button { icon: Icon::Switcher, id: "ui.toggle.ucsicon", label: "", tip: "UCS Icon" },
+                    ]),
+                ],
+                more: &[("massprop", "Region/Mass Properties", Icon::Area), ("stlout", "Export STL...", Icon::Export)],
             },
         ],
     },
@@ -694,20 +780,33 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                         app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
                     }
 
+                    // Workspace switcher: a labelled button opening the workspace menu. The active
+                    // 3D workspace also gets its own visual identity (accent underline).
                     let ws_label = match app.ui.workspace_mode {
                         WorkspaceMode::Drafting2D => "2D Drafting",
                         WorkspaceMode::Modeling3D => "3D Modeling",
                         WorkspaceMode::ElectricalReserved => "Electrical",
                     };
-                    if ui.small_button(ws_label).on_hover_text("Switch workspace mode (2D Drafting / 3D Modeling)").clicked() {
-                        app.ui.workspace_mode = match app.ui.workspace_mode {
-                            WorkspaceMode::Drafting2D => WorkspaceMode::Modeling3D,
-                            WorkspaceMode::Modeling3D | WorkspaceMode::ElectricalReserved => WorkspaceMode::Drafting2D,
-                        };
-                        if !tab_visible_in_workspace(&app.ui.ribbon_tab, app.ui.workspace_mode) {
-                            app.ui.ribbon_tab = "Home".to_string();
-                        }
+                    let ws_button =
+                        ui.small_button(crate::i18n::t(ws_label)).on_hover_text(crate::tl!("Switch workspace (2D Drafting / 3D Modeling)"));
+                    let modeling = app.ui.workspace_mode == WorkspaceMode::Modeling3D;
+                    if modeling {
+                        // Accent underline under the whole switcher zone: the 3D modeling bar.
+                        let ur = ws_button.rect;
+                        ui.painter().hline(ur.left()..=tab_row_r.right(), tab_row_r.bottom() - 1.0, Stroke::new(2.0, t.accent));
                     }
+                    egui::Popup::from_toggle_button_response(&ws_button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        for mode in [WorkspaceMode::Drafting2D, WorkspaceMode::Modeling3D] {
+                            let active = app.ui.workspace_mode == mode;
+                            if ui.selectable_label(active, crate::i18n::t(mode.label())).clicked() {
+                                app.set_workspace_mode(mode);
+                                ui.close();
+                            }
+                        }
+                        // Reserved future workspace: visible, labelled, never selectable yet.
+                        ui.add_enabled(false, egui::Button::new(crate::i18n::t(WorkspaceMode::ElectricalReserved.label())))
+                            .on_hover_text(crate::tl!("The Electrical workspace is reserved for a future release."));
+                    });
                 });
             });
         });
@@ -1819,9 +1918,7 @@ mod tests {
         };
 
         for tab in TABS {
-            let is_known_or_legacy_disabled = |id: &str| {
-                is_known(id) || (tab.id == "Modeling3D" && matches!(id, "box" | "pyramid" | "torus" | "cone" | "revolve" | "sweep" | "loft"))
-            };
+            let is_known_or_legacy_disabled = |id: &str| is_known(id);
             for panel in tab.panels {
                 for item in panel.items {
                     match item {
@@ -1893,5 +1990,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn workspace_filters_the_ribbon_tabs() {
+        let drafting: Vec<&str> = visible_tabs(WorkspaceMode::Drafting2D).map(|t| t.id).collect();
+        assert!(drafting.contains(&"Home"), "2D drafting keeps the classic ribbon");
+        assert!(!drafting.contains(&"Modeling3D"), "2D drafting hides the 3D modeling tab");
+        let modeling: Vec<&str> = visible_tabs(WorkspaceMode::Modeling3D).map(|t| t.id).collect();
+        assert_eq!(modeling, ["Modeling3D", "View", "Manage", "Output"], "the 3D workspace has its own top bar");
+    }
+
+    #[test]
+    fn modeling_tab_covers_the_tool_groups() {
+        let Some(tab) = TABS.iter().find(|t| t.id == "Modeling3D") else {
+            panic!("Modeling3D tab exists");
+        };
+        let titles: Vec<&str> = tab.panels.iter().map(|p| p.title).collect();
+        for group in ["Draw", "Primitives", "Solid", "Boolean", "Modify", "Navigate"] {
+            assert!(titles.contains(&group), "the 3D top bar has a {group} panel");
+        }
+        // Revolution is not implemented yet: the Solid panel must not carry a dead button.
+        let solid = tab.panels.iter().find(|p| p.title == "Solid").expect("Solid panel");
+        assert!(solid.items.len() <= 2, "only implemented tools: extrude and the planar variant");
     }
 }

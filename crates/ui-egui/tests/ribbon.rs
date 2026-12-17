@@ -116,18 +116,18 @@ fn modeling_3d_ribbon_preserves_old_command_mappings() {
             }
         }
     }
-    assert_eq!(
-        ids,
-        ["box", "cylinder", "pyramid", "sphere", "torus", "cone", "extrude", "revolve", "sweep", "loft", "union", "subtract", "intersect"]
-    );
+    // The 3D modeling top bar shows only implemented commands (the old panel carried dead buttons
+    // for box/pyramid/torus/cone/revolve/sweep/loft, commands that never existed).
+    assert_eq!(ids, ["line", "pline", "circle", "solid.box", "cylinder", "sphere", "extrude", "union", "subtract", "intersect", "move"]);
     let active = ["cylinder", "sphere", "extrude", "union", "subtract", "intersect"];
     for id in active {
         let spec = cadcraft_engine::find_command(id).unwrap();
         assert!(spec.interactive.is_some(), "{id} retains its prior interactive entry point");
         assert!(ribbon::is_command_available(&Session::default(), id), "{id} remains enabled");
     }
-    for id in ["box", "pyramid", "torus", "cone", "revolve", "sweep", "loft"] {
-        assert!(!ribbon::is_command_available(&Session::default(), id), "{id} was unavailable in the old panel");
+    // Every command in the reorganized tab resolves and is enabled: no dead buttons remain.
+    for id in &ids {
+        assert!(ribbon::is_command_available(&Session::default(), id), "{id} must be a real, enabled command");
     }
     assert!(!menus::is_ui_command("ui.toggle.toolsets"));
     assert_eq!(cadcraft_ui_egui::i18n::tr("es", "3D Modeling"), "Modelado 3D");

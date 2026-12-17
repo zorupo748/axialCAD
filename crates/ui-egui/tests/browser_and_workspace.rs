@@ -85,7 +85,12 @@ fn ribbon_workspace_filtering_drafting2d_vs_modeling3d() {
 
     let modeling_ids: Vec<&str> = visible_tabs(WorkspaceMode::Modeling3D).map(|t| t.id).collect();
     assert!(modeling_ids.contains(&"Modeling3D"), "Modeling3D tab should be visible in Modeling3D");
-    assert!(modeling_ids.contains(&"Home"));
+    // The 3D modeling workspace has its own top bar: the drafting tabs stay in Drafting2D.
+    assert!(!modeling_ids.contains(&"Home"), "the Home tab stays in the 2D drafting workspace");
+    assert!(!modeling_ids.contains(&"Annotate"), "the Annotate tab stays in the 2D drafting workspace");
+    assert!(modeling_ids.contains(&"View"), "navigation stays available in 3D modeling");
+    assert!(modeling_ids.contains(&"Manage"), "management stays available in 3D modeling");
+    assert!(modeling_ids.contains(&"Output"), "output/print stays available in 3D modeling");
 }
 
 #[test]

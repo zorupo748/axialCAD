@@ -35,3 +35,4 @@ mod system_cursor;
 mod text_double_click;
 mod viewport_double_click_selection;
 mod workspace_focus;
+mod workspace_switching;
