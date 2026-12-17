@@ -4,6 +4,7 @@ mod apparent;
 mod curves;
 pub mod iso;
 mod snap3d;
+mod snap3d_intersect;
 pub mod tracking;
 mod viewport;
 
