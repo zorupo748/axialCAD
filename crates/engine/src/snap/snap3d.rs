@@ -6,27 +6,14 @@ use cadcraft_geom::{
     line_line_infinite,
 };
 
+use super::snap3d_intersect::{
+    Arc3, Ellipse3, Seg3, SegKind, clamp_seg_param, intersect_arc_arc_3d, intersect_ellipse_arc_3d, intersect_ellipse_ellipse_3d,
+    intersect_seg_arc_3d, intersect_seg_ellipse_3d, intersect_seg_seg_3d, seg_param_in_range,
+};
 use super::{Deferred, DeferredCurve3d, MAX_BLOCK_LEAVES, SnapCurve, SnapHit, centroid, curves, mode};
 
 pub(super) type Cand3 = (f64, Handle, u8, Vec3, u32, &'static str);
 type DeferredCand3 = (f64, Handle, u8, Vec3, u32, &'static str, Deferred);
-
-#[derive(Clone, Copy)]
-struct Seg3 {
-    handle: Handle,
-    sub_idx: u8,
-    a: Vec3,
-    b: Vec3,
-    /// `false` for finite segment `[0, 1]`, `true` for ray `[0, +inf)` or xline `(-inf, +inf)`.
-    kind: SegKind,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SegKind {
-    Finite,
-    Ray,
-    XLine,
-}
 
 struct Collector<'a> {
     doc: &'a Drawing,
@@ -41,6 +28,8 @@ struct Collector<'a> {
     nea_cands: Vec<Cand3>,
     deferred_cands: Vec<DeferredCand3>,
     segs: Vec<Seg3>,
+    arcs: Vec<Arc3>,
+    ellipses: Vec<Ellipse3>,
 }
 
 impl<'a> Collector<'a> {
@@ -352,6 +341,39 @@ impl<'a> Collector<'a> {
                     }
                 }
                 let (ax, ay, az) = Mat4::ocs_basis(extrusion);
+                if osmode & (mode::INT | mode::APP) != 0 {
+                    let u_vec = xform_vec(ax);
+                    let v_vec = xform_vec(ay);
+                    let u_len = u_vec.len();
+                    let v_len = v_vec.len();
+                    if u_len > 1e-12 && v_len > 1e-12 {
+                        let u = u_vec / u_len;
+                        let v = v_vec / v_len;
+                        let normal = u.cross(v).normalized();
+                        if (u_len - v_len).abs() <= 1e-9 * u_len.max(v_len) && u.dot(v).abs() <= 1e-9 {
+                            self.arcs.push(Arc3 {
+                                handle,
+                                sub_idx: 0,
+                                center: xform(c.center),
+                                u,
+                                v,
+                                normal,
+                                radius: c.radius * u_len,
+                                arc: None,
+                            });
+                        } else {
+                            self.ellipses.push(Ellipse3 {
+                                handle,
+                                sub_idx: 0,
+                                center: xform(c.center),
+                                major: u_vec * c.radius,
+                                minor: v_vec * c.radius,
+                                normal,
+                                arc: None,
+                            });
+                        }
+                    }
+                }
                 self.push_circle_or_arc_per_tan(handle, 0, c.center, ax, ay, az, c.radius, None, xf);
             }
             EntityKind::Arc(a) => {
@@ -379,6 +401,39 @@ impl<'a> Collector<'a> {
                 if osmode & mode::NEA != 0 {
                     let pts: Vec<Vec3> = a.sample_points_3d(extrusion, 48).into_iter().map(xform).collect();
                     self.push_curve_nea(handle, 0, &pts);
+                }
+                if osmode & (mode::INT | mode::APP) != 0 {
+                    let u_vec = xform_vec(ax);
+                    let v_vec = xform_vec(ay);
+                    let u_len = u_vec.len();
+                    let v_len = v_vec.len();
+                    if u_len > 1e-12 && v_len > 1e-12 {
+                        let u = u_vec / u_len;
+                        let v = v_vec / v_len;
+                        let normal = u.cross(v).normalized();
+                        if (u_len - v_len).abs() <= 1e-9 * u_len.max(v_len) && u.dot(v).abs() <= 1e-9 {
+                            self.arcs.push(Arc3 {
+                                handle,
+                                sub_idx: 0,
+                                center: xform(a.center),
+                                u,
+                                v,
+                                normal,
+                                radius: a.radius * u_len,
+                                arc: Some((a.start, a.end)),
+                            });
+                        } else {
+                            self.ellipses.push(Ellipse3 {
+                                handle,
+                                sub_idx: 0,
+                                center: xform(a.center),
+                                major: u_vec * a.radius,
+                                minor: v_vec * a.radius,
+                                normal,
+                                arc: Some((a.start, a.end)),
+                            });
+                        }
+                    }
                 }
                 self.push_circle_or_arc_per_tan(handle, 0, a.center, ax, ay, az, a.radius, Some((a.start, a.end)), xf);
             }
@@ -739,78 +794,132 @@ fn dim_def_points_3d(dm: &cadcraft_doc::Dimension) -> Vec<Vec3> {
     pts.into_iter().filter(|p| p.is_finite()).collect()
 }
 
-fn seg_param_in_range(t: f64, kind: SegKind) -> bool {
-    const T_TOL: f64 = 1e-9;
-    match kind {
-        SegKind::Finite => (-T_TOL..=1.0 + T_TOL).contains(&t),
-        SegKind::Ray => t >= -T_TOL,
-        SegKind::XLine => t.is_finite(),
+fn push_intersection_cand(collector: &mut Collector<'_>, handle: Handle, sub_idx: u8, p: Vec3, want_int: bool) {
+    if !p.is_finite() {
+        return;
     }
-}
-
-fn clamp_seg_param(t: f64, kind: SegKind) -> f64 {
-    match kind {
-        SegKind::Finite => t.clamp(0.0, 1.0),
-        SegKind::Ray => t.max(0.0),
-        SegKind::XLine => t,
+    let p_screen = collector.cam.project_point(p);
+    if !p_screen.is_finite() {
+        return;
+    }
+    let dist_screen = p_screen.dist(collector.cursor_q);
+    if dist_screen.is_finite() && dist_screen <= collector.aperture_cam {
+        if want_int {
+            collector.cands.push((dist_screen, handle, sub_idx, p, mode::INT, "Intersection"));
+        } else {
+            collector.cands.push((dist_screen, handle, sub_idx, p, mode::APP, "Apparent Intersection"));
+        }
     }
 }
 
 fn gather_intersections_and_apparent(collector: &mut Collector<'_>) {
     let want_int = collector.osmode & mode::INT != 0;
     let want_app = collector.osmode & mode::APP != 0;
-    if (!want_int && !want_app) || collector.segs.len() < 2 {
+    if !want_int && !want_app {
         return;
     }
 
-    // Filter segments whose projected 2D extent comes within aperture of cursor_q.
-    let mut near_segs: Vec<(Seg3, Vec2, Vec2)> = Vec::new();
-    for s in &collector.segs {
-        let pa = collector.cam.project_point(s.a);
-        let pb = collector.cam.project_point(s.b);
-        if !(pa.is_finite() && pb.is_finite()) {
-            continue;
-        }
-        if s.kind == SegKind::Finite {
-            let min_x = pa.x.min(pb.x) - collector.aperture_cam;
-            let max_x = pa.x.max(pb.x) + collector.aperture_cam;
-            let min_y = pa.y.min(pb.y) - collector.aperture_cam;
-            let max_y = pa.y.max(pb.y) + collector.aperture_cam;
-            if collector.cursor_q.x < min_x || collector.cursor_q.x > max_x || collector.cursor_q.y < min_y || collector.cursor_q.y > max_y {
+    // 1. Exact 3D intersections for segments/rays/xlines, plus 2D projected apparent intersections.
+    if collector.segs.len() >= 2 {
+        let mut near_segs: Vec<(Seg3, Vec2, Vec2)> = Vec::new();
+        for s in &collector.segs {
+            let pa = collector.cam.project_point(s.a);
+            let pb = collector.cam.project_point(s.b);
+            if !(pa.is_finite() && pb.is_finite()) {
                 continue;
             }
+            if s.kind == SegKind::Finite {
+                let min_x = pa.x.min(pb.x) - collector.aperture_cam;
+                let max_x = pa.x.max(pb.x) + collector.aperture_cam;
+                let min_y = pa.y.min(pb.y) - collector.aperture_cam;
+                let max_y = pa.y.max(pb.y) + collector.aperture_cam;
+                if collector.cursor_q.x < min_x || collector.cursor_q.x > max_x || collector.cursor_q.y < min_y || collector.cursor_q.y > max_y {
+                    continue;
+                }
+            }
+            near_segs.push((*s, pa, pb));
         }
-        near_segs.push((*s, pa, pb));
+
+        for (i, &(s1, p1a, p1b)) in near_segs.iter().enumerate() {
+            for &(s2, p2a, p2b) in near_segs.iter().skip(i + 1) {
+                if s1.handle == s2.handle && s1.sub_idx == s2.sub_idx {
+                    continue;
+                }
+                if want_int && let Some(mid) = intersect_seg_seg_3d(&s1, &s2) {
+                    push_intersection_cand(collector, s1.handle, s1.sub_idx, mid, true);
+                    continue;
+                }
+                if want_app {
+                    let Some((crossing, t1, t2)) = line_line_infinite(p1a, p1b, p2a, p2b) else { continue };
+                    if !crossing.is_finite() || !seg_param_in_range(t1, s1.kind) || !seg_param_in_range(t2, s2.kind) {
+                        continue;
+                    }
+                    let dist_screen = crossing.dist(collector.cursor_q);
+                    if !dist_screen.is_finite() || dist_screen > collector.aperture_cam {
+                        continue;
+                    }
+                    let q1 = s1.a + (s1.b - s1.a) * clamp_seg_param(t1, s1.kind);
+                    let q2 = s2.a + (s2.b - s2.a) * clamp_seg_param(t2, s2.kind);
+                    let real_tol = 1e-6 * (1.0 + q1.len().max(q2.len()));
+                    if q1.dist(q2) <= real_tol {
+                        let mid = (q1 + q2) * 0.5;
+                        collector.cands.push((dist_screen, s1.handle, s1.sub_idx, mid, mode::APP, "Apparent Intersection"));
+                    } else {
+                        collector.cands.push((dist_screen, s1.handle, s1.sub_idx, q1, mode::APP, "Apparent Intersection"));
+                        collector.cands.push((dist_screen, s2.handle, s2.sub_idx, q2, mode::APP, "Apparent Intersection"));
+                    }
+                }
+            }
+        }
     }
 
-    for (i, &(s1, p1a, p1b)) in near_segs.iter().enumerate() {
-        for &(s2, p2a, p2b) in near_segs.iter().skip(i + 1) {
-            if s1.handle == s2.handle && s1.sub_idx == s2.sub_idx {
+    // 2. Analytical 3D intersections involving circles/arcs and ellipses.
+    let segs = collector.segs.clone();
+    let arcs = collector.arcs.clone();
+    let ellipses = collector.ellipses.clone();
+
+    for (i, a) in arcs.iter().enumerate() {
+        for b in arcs.iter().skip(i + 1) {
+            if a.handle == b.handle && a.sub_idx == b.sub_idx {
                 continue;
             }
-            let Some((crossing, t1, t2)) = line_line_infinite(p1a, p1b, p2a, p2b) else { continue };
-            if !crossing.is_finite() || !seg_param_in_range(t1, s1.kind) || !seg_param_in_range(t2, s2.kind) {
+            for p in intersect_arc_arc_3d(a, b) {
+                push_intersection_cand(collector, a.handle, a.sub_idx, p, want_int);
+            }
+        }
+        for s in &segs {
+            if s.handle == a.handle && s.sub_idx == a.sub_idx {
                 continue;
             }
-            let dist_screen = crossing.dist(collector.cursor_q);
-            if !dist_screen.is_finite() || dist_screen > collector.aperture_cam {
+            for p in intersect_seg_arc_3d(s, a) {
+                push_intersection_cand(collector, s.handle, s.sub_idx, p, want_int);
+            }
+        }
+        for el in &ellipses {
+            if el.handle == a.handle && el.sub_idx == a.sub_idx {
                 continue;
             }
-            let q1 = s1.a + (s1.b - s1.a) * clamp_seg_param(t1, s1.kind);
-            let q2 = s2.a + (s2.b - s2.a) * clamp_seg_param(t2, s2.kind);
-            let real_tol = 1e-6 * (1.0 + q1.len().max(q2.len()));
-            if q1.dist(q2) <= real_tol {
-                if want_int {
-                    let mid = (q1 + q2) * 0.5;
-                    collector.cands.push((dist_screen, s1.handle, s1.sub_idx, mid, mode::INT, "Intersection"));
-                } else if want_app {
-                    let mid = (q1 + q2) * 0.5;
-                    collector.cands.push((dist_screen, s1.handle, s1.sub_idx, mid, mode::APP, "Apparent Intersection"));
-                }
-            } else if want_app {
-                // Projected crossing of non-intersecting 3D segments: emit both 3D points on their entities.
-                collector.cands.push((dist_screen, s1.handle, s1.sub_idx, q1, mode::APP, "Apparent Intersection"));
-                collector.cands.push((dist_screen, s2.handle, s2.sub_idx, q2, mode::APP, "Apparent Intersection"));
+            for p in intersect_ellipse_arc_3d(el, a) {
+                push_intersection_cand(collector, el.handle, el.sub_idx, p, want_int);
+            }
+        }
+    }
+
+    for (i, e1) in ellipses.iter().enumerate() {
+        for e2 in ellipses.iter().skip(i + 1) {
+            if e1.handle == e2.handle && e1.sub_idx == e2.sub_idx {
+                continue;
+            }
+            for p in intersect_ellipse_ellipse_3d(e1, e2) {
+                push_intersection_cand(collector, e1.handle, e1.sub_idx, p, want_int);
+            }
+        }
+        for s in &segs {
+            if s.handle == e1.handle && s.sub_idx == e1.sub_idx {
+                continue;
+            }
+            for p in intersect_seg_ellipse_3d(s, e1) {
+                push_intersection_cand(collector, s.handle, s.sub_idx, p, want_int);
             }
         }
     }
@@ -862,6 +971,8 @@ pub fn snap_3d_endpoints_with_base_and_deferred(
         nea_cands: Vec::new(),
         deferred_cands: Vec::new(),
         segs: Vec::new(),
+        arcs: Vec::new(),
+        ellipses: Vec::new(),
     };
     let mut budget = MAX_BLOCK_LEAVES;
 
@@ -1042,4 +1153,93 @@ pub fn par_3d_acquire_dir(doc: &Drawing, space: &Space, cam: &OrbitCamera, curso
         }
     }
     best.map(|(_, at, dir)| (at, dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::{Circle, Common, Line};
+
+    #[test]
+    fn drawing6_spatial_circle_circle_intersection_exact() {
+        let mut doc = Drawing::new_imperial();
+        let mut c1 = Common::default();
+        c1.extrusion = Vec3::new(0.0, 0.0, 1.0);
+        doc.add(
+            &Space::Model,
+            c1,
+            EntityKind::Circle(Circle {
+                center: Vec3::new(100.0, 100.0, 156.06601717798213),
+                radius: 106.06601717798213,
+            }),
+        )
+        .unwrap();
+
+        let mut c2 = Common::default();
+        c2.extrusion = Vec3::new(-1.0, 0.0, 0.0);
+        doc.add(
+            &Space::Model,
+            c2,
+            EntityKind::Circle(Circle {
+                center: Vec3::new(175.0, 100.0, 50.0),
+                radius: 129.9038105676658,
+            }),
+        )
+        .unwrap();
+
+        let mut cam = OrbitCamera::plan(Vec3::new(100.0, 100.0, 100.0), 500.0);
+        cam.azimuth = 0.6;
+        cam.elevation = 0.5;
+        let osmode = 5231_u32;
+        assert_ne!(osmode & mode::INT, 0);
+
+        for expected in [
+            Vec3::new(175.0, 25.0, 156.06601717798213),
+            Vec3::new(175.0, 175.0, 156.06601717798213),
+        ] {
+            let cursor_q = cam.project_point(expected);
+            let hit = snap_3d_endpoints_with_base_and_deferred(&doc, &Space::Model, &cam, cursor_q, 10.0, osmode, None, false, 0)
+                .expect("expected 3D intersection hit");
+            assert_eq!(hit.mode, mode::INT);
+            let p3 = hit.point3.expect("expected 3D point");
+            assert!(
+                p3.dist(expected) < 1e-12,
+                "expected {expected:?}, got {p3:?} (err={})",
+                p3.dist(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn skew_3d_lines_do_not_snap_in_intersection_mode() {
+        let mut doc = Drawing::new_imperial();
+        doc.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(Line {
+                a: Vec3::new(0.0, 0.0, 0.0),
+                b: Vec3::new(10.0, 0.0, 0.0),
+            }),
+        )
+        .unwrap();
+        doc.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(Line {
+                a: Vec3::new(5.0, -5.0, 10.0),
+                b: Vec3::new(5.0, 5.0, 10.0),
+            }),
+        )
+        .unwrap();
+
+        let cam = OrbitCamera::plan(Vec3::new(5.0, 0.0, 0.0), 100.0);
+        let cursor_q = cam.project_point(Vec3::new(5.0, 0.0, 0.0));
+        assert!(
+            snap_3d_endpoints_with_base_and_deferred(&doc, &Space::Model, &cam, cursor_q, 1.0, mode::INT, None, false, 0).is_none(),
+            "skew 3D lines must not produce an INT snap"
+        );
+        let app_hit = snap_3d_endpoints_with_base_and_deferred(&doc, &Space::Model, &cam, cursor_q, 1.0, mode::APP, None, false, 0)
+            .expect("skew 3D lines should produce APP snap");
+        assert_eq!(app_hit.mode, mode::APP);
+    }
 }
