@@ -347,7 +347,7 @@ impl OrbitCamera {
         let len_y = s_y.len();
         let len_z = s_z.len();
 
-        const MIN_SCREEN_AXIS_LEN: f64 = 0.05;
+        const MIN_SCREEN_AXIS_LEN: f64 = 0.15;
 
         let score = |s: Vec2, len: f64, axis: Axis3D| -> f64 {
             if len < MIN_SCREEN_AXIS_LEN || delta_len < 1e-6 {
@@ -427,7 +427,7 @@ impl OrbitCamera {
         ];
         let [len_x, len_y, len_z] = screens.map(|s| s.len());
 
-        const MIN_SCREEN_AXIS_LEN: f64 = 0.05;
+        const MIN_SCREEN_AXIS_LEN: f64 = 0.15;
 
         let score = |s: Vec2, len: f64, axis: Axis3D| -> f64 {
             if len < MIN_SCREEN_AXIS_LEN || delta_len < 1e-6 {

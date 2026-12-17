@@ -2913,10 +2913,11 @@ const AXIS_TRACK_ACQUIRE_PIXELS: f64 = 8.0;
 const AXIS_TRACK_RELEASE_PIXELS: f64 = 14.0;
 /// Below five degrees from the view direction, depth error is too amplified to guide reliably.
 const AXIS_TRACK_MIN_VIEW_ANGLE: f64 = 5.0 * std::f64::consts::PI / 180.0;
-/// When the UCS-Z axis is within 30° of the view direction (near-plan views, |cos| >= this), a
-/// downward step along it stays blocked: the depth cannot be fixed unambiguously from the screen.
-/// In clearly 3D views (iso, orbit) both Z directions are offered.
-const Z_DOWN_AMBIGUOUS_VIEW_COS: f64 = 0.8660254037844386; // cos(30°)
+/// Angular hysteresis around 30° for Z-down tracking:
+/// - When not currently tracking Z, require >32° from view direction (`|cos| < cos(32°)`).
+/// - When already tracking Z, stay active until <26° (`|cos| >= cos(26°)`).
+const Z_DOWN_ENTER_AMBIGUOUS_COS: f64 = 0.848048096156426; // cos(32°)
+const Z_DOWN_EXIT_AMBIGUOUS_COS: f64 = 0.898794046299167; // cos(26°)
 fn soft_axis_track(
     cam: &OrbitCamera,
     q: Vec2,
@@ -2956,7 +2957,12 @@ fn soft_axis_track(
         // orbit) both directions are offered, so a line can leave the work plane downwards too.
         // `coordinate` and `base.dot(direction)` are both world coordinates along the axis: no
         // local/world elevation mixing.
-        if axis == cadcraft_geom::Axis3D::Z && direction.dot(view).abs() >= Z_DOWN_AMBIGUOUS_VIEW_COS && coordinate < base.dot(direction) - 1e-6 {
+        let z_down_ambiguous_cos = if previous == Some(cadcraft_geom::Axis3D::Z) {
+            Z_DOWN_EXIT_AMBIGUOUS_COS
+        } else {
+            Z_DOWN_ENTER_AMBIGUOUS_COS
+        };
+        if axis == cadcraft_geom::Axis3D::Z && direction.dot(view).abs() >= z_down_ambiguous_cos && coordinate < base.dot(direction) - 1e-6 {
             continue;
         }
         let point = base + direction * (coordinate - base.dot(direction));
