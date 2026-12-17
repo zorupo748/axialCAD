@@ -1359,12 +1359,9 @@ fn test_template_personal_flow_and_independence() {
     restored.load_profile(&prof);
     assert_eq!(cadcraft_engine::cmd::file::qnew_template(), template_path);
 
-    // 3. Fallback when template file is missing: NEW starts a clean untitled blank drawing
-    let _res = restored.session.execute("new", &json!({})).unwrap();
-    let st = restored.session.state().unwrap();
-    assert!(st.title.starts_with("Drawing"));
-    assert!(st.path.is_none(), "new drawing has no file path set; cannot overwrite template");
-    assert!(restored.session.execute("qsave", &json!({})).is_err(), "QSAVE must require SAVEAS");
+    // 3. Missing template file: NEW must error explicitly rather than silently falling back
+    let res = restored.session.execute("new", &json!({}));
+    assert!(res.is_err(), "missing default template must return an explicit error");
 
     // 4. Cancel file selection or options dialog does not change preference
     cadcraft_engine::cmd::file::set_qnew_template(template_path);
