@@ -409,6 +409,66 @@ impl OrbitCamera {
         }
     }
 
+    /// [`closest_axis_3d_with_prev`] along an arbitrary orthonormal UCS frame instead of the
+    /// world axes: ORTHO and direct distance must respect the active UCS (as AutoCAD does).
+    /// Same scoring, hysteresis and tie-breaking; the point is rebuilt with
+    /// [`OrbitCamera::unproject_axis_coordinate`], whose world-Z/X/Y cases reduce to the
+    /// world method's formulas. An axis the view cannot fix (near line-of-sight) keeps the
+    /// base coordinate instead of inventing an unstable depth.
+    pub fn closest_axis_3d_in_ucs(&self, q: Vec2, base: Vec3, prev: Option<Axis3D>, axes: [Vec3; 3]) -> (Vec3, Axis3D, f64) {
+        let p_screen = self.project_point(base);
+        let delta = q - p_screen;
+        let delta_len = delta.len();
+
+        let screens = [
+            self.project_point(base + axes[0]) - p_screen,
+            self.project_point(base + axes[1]) - p_screen,
+            self.project_point(base + axes[2]) - p_screen,
+        ];
+        let [len_x, len_y, len_z] = screens.map(|s| s.len());
+
+        const MIN_SCREEN_AXIS_LEN: f64 = 0.05;
+
+        let score = |s: Vec2, len: f64, axis: Axis3D| -> f64 {
+            if len < MIN_SCREEN_AXIS_LEN || delta_len < 1e-6 {
+                return -1.0;
+            }
+            let cos_theta = delta.dot(s).abs() / (len * delta_len);
+            let mut sc = cos_theta;
+            if prev == Some(axis) {
+                sc *= 1.15;
+            }
+            sc
+        };
+
+        let score_x = score(screens[0], len_x, Axis3D::X);
+        let score_y = score(screens[1], len_y, Axis3D::Y);
+        let score_z = score(screens[2], len_z, Axis3D::Z);
+
+        let chosen = if score_z >= score_x && score_z >= score_y && score_z >= 0.0 {
+            Axis3D::Z
+        } else if score_x >= score_y && score_x >= 0.0 {
+            Axis3D::X
+        } else if score_y >= 0.0 {
+            Axis3D::Y
+        } else if len_x >= len_y && len_x >= len_z {
+            Axis3D::X
+        } else if len_y >= len_z {
+            Axis3D::Y
+        } else {
+            Axis3D::Z
+        };
+
+        let dir = match chosen {
+            Axis3D::X => axes[0],
+            Axis3D::Y => axes[1],
+            Axis3D::Z => axes[2],
+        };
+        let base_along = base.dot(dir);
+        let coordinate = self.unproject_axis_coordinate(q, base, dir).unwrap_or(base_along);
+        (base + dir * (coordinate - base_along), chosen, coordinate - base_along)
+    }
+
     /// Pan the camera parallel to the screen plane by mouse delta in pixels.
     ///
     /// Translates `target` along the camera's `right_dir` and `up_dir` basis vectors:

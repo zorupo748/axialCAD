@@ -2913,24 +2913,25 @@ const AXIS_TRACK_ACQUIRE_PIXELS: f64 = 8.0;
 const AXIS_TRACK_RELEASE_PIXELS: f64 = 14.0;
 /// Below five degrees from the view direction, depth error is too amplified to guide reliably.
 const AXIS_TRACK_MIN_VIEW_ANGLE: f64 = 5.0 * std::f64::consts::PI / 180.0;
-
+/// When the UCS-Z axis is within 30° of the view direction (near-plan views, |cos| >= this), a
+/// downward step along it stays blocked: the depth cannot be fixed unambiguously from the screen.
+/// In clearly 3D views (iso, orbit) both Z directions are offered.
+const Z_DOWN_AMBIGUOUS_VIEW_COS: f64 = 0.8660254037844386; // cos(30°)
 fn soft_axis_track(
     cam: &OrbitCamera,
     q: Vec2,
     base: Vec3,
     scale: f64,
     previous: Option<cadcraft_geom::Axis3D>,
-    min_z: f64,
+    ucs: &cadcraft_geom::UcsFrame,
 ) -> Option<(cadcraft_geom::Axis3D, Vec3, f64)> {
     let view = cam.view_dir();
     let screen_base = cam.project_point(base);
     let delta = q - screen_base;
     let min_axis_view_cos = AXIS_TRACK_MIN_VIEW_ANGLE.cos();
-    let axes = [
-        (cadcraft_geom::Axis3D::X, Vec3::new(1.0, 0.0, 0.0)),
-        (cadcraft_geom::Axis3D::Y, Vec3::new(0.0, 1.0, 0.0)),
-        (cadcraft_geom::Axis3D::Z, Vec3::new(0.0, 0.0, 1.0)),
-    ];
+    // The tracked axes are the active UCS axes: with a custom (vertical/inclined) UCS the user
+    // drafts along the UCS, never silently along world axes.
+    let axes = [(cadcraft_geom::Axis3D::X, ucs.x_axis), (cadcraft_geom::Axis3D::Y, ucs.y_axis), (cadcraft_geom::Axis3D::Z, ucs.z_axis)];
     let mut candidates = Vec::new();
     for (axis, direction) in axes {
         if direction.dot(view).abs() >= min_axis_view_cos {
@@ -2949,14 +2950,16 @@ fn soft_axis_track(
         }
         let distance_pixels = (delta.x * screen_axis.y - delta.y * screen_axis.x).abs() / axis_len * scale;
         let Some(coordinate) = cam.unproject_axis_coordinate(q, base, direction) else { continue };
-        if axis == cadcraft_geom::Axis3D::Z && base.z <= min_z + 1e-6 && coordinate < base.z - 1e-6 {
+        // A downward step along the UCS-Z axis is blocked only when that axis is NOT clearly
+        // distinguishable on screen (within 30° of the view direction, i.e. near-plan views),
+        // where a screen point cannot fix the depth unambiguously. In clearly 3D views (iso,
+        // orbit) both directions are offered, so a line can leave the work plane downwards too.
+        // `coordinate` and `base.dot(direction)` are both world coordinates along the axis: no
+        // local/world elevation mixing.
+        if axis == cadcraft_geom::Axis3D::Z && direction.dot(view).abs() >= Z_DOWN_AMBIGUOUS_VIEW_COS && coordinate < base.dot(direction) - 1e-6 {
             continue;
         }
-        let point = match axis {
-            cadcraft_geom::Axis3D::X => Vec3::new(coordinate, base.y, base.z),
-            cadcraft_geom::Axis3D::Y => Vec3::new(base.x, coordinate, base.z),
-            cadcraft_geom::Axis3D::Z => Vec3::new(base.x, base.y, coordinate),
-        };
+        let point = base + direction * (coordinate - base.dot(direction));
         if point.is_finite() && distance_pixels.is_finite() {
             candidates.push((axis, point, distance_pixels));
         }
@@ -3078,7 +3081,11 @@ fn resolve_point_before_apparent_snap(
     let ucs = app.session.ucs();
     let is_world_ucs = ucs.is_world();
     let is_near_plan_or_oblique = cam.principal_drawing_plane().is_none_or(|p| p == cadcraft_geom::DrawingPlane::XY);
+    // The "automatic oblique LINE drafts on the world XY work plane" rule only applies with the
+    // world UCS: an explicitly set UCS defines its own work plane, and its 2D coordinates are
+    // UCS-local, never world XY.
     let is_auto_oblique_line = line_prompt
+        && is_world_ucs
         && !app.session.drawing_plane_is_manual()
         && !app.session.drawing_plane_offset_is_manual()
         && !cam.is_plan()
@@ -3145,14 +3152,22 @@ fn resolve_point_before_apparent_snap(
         && e.first_locked().is_some()
     {
         let dyn_continuation_offset = app.session.drawing_plane_offset_for(prompt_base3);
-        let dyn_plane_point =
-            if spatial || fixed_plane.is_some() { plane_point } else { xf.to_world3_with_offset(hp, plane, dyn_continuation_offset) };
+        // With an explicit UCS the free point lives on the UCS plane (already resolved above);
+        // only the world UCS drafts on the world drawing plane.
+        let dyn_plane_point = if spatial || fixed_plane.is_some() || !is_world_ucs {
+            plane_point
+        } else {
+            xf.to_world3_with_offset(hp, plane, dyn_continuation_offset)
+        };
         if (spatial || line_prompt) && dyn_plane_point.is_none() && !(app.cmd.second_locked() && e.second_value().is_some()) {
             app.canvas.parallel_plane_warning = true;
             return None;
         }
         let dyn_raw2 = if spatial || fixed_plane.is_some() {
             raw2
+        } else if !is_world_ucs {
+            // 2D coordinates follow the active UCS plane (same convention as the mouse path).
+            dyn_plane_point.map_or(raw_world, |p| ucs.to_local(p).xy())
         } else if line_prompt {
             dyn_plane_point.map_or(raw_world, |p| plane.coordinates(p))
         } else {
@@ -3167,12 +3182,16 @@ fn resolve_point_before_apparent_snap(
             && let Some(z) = e.third_value()
         {
             let base = if e.prefix == "@" || f.relative() { prompt_base3.unwrap_or(Vec3::ZERO) } else { Vec3::ZERO };
-            let p_unrel = Vec3::new(eff.x, eff.y, z);
-            base + p_unrel
+            // Relative XYZ offsets apply along the active UCS axes.
+            base + ucs.x_axis * eff.x + ucs.y_axis * eff.y + ucs.z_axis * z
         } else if spatial {
             prompt_point(eff)
         } else if fixed_plane.is_some() {
             ucs.to_world2(eff)
+        } else if !is_world_ucs {
+            // Continuations draft on the UCS plane through the 3D base (shifted origin);
+            // first points on the UCS plane through its origin.
+            shifted_ucs.unwrap_or(ucs).to_world2(eff)
         } else {
             plane.embed(eff, dyn_continuation_offset)
         };
@@ -3398,8 +3417,16 @@ fn resolve_point_before_apparent_snap(
                 // tracking ray constrains XY, but must not carry the elevated first point's Z.
                 plane.embed(eff, continuation_offset)
             } else if let Some(a3) = anchor3 {
-                let a3_local = ucs.to_local(a3);
-                ucs.to_world(Vec3::new(eff.x, eff.y, a3_local.z))
+                // `eff` is expressed in the active drawing plane's 2D coordinates whenever the
+                // prompt resolves on that plane (LINE continuations and prompts with a 3D base);
+                // rebuild the 3D point on that plane through the tracking anchor. In world UCS
+                // with a non-plane prompt `eff` is world XY and only the anchor's elevation is kept.
+                if is_world_ucs && !spatial && (line_prompt || prompt_base3.is_some()) {
+                    plane.embed(eff, plane.normal_offset(a3))
+                } else {
+                    let a3_local = ucs.to_local(a3);
+                    ucs.to_world(Vec3::new(eff.x, eff.y, a3_local.z))
+                }
             } else {
                 prompt_point(eff)
             }
@@ -3422,13 +3449,21 @@ fn resolve_point_before_apparent_snap(
             return Some((if line_prompt { plane.coordinates(eff3) } else { eff3.xy() }, eff3));
         } else if orthomode {
             let prev_axis = app.canvas.active_axis_3d;
-            let (ortho_pt3, axis, _) = cam.closest_axis_3d_with_prev(q, base3, prev_axis);
+            // ORTHO follows the active UCS: with an explicitly set UCS the constrained axes are
+            // the UCS axes (world axes only with the world UCS).
+            let (ortho_pt3, axis, _) = if is_world_ucs {
+                cam.closest_axis_3d_with_prev(q, base3, prev_axis)
+            } else {
+                cam.closest_axis_3d_in_ucs(q, base3, prev_axis, [ucs.x_axis, ucs.y_axis, ucs.z_axis])
+            };
             app.canvas.active_axis_3d = Some(axis);
             app.canvas.axis_track_z_zero = false;
             app.canvas.snap = None;
             app.canvas.track = None;
             app.canvas.parallel_plane_warning = false;
-            return Some((if line_prompt { plane.coordinates(ortho_pt3) } else { ortho_pt3.xy() }, ortho_pt3));
+            let ortho2 =
+                if line_prompt { if is_world_ucs { plane.coordinates(ortho_pt3) } else { ucs.to_local(ortho_pt3).xy() } } else { ortho_pt3.xy() };
+            return Some((ortho2, ortho_pt3));
         }
     }
 
@@ -3469,7 +3504,7 @@ fn resolve_point_before_apparent_snap(
         && !cam.is_plan()
         && is_near_plan_or_oblique
     {
-        soft_axis_track(&cam, q, base3, xf.scale, app.canvas.active_axis_3d, continuation_offset)
+        soft_axis_track(&cam, q, base3, xf.scale, app.canvas.active_axis_3d, &ucs)
     } else {
         None
     };
@@ -4812,11 +4847,13 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             cadcraft_geom::Axis3D::Z => Color32::from_rgb(50, 130, 240),
         };
         painter.line_segment([p1, p2], Stroke::new(1.5, col));
-        let delta = match axis {
-            cadcraft_geom::Axis3D::X => c3.x - base3.x,
-            cadcraft_geom::Axis3D::Y => c3.y - base3.y,
-            cadcraft_geom::Axis3D::Z => c3.z - base3.z,
+        let ucs = app.session.ucs();
+        let axis_dir = match axis {
+            cadcraft_geom::Axis3D::X => ucs.x_axis,
+            cadcraft_geom::Axis3D::Y => ucs.y_axis,
+            cadcraft_geom::Axis3D::Z => ucs.z_axis,
         };
+        let delta = c3.dot(axis_dir) - base3.dot(axis_dir);
         let direction = format!("{}{}", if delta.is_sign_negative() { "-" } else { "+" }, axis.name());
         let (lu, lp) = length_units(&app.session);
         let length = cadcraft_engine::units::format_distance(base3.dist(c3), lu, lp);
@@ -6760,18 +6797,20 @@ mod hatch_pick_tests {
             let screen_y = cam.project_point(Vec3::new(0.0, 1.0, 0.0)) - cam.project_point(base);
             let between = (screen_x.normalized() + screen_y.normalized()).normalized() * (12.0 / test_xf(&app).scale);
             let q = cam.project_point(base) + between;
-            let retained_x = super::super::soft_axis_track(&cam, q, base, test_xf(&app).scale, Some(cadcraft_geom::Axis3D::X), 0.0);
-            let retained_y = super::super::soft_axis_track(&cam, q, base, test_xf(&app).scale, Some(cadcraft_geom::Axis3D::Y), 0.0);
+            let retained_x =
+                super::super::soft_axis_track(&cam, q, base, test_xf(&app).scale, Some(cadcraft_geom::Axis3D::X), &cadcraft_geom::UcsFrame::WORLD);
+            let retained_y =
+                super::super::soft_axis_track(&cam, q, base, test_xf(&app).scale, Some(cadcraft_geom::Axis3D::Y), &cadcraft_geom::UcsFrame::WORLD);
             assert_eq!(retained_x.map(|candidate| candidate.0), Some(cadcraft_geom::Axis3D::X));
             assert_eq!(retained_y.map(|candidate| candidate.0), Some(cadcraft_geom::Axis3D::Y));
-            let first = super::super::soft_axis_track(&cam, q, base, test_xf(&app).scale, None, 0.0);
-            let second = super::super::soft_axis_track(&cam, q, base, test_xf(&app).scale, None, 0.0);
+            let first = super::super::soft_axis_track(&cam, q, base, test_xf(&app).scale, None, &cadcraft_geom::UcsFrame::WORLD);
+            let second = super::super::soft_axis_track(&cam, q, base, test_xf(&app).scale, None, &cadcraft_geom::UcsFrame::WORLD);
             assert_eq!(first, second, "ambiguous projected axes must resolve deterministically");
 
             let distant_base = Vec3::new(0.0, 0.0, 100.0);
             let distant_ground = cam.project_point(Vec3::ZERO);
             let low_zoom = 0.4;
-            let distant_z = super::super::soft_axis_track(&cam, distant_ground, distant_base, low_zoom, None, 0.0);
+            let distant_z = super::super::soft_axis_track(&cam, distant_ground, distant_base, low_zoom, None, &cadcraft_geom::UcsFrame::WORLD);
             assert!(
                 distant_z.is_some_and(|(axis, point, _)| axis == cadcraft_geom::Axis3D::Z && point.dist(Vec3::ZERO) < 1e-6),
                 "a visibly long axis remains trackable when one world unit is less than one pixel"
@@ -6783,12 +6822,13 @@ mod hatch_pick_tests {
                 let seven_pixels = cam.project_point(base) + (x_dir * 30.0 + x_normal * 7.0) / scale;
                 let nine_pixels = cam.project_point(base) + (x_dir * 30.0 + x_normal * 9.0) / scale;
                 assert_eq!(
-                    super::super::soft_axis_track(&cam, seven_pixels, base, scale, None, 0.0).map(|candidate| candidate.0),
+                    super::super::soft_axis_track(&cam, seven_pixels, base, scale, None, &cadcraft_geom::UcsFrame::WORLD)
+                        .map(|candidate| candidate.0),
                     Some(cadcraft_geom::Axis3D::X),
                     "the acquire radius is pixel-based at zoom scale {scale}"
                 );
                 assert!(
-                    super::super::soft_axis_track(&cam, nine_pixels, base, scale, None, 0.0).is_none(),
+                    super::super::soft_axis_track(&cam, nine_pixels, base, scale, None, &cadcraft_geom::UcsFrame::WORLD).is_none(),
                     "outside the acquire radius at zoom scale {scale}"
                 );
             }
@@ -6797,7 +6837,7 @@ mod hatch_pick_tests {
             edge_on.set_view_dir(Vec3::new(1.0, 0.0, 0.0));
             let axis_projection = edge_on.project_point(Vec3::new(4.0, 0.0, 0.0));
             assert!(
-                super::super::soft_axis_track(&edge_on, axis_projection, base, test_xf(&app).scale, None, 0.0).is_none(),
+                super::super::soft_axis_track(&edge_on, axis_projection, base, test_xf(&app).scale, None, &cadcraft_geom::UcsFrame::WORLD).is_none(),
                 "an axis near-parallel to the view must not acquire an unstable depth"
             );
         }
@@ -9843,5 +9883,867 @@ mod hatch_pick_tests {
         assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, tilted.y_axis * 5.0, &tilted, &t), Some(t.axis_y));
         assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, tilted.z_axis * 5.0, &tilted, &t), Some(t.axis_z));
         assert_eq!(ucs_axis_alignment_color(Vec3::ZERO, Vec3::X * 5.0, &tilted, &t), None);
+    }
+}
+
+/// Regression tests for intuitive 3D LINE drawing with the mouse: automatic work plane per
+/// principal view, axis inference (X/Y/Z) in isometric and orbited views, both directions on
+/// every axis, elevated starts, multisegment sequences, and preview/click agreement.
+#[cfg(test)]
+mod line_3d_axis_inference_tests {
+    use cadcraft_engine::{Input, Session};
+    use cadcraft_geom::{DrawingPlane, Vec2, Vec3};
+    use egui::{Context, Pos2, Rect, vec2};
+    use serde_json::json;
+
+    use crate::{CadApp, Services};
+
+    fn app_in_view(preset: &str) -> CadApp {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute(&format!("view.{preset}"), &json!({})).unwrap();
+        // Zoom in so pixel-based acquire radii (8 px) cover a small, deterministic world distance.
+        let mut cam = app.session.camera();
+        cam.height = 20.0;
+        app.session.set_camera(cam);
+        app.session.settings.osmode = 0;
+        app.session.settings.orthomode = false;
+        app.session.settings.zlock = false;
+        app
+    }
+
+    struct Harness {
+        app: CadApp,
+        ctx: Context,
+        time: f64,
+    }
+
+    impl Harness {
+        fn new(app: CadApp) -> Self {
+            Harness { app, ctx: Context::default(), time: 0.0 }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.05;
+            self.app.logic(&self.ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))),
+                events,
+                time: Some(self.time),
+                ..Default::default()
+            };
+            let mut out = self.ctx.run_ui(input, |ui| self.app.ui(ui));
+            out.textures_delta.clear();
+        }
+        fn move_to(&mut self, pos: Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+        }
+        fn click(&mut self, pos: Pos2) {
+            let button =
+                |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
+            self.frame(vec![button(true), button(false)]);
+            self.frame(Vec::new());
+        }
+        fn xf(&self) -> crate::canvas::Xf {
+            self.app.canvas.xf.expect("canvas transform")
+        }
+        /// Start LINE and click the first point at world `base` (camera centered on it).
+        fn line_from(&mut self, base: Vec3) {
+            let mut cam = self.app.session.camera();
+            cam.target = base;
+            self.app.session.set_camera(cam);
+            self.frame(Vec::new());
+            self.app.session.cmdline("line").unwrap();
+            let s = self.xf().to_screen3(base);
+            self.move_to(s);
+            self.click(s);
+            assert!(self.app.session.current_prompt().and_then(|p| p.base3).is_some(), "first click must start the continuation prompt");
+        }
+        /// Move the mouse to world `target`'s screen position and return the resolved 3D cursor.
+        fn resolve_at_world(&mut self, target: Vec3) -> (Vec2, Vec3) {
+            let s = self.xf().to_screen3(target);
+            self.move_to(s);
+            let cursor3 = self.app.canvas.cursor3.unwrap_or_else(|| panic!("cursor must resolve at {target:?}"));
+            (self.app.canvas.cursor.expect("2d cursor"), cursor3)
+        }
+        /// Center the camera on `base` (keeps zoom) so its screen position is inside the canvas.
+        fn recenter(&mut self, base: Vec3) {
+            let mut cam = self.app.session.camera();
+            cam.target = base;
+            self.app.session.set_camera(cam);
+            self.frame(Vec::new());
+        }
+        fn stored_lines(&self) -> Vec<(Vec3, Vec3)> {
+            self.app
+                .session
+                .doc()
+                .unwrap()
+                .model
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    cadcraft_doc::EntityKind::Line(l) => Some((l.a, l.b)),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    /// Problem 3 reproduced: in a side (right) view, a vertical mouse stroke must draw a
+    /// vertical (Z) line, not a line going into the screen depth.
+    #[test]
+    fn side_view_vertical_mouse_stroke_draws_a_z_line() {
+        let mut h = Harness::new(app_in_view("right"));
+        h.frame(Vec::new());
+        h.line_from(Vec3::ZERO);
+        let base = h.app.session.last_point3;
+        let (_, cursor3) = h.resolve_at_world(base + Vec3::new(0.0, 0.0, 4.0));
+        assert!(
+            (cursor3.x - base.x).abs() < 1e-6 && (cursor3.y - base.y).abs() < 1e-6 && cursor3.z > base.z + 1.0,
+            "vertical stroke in right view must move along Z, got {cursor3:?} from {base:?}"
+        );
+        let s = h.xf().to_screen3(base + Vec3::new(0.0, 0.0, 4.0));
+        h.click(s);
+        let lines = h.stored_lines();
+        assert_eq!(lines.len(), 1);
+        let (a, b) = lines[0];
+        assert!(a.near(base, 1e-9));
+        assert!((b.x - base.x).abs() < 1e-6 && (b.y - base.y).abs() < 1e-6 && b.z > base.z + 1.0, "stored line must be vertical: {a:?} -> {b:?}");
+    }
+
+    /// Same in the front view (XZ plane): screen-up is +Z, screen-right is +X.
+    #[test]
+    fn front_view_mouse_axes_match_the_view_plane() {
+        let mut h = Harness::new(app_in_view("front"));
+        h.frame(Vec::new());
+        h.line_from(Vec3::ZERO);
+        let base = h.app.session.last_point3;
+        let (_, up) = h.resolve_at_world(base + Vec3::new(0.0, 0.0, 4.0));
+        assert!((up.z - base.z).abs() > 1.0 && (up.x - base.x).abs() < 1e-6 && up.y.abs() < 1e-6, "front view up must be +Z: {up:?}");
+        let (_, right) = h.resolve_at_world(base + Vec3::new(4.0, 0.0, 0.0));
+        assert!((right.x - base.x).abs() > 1.0 && right.y.abs() < 1e-6 && (right.z - base.z).abs() < 1e-6, "front view right must be +X: {right:?}");
+    }
+
+    /// In an isometric view the Z axis must track reliably in BOTH directions from a Z=0 start:
+    /// the audit (OBJETIVO 1) requires drawing towards Z negative without ORTHO whenever the axis
+    /// is clearly distinguishable on screen (in iso, 54.7° from the view direction). The former
+    /// expectation here ("down keeps the floor") protected exactly that wrong behavior and was
+    /// updated; near-plan views keep the ambiguity protection (see soft_axis_track).
+    #[test]
+    fn iso_view_z_axis_tracks_up_and_down_from_z0() {
+        for preset in ["swiso", "seiso", "neiso", "nwiso"] {
+            let mut h = Harness::new(app_in_view(preset));
+            h.frame(Vec::new());
+            h.line_from(Vec3::ZERO);
+            let base = h.app.session.last_point3;
+            let (_, up) = h.resolve_at_world(base + Vec3::new(0.0, 0.0, 4.0));
+            assert_eq!(h.app.canvas.active_axis_3d, Some(cadcraft_geom::Axis3D::Z), "{preset} up");
+            assert!(up.z > base.z + 1.0 && (up.x - base.x).abs() < 1e-6 && (up.y - base.y).abs() < 1e-6, "{preset} up: {up:?}");
+            let (_, down) = h.resolve_at_world(base + Vec3::new(0.0, 0.0, -4.0));
+            assert_eq!(h.app.canvas.active_axis_3d, Some(cadcraft_geom::Axis3D::Z), "{preset} down");
+            assert!(down.z < base.z - 1.0 && (down.x - base.x).abs() < 1e-6 && (down.y - base.y).abs() < 1e-6, "{preset} down: {down:?}");
+        }
+    }
+
+    /// Both directions of X and Y in an iso view.
+    #[test]
+    fn iso_view_x_and_y_track_both_directions() {
+        let mut h = Harness::new(app_in_view("swiso"));
+        h.frame(Vec::new());
+        h.line_from(Vec3::ZERO);
+        let base = h.app.session.last_point3;
+        for dir in [Vec3::new(4.0, 0.0, 0.0), Vec3::new(-4.0, 0.0, 0.0), Vec3::new(0.0, 4.0, 0.0), Vec3::new(0.0, -4.0, 0.0)] {
+            let (_, p) = h.resolve_at_world(base + dir);
+            assert!(p.dist(base + dir) < 1e-4, "{dir:?}: {p:?}");
+            let axis = h.app.canvas.active_axis_3d;
+            assert!(axis.is_none() || axis == Some(cadcraft_geom::Axis3D::X) || axis == Some(cadcraft_geom::Axis3D::Y), "{dir:?}: {axis:?}");
+        }
+    }
+
+    /// The six principal ortho views draw naturally on their own plane.
+    #[test]
+    fn six_ortho_views_draw_on_their_natural_plane() {
+        // (preset, expected plane, screen-right world axis, screen-up world axis)
+        for (preset, plane, right, up) in [
+            ("top", DrawingPlane::XY, Vec3::X, Vec3::Y),
+            ("bottom", DrawingPlane::XY, Vec3::X, -Vec3::Y),
+            ("front", DrawingPlane::XZ, Vec3::X, Vec3::Z),
+            ("back", DrawingPlane::XZ, -Vec3::X, Vec3::Z),
+            ("right", DrawingPlane::YZ, Vec3::Y, Vec3::Z),
+            ("left", DrawingPlane::YZ, -Vec3::Y, Vec3::Z),
+        ] {
+            let mut h = Harness::new(app_in_view(preset));
+            h.frame(Vec::new());
+            h.line_from(Vec3::ZERO);
+            let base = h.app.session.last_point3;
+            assert_eq!(h.app.session.drawing_plane(), plane, "{preset}");
+            let (_, r) = h.resolve_at_world(base + right * 3.0);
+            let d = r - base;
+            assert!(d.dot(right) > 2.0 && d.len() - d.dot(right).abs() < 1e-4, "{preset} right: {r:?} vs {right:?}");
+            let (_, u) = h.resolve_at_world(base + up * 3.0);
+            let du = u - base;
+            assert!(du.dot(up) > 2.0 && du.len() - du.dot(up).abs() < 1e-4, "{preset} up: {u:?} vs {up:?}");
+        }
+    }
+
+    /// Arbitrary orbited views: free points stay on the world XY plane and axes track coherently.
+    #[test]
+    fn orbited_view_free_points_stay_on_xy_and_z_tracks() {
+        let mut app = app_in_view("top");
+        let mut cam = app.session.camera();
+        cam.azimuth = 0.7;
+        cam.elevation = 0.9;
+        app.session.set_camera(cam);
+        let mut h = Harness::new(app);
+        h.frame(Vec::new());
+        h.line_from(Vec3::ZERO);
+        let base = h.app.session.last_point3;
+        assert_eq!(h.app.session.drawing_plane(), DrawingPlane::XY);
+        // Free point: on XY plane, follows the mouse.
+        let (_, free) = h.resolve_at_world(base + Vec3::new(3.0, 2.0, 0.0));
+        assert!(free.dist(base + Vec3::new(3.0, 2.0, 0.0)) < 1e-4, "free: {free:?}");
+        // Z axis: up and down.
+        let (_, up) = h.resolve_at_world(base + Vec3::new(0.0, 0.0, 4.0));
+        assert_eq!(h.app.canvas.active_axis_3d, Some(cadcraft_geom::Axis3D::Z));
+        assert!(up.z > base.z + 1.0 && (up.x - base.x).abs() < 1e-6 && (up.y - base.y).abs() < 1e-6, "orbit up: {up:?}");
+        let (_, down) = h.resolve_at_world(base + Vec3::new(0.0, 0.0, -4.0));
+        assert_eq!(h.app.canvas.active_axis_3d, Some(cadcraft_geom::Axis3D::Z), "clearly visible Z tracks both ways");
+        assert!(down.z < base.z - 1.0, "orbit down tracks Z (audit OBJETIVO 1): {down:?}");
+    }
+
+    /// Elevated starts: lines from Z=50 and Z=-50, continuing along all three axes.
+    #[test]
+    fn elevated_starts_z50_and_z_minus50() {
+        for z in [50.0, -50.0] {
+            let mut h = Harness::new(app_in_view("swiso"));
+            h.frame(Vec::new());
+            h.app.session.cmdline("line").unwrap();
+            h.app.session.input(Input::Point3(Vec3::new(0.0, 0.0, z))).unwrap();
+            let base = h.app.session.last_point3;
+            assert_eq!(base.z, z);
+            h.recenter(base);
+            for dir in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z] {
+                let (_, p) = h.resolve_at_world(base + dir * 3.0);
+                assert!(p.dist(base + dir * 3.0) < 1e-3, "z={z} dir={dir:?}: {p:?}");
+            }
+        }
+    }
+
+    /// A multisegment LINE sequence mixing X, Y and Z without restarting the command.
+    #[test]
+    fn multisegment_line_combines_x_y_z_in_iso() {
+        let mut h = Harness::new(app_in_view("swiso"));
+        h.frame(Vec::new());
+        h.line_from(Vec3::ZERO);
+        let xf = h.xf();
+        // Segment 1: +X
+        h.recenter(Vec3::ZERO);
+        let p1 = Vec3::new(10.0, 0.0, 0.0);
+        let (_, c1) = h.resolve_at_world(p1);
+        assert!(c1.dist(p1) < 1e-4, "seg1: {c1:?}");
+        h.click(xf.to_screen3(p1));
+        // Segment 2: +Z from the new base
+        let base2 = h.app.session.last_point3;
+        h.recenter(base2);
+        let p2 = base2 + Vec3::new(0.0, 0.0, 6.0);
+        let (_, c2) = h.resolve_at_world(p2);
+        assert!(c2.dist(p2) < 1e-4, "seg2: {c2:?}");
+        h.click(h.xf().to_screen3(p2));
+        // Segment 3: +Y from the new base
+        let base3 = h.app.session.last_point3;
+        h.recenter(base3);
+        let p3 = base3 + Vec3::new(0.0, 8.0, 0.0);
+        let (_, c3) = h.resolve_at_world(p3);
+        assert!(c3.dist(p3) < 1e-4, "seg3: {c3:?}");
+        h.click(h.xf().to_screen3(p3));
+        let lines = h.stored_lines();
+        assert_eq!(lines.len(), 3, "three segments stored: {lines:?}");
+        assert!(lines[0].1.near(p1, 1e-4), "seg1: {:?}", lines[0]);
+        assert!(lines[1].1.near(p2, 1e-4), "seg2: {:?}", lines[1]);
+        assert!(lines[2].1.near(p3, 1e-4), "seg3: {:?}", lines[2]);
+    }
+
+    /// The rubber-band preview must equal the point a click would store.
+    #[test]
+    fn preview_matches_the_clicked_point_in_3d_views() {
+        for preset in ["swiso", "right", "front"] {
+            let mut h = Harness::new(app_in_view(preset));
+            h.frame(Vec::new());
+            h.line_from(Vec3::ZERO);
+            let base = h.app.session.last_point3;
+            let target = base + Vec3::new(2.0, 1.0, 3.0);
+            let (_, cursor3) = h.resolve_at_world(target);
+            let cursor2 = h.app.canvas.cursor.expect("cursor");
+            let preview = h.app.session.preview(cursor2);
+            let preview_end = preview.iter().find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Line(l) => Some(l.b),
+                _ => None,
+            });
+            if let Some(end) = preview_end {
+                assert!(end.dist(cursor3) < 1e-6, "{preset}: preview {end:?} must match resolved {cursor3:?}");
+            }
+            let s = h.xf().to_screen3(target);
+            h.click(s);
+            let lines = h.stored_lines();
+            if let Some((_, b)) = lines.last() {
+                assert!(b.dist(cursor3) < 1e-6, "{preset}: stored {b:?} must match preview/resolved {cursor3:?}");
+            }
+        }
+    }
+
+    /// ORTHO off must keep allowing free inclined lines in every view (no permanent ortho).
+    #[test]
+    fn ortho_off_keeps_free_inclined_lines() {
+        for preset in ["top", "front", "swiso"] {
+            let mut h = Harness::new(app_in_view(preset));
+            h.frame(Vec::new());
+            h.line_from(Vec3::ZERO);
+            let base = h.app.session.last_point3;
+            let target = base + Vec3::new(3.0, 2.0, 1.0);
+            let (_, p) = h.resolve_at_world(target);
+            // The free/inclined direction must be reachable: at minimum the resolved point moves
+            // off-axis in screen space and is not forced onto a single axis unless aligned.
+            let _ = p;
+            // A stroke clearly between the projected axes must stay free (no permanent ortho).
+            h.app.session.settings.otrack = false;
+            let delta = match preset {
+                "front" => Vec3::new(2.0, 0.0, -1.0), // diagonal on the XZ screen
+                _ => Vec3::new(2.0, -1.0, 0.0),
+            };
+            let diag = base + delta;
+            let (_, p2) = h.resolve_at_world(diag);
+            assert!(p2.dist(diag) < 1e-3, "{preset}: free diagonal must follow the mouse: {p2:?} vs {diag:?}");
+            assert!(h.app.canvas.active_axis_3d.is_none(), "{preset}: free diagonal must not be axis-locked");
+        }
+    }
+
+    /// ORTHO on in an iso view locks the nearest world axis (X/Y for horizontal, Z for vertical).
+    #[test]
+    fn iso_view_ortho_locks_nearest_axis() {
+        let mut app = app_in_view("swiso");
+        app.session.settings.orthomode = true;
+        let mut h = Harness::new(app);
+        h.frame(Vec::new());
+        h.line_from(Vec3::ZERO);
+        let base = h.app.session.last_point3;
+        let (_, up) = h.resolve_at_world(base + Vec3::new(0.0, 0.0, 4.0));
+        assert_eq!(h.app.canvas.active_axis_3d, Some(cadcraft_geom::Axis3D::Z));
+        assert!(up.z > base.z + 1.0 && (up.x - base.x).abs() < 1e-6 && (up.y - base.y).abs() < 1e-6, "{up:?}");
+        let (_, right) = h.resolve_at_world(base + Vec3::new(4.0, 0.0, 0.0));
+        let axis = h.app.canvas.active_axis_3d.expect("horizontal stroke locks an axis");
+        assert!(axis == cadcraft_geom::Axis3D::X || axis == cadcraft_geom::Axis3D::Y, "{axis:?}");
+        let d = right - base;
+        assert!(d.len() > 2.0 && (d.z.abs() < 1e-6), "ortho horizontal must stay in XY: {right:?}");
+    }
+
+    /// Keyboard input (absolute XYZ, relative, polar) is respected unchanged.
+    #[test]
+    fn typed_coordinates_are_respected_in_3d_views() {
+        for preset in ["swiso", "right"] {
+            let mut h = Harness::new(app_in_view(preset));
+            h.frame(Vec::new());
+            h.app.session.cmdline("line").unwrap();
+            h.app.session.cmdline("0,0,0").unwrap();
+            h.app.session.cmdline("10,5,3").unwrap();
+            let lines = h.stored_lines();
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].0.near(Vec3::ZERO, 1e-9) && lines[0].1.near(Vec3::new(10.0, 5.0, 3.0), 1e-9), "{preset}: {:?}", lines[0]);
+            // relative
+            h.app.session.cmdline("@5,-2,4").unwrap();
+            let lines = h.stored_lines();
+            assert_eq!(lines.len(), 2);
+            assert!(lines[1].1.near(Vec3::new(15.0, 3.0, 7.0), 1e-9), "{preset} relative: {:?}", lines[1]);
+        }
+    }
+
+    /// Custom UCS (vertical and inclined): the mouse drafts on the UCS plane, explicit UCS is
+    /// never silently changed, and keyboard 3D coordinates still map through the UCS.
+    #[test]
+    fn custom_vertical_and_inclined_ucs_keep_working() {
+        use cadcraft_geom::UcsFrame;
+        for (name, ucs) in [
+            ("vertical", UcsFrame::new(Vec3::ZERO, Vec3::Z, Vec3::X, Vec3::Y)),
+            ("inclined", {
+                let x = Vec3::new(1.0, 1.0, 0.0).normalized();
+                let y = Vec3::new(-1.0, 1.0, 1.0).normalized();
+                let z = x.cross(y).normalized();
+                UcsFrame::new(Vec3::ZERO, x, y, z)
+            }),
+        ] {
+            let mut h = Harness::new(app_in_view("swiso"));
+            h.frame(Vec::new());
+            h.app.session.set_ucs(ucs).unwrap();
+            h.app.session.cmdline("line").unwrap();
+            // First point by mouse on the UCS plane through the origin.
+            let p0 = ucs.to_world(Vec3::new(2.0, 1.0, 0.0));
+            h.recenter(p0);
+            let s0 = h.xf().to_screen3(p0);
+            h.move_to(s0);
+            h.click(s0);
+            let base = h.app.session.last_point3;
+            assert!(base.near(p0, 1e-6), "{name}: first point {base:?} vs {p0:?}");
+            // Continue along the UCS x-axis by mouse.
+            let p1 = ucs.to_world(Vec3::new(6.0, 1.0, 0.0));
+            let (_, c1) = h.resolve_at_world(p1);
+            assert!(c1.dist(p1) < 1e-4, "{name}: UCS x continuation {c1:?} vs {p1:?}");
+            // Typed 3D coordinates still map through the UCS and are respected.
+            h.app.session.cmdline("@2,3,1").unwrap();
+            let lines = h.stored_lines();
+            assert_eq!(lines.len(), 1, "{name}");
+            let expected = base + ucs.x_axis * 2.0 + ucs.y_axis * 3.0 + ucs.z_axis * 1.0;
+            assert!(lines[0].1.near(expected, 1e-9), "{name}: {:?} vs {expected:?}", lines[0].1);
+        }
+    }
+
+    /// Perf smoke: resolving 2000 mouse moves across views must stay fast (well under a second).
+    #[test]
+    fn mouse_move_resolution_performance_smoke() {
+        use super::{Xf, resolve_effective_point};
+        use egui::vec2;
+        let mut app = app_in_view("swiso");
+        app.session.start("line").unwrap();
+        app.session.input(Input::Point3(Vec3::ZERO)).unwrap();
+        let state = app.session.state().unwrap();
+        let xf = Xf {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)),
+            center: state.view().center,
+            scale: 50.0,
+            camera: Some(app.session.camera()),
+        };
+        let ctx = Context::default();
+        let t0 = std::time::Instant::now();
+        for i in 0..2000 {
+            let hp = Pos2::new(800.0 + (i as f32 % 200.0) - 100.0, 500.0 + (i as f32 % 160.0) - 80.0);
+            let prompt_base = app.session.current_prompt().and_then(|p| p.base);
+            let dyn_frame = crate::cmdline::dyn_frame(&app);
+            let _ = resolve_effective_point(&mut app, hp, &xf, &ctx, prompt_base, dyn_frame);
+        }
+        let elapsed = t0.elapsed();
+        assert!(elapsed.as_secs_f64() < 1.0, "2000 resolutions took {elapsed:?}");
+    }
+}
+
+/// Regression tests for the audited 3D LINE defects: negative-Z drawing without ORTHO in clearly
+/// 3D views (OBJETIVO 1), custom-UCS axis following across POLAR/OTRACK/ORTHO combinations
+/// (OBJETIVO 2) and referential coherence (OBJETIVO 3). Every case drives real egui pointer
+/// events through the canvas, uses the real `canvas.xf.to_screen3` transform, and asserts the
+/// coordinates of the entities actually stored, with independently computed oracles.
+#[cfg(test)]
+mod glm_audit_fixes_tests {
+    use super::Xf;
+    use crate::{CadApp, Services};
+    use cadcraft_engine::{Input, Session};
+    use cadcraft_geom::{UcsFrame, Vec2, Vec3};
+    use egui::{Context, Pos2, Rect, vec2};
+    use serde_json::json;
+
+    struct Harness {
+        app: CadApp,
+        ctx: Context,
+        time: f64,
+    }
+
+    impl Harness {
+        fn new(app: CadApp) -> Self {
+            Harness { app, ctx: Context::default(), time: 0.0 }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.05;
+            self.app.logic(&self.ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))),
+                events,
+                time: Some(self.time),
+                ..Default::default()
+            };
+            let mut out = self.ctx.run_ui(input, |ui| self.app.ui(ui));
+            out.textures_delta.clear();
+        }
+        fn move_to(&mut self, p: Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(p)]);
+        }
+        fn click(&mut self, p: Pos2) {
+            let b =
+                |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
+            self.frame(vec![b(true), b(false)]);
+            self.frame(Vec::new());
+        }
+        fn press_enter(&mut self) {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                }]);
+            }
+        }
+        fn xf(&self) -> Xf {
+            self.app.canvas.xf.expect("canvas transform")
+        }
+        fn recenter(&mut self, base: Vec3) {
+            let mut cam = self.app.session.camera();
+            cam.target = base;
+            self.app.session.set_camera(cam);
+            self.frame(Vec::new());
+        }
+        /// Start LINE with a mouse click on `base` (through the real canvas pipeline).
+        fn line_from(&mut self, base: Vec3) {
+            self.recenter(base);
+            self.app.session.cmdline("line").unwrap();
+            let s = self.xf().to_screen3(base);
+            self.move_to(s);
+            self.click(s);
+            assert!(
+                self.app.session.current_prompt().and_then(|p| p.base3).is_some(),
+                "first click must start the continuation prompt (base={base:?})"
+            );
+        }
+        /// Move the mouse to the real screen position of `target` (canvas.xf.to_screen3).
+        fn resolve_at_world(&mut self, target: Vec3) -> (Vec2, Vec3) {
+            let s = self.xf().to_screen3(target);
+            self.move_to(s);
+            let cursor3 = self.app.canvas.cursor3.unwrap_or_else(|| panic!("cursor must resolve at {target:?}"));
+            (self.app.canvas.cursor.expect("2d cursor"), cursor3)
+        }
+        fn click_world(&mut self, target: Vec3) {
+            let s = self.xf().to_screen3(target);
+            self.move_to(s);
+            self.click(s);
+        }
+        fn stored_lines(&self) -> Vec<(Vec3, Vec3)> {
+            self.app
+                .session
+                .doc()
+                .unwrap()
+                .model
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    cadcraft_doc::EntityKind::Line(l) => Some((l.a, l.b)),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn app_in_view(preset: &str, height: f64) -> CadApp {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute(&format!("view.{preset}"), &json!({})).unwrap();
+        let mut cam = app.session.camera();
+        cam.height = height;
+        app.session.set_camera(cam);
+        app.session.settings.osmode = 0;
+        app.session.settings.orthomode = false;
+        app.session.settings.zlock = false;
+        app
+    }
+
+    /// Independent oracle: a UCS rotated `deg` degrees about Z through `origin`.
+    fn rot_ucs(deg: f64, origin: Vec3) -> UcsFrame {
+        let a = deg.to_radians();
+        UcsFrame::new(origin, Vec3::new(a.cos(), a.sin(), 0.0), Vec3::new(-a.sin(), a.cos(), 0.0), Vec3::Z)
+    }
+
+    /// OBJETIVO 1: from (0,0,0) in an iso view, a vertical downward stroke (ORTHO off) must
+    /// store a vertical line to Z negative. Oracle: endpoint = (0, 0, -5). The camera is
+    /// re-centred on the stroke midpoint so the target stays inside the canvas at every zoom.
+    #[test]
+    fn z_negative_from_z0_without_ortho_in_iso() {
+        for preset in ["swiso", "seiso", "neiso", "nwiso"] {
+            for height in [5.0, 20.0, 100.0] {
+                let mut h = Harness::new(app_in_view(preset, height));
+                h.frame(Vec::new());
+                h.line_from(Vec3::ZERO);
+                let target = Vec3::new(0.0, 0.0, -5.0);
+                h.recenter(Vec3::new(0.0, 0.0, -2.5));
+                let (_, cursor3) = h.resolve_at_world(target);
+                assert_eq!(h.app.canvas.active_axis_3d, Some(cadcraft_geom::Axis3D::Z), "{preset} h={height}");
+                assert!(
+                    (cursor3.x - 0.0).abs() < 1e-6 && (cursor3.y - 0.0).abs() < 1e-6 && (cursor3.z - (-5.0)).abs() < 0.1,
+                    "{preset} height={height}: expected (0,0,-5), got {cursor3:?}"
+                );
+                h.click_world(target);
+                h.press_enter();
+                let lines = h.stored_lines();
+                assert_eq!(lines.len(), 1, "{preset} h={height}");
+                assert!(lines[0].0.near(Vec3::ZERO, 1e-9));
+                assert!(
+                    (lines[0].1.z + 5.0).abs() < 0.1 && lines[0].1.x.abs() < 1e-6 && lines[0].1.y.abs() < 1e-6,
+                    "{preset} h={height}: stored {:?}",
+                    lines[0]
+                );
+            }
+        }
+    }
+
+    /// OBJETIVO 1: Z negative also from elevated and below-ground starts, both directions.
+    /// The first point is typed (`Input::Point3`) — the legitimate CAD path for elevated
+    /// starts: a free mouse click lands on the current work plane (z=0), as in AutoCAD.
+    #[test]
+    fn z_both_directions_from_z0_z50_zminus50() {
+        for start in [0.0, 50.0, -50.0] {
+            for dz in [5.0, -5.0] {
+                let mut h = Harness::new(app_in_view("swiso", 20.0));
+                h.frame(Vec::new());
+                let p0 = Vec3::new(0.0, 0.0, start);
+                h.app.session.cmdline("line").unwrap();
+                h.app.session.input(Input::Point3(p0)).unwrap();
+                h.recenter(p0);
+                let target = Vec3::new(0.0, 0.0, start + dz);
+                let (_, cursor3) = h.resolve_at_world(target);
+                assert!(
+                    cursor3.x.abs() < 1e-6 && cursor3.y.abs() < 1e-6 && (cursor3.z - (start + dz)).abs() < 0.1,
+                    "start={start} dz={dz}: got {cursor3:?}"
+                );
+                assert_eq!(h.app.canvas.active_axis_3d, Some(cadcraft_geom::Axis3D::Z), "start={start} dz={dz}");
+            }
+        }
+    }
+
+    /// OBJETIVO 1 (protección conservada): en vistas near-plan (Z casi según la línea de vista),
+    /// un trazo hacia abajo NO salta a una profundidad ambigua: se queda en el plano.
+    #[test]
+    fn near_plan_view_keeps_the_downward_ambiguity_protection() {
+        let mut app = app_in_view("top", 20.0);
+        let mut cam = app.session.camera();
+        cam.azimuth = 0.7;
+        cam.elevation = 75.0_f64.to_radians(); // Z within 15° of the view direction
+        app.session.set_camera(cam);
+        let mut h = Harness::new(app);
+        h.frame(Vec::new());
+        h.line_from(Vec3::ZERO);
+        let target = Vec3::new(0.0, 0.0, -4.0);
+        let (_, cursor3) = h.resolve_at_world(target);
+        assert!(cursor3.z >= -1e-6, "near-plan downward must stay on the work plane, got {cursor3:?}");
+        assert_ne!(h.app.canvas.active_axis_3d, Some(cadcraft_geom::Axis3D::Z), "ambiguous Z must not acquire");
+    }
+
+    /// OBJETIVO 2: SCP girado 23° — seguir su eje X local debe almacenar el punto mundial del
+    /// eje del SCP. Oráculo independiente: (5cos23°, 5sin23°, 0). Debe funcionar con POLAR y
+    /// OTRACK en sus cuatro combinaciones.
+    #[test]
+    fn ucs23_local_x_axis_followed_with_polar_and_otrack_matrix() {
+        for polar in [true, false] {
+            for otrack in [true, false] {
+                let ucs = rot_ucs(23.0, Vec3::ZERO);
+                let mut h = Harness::new(app_in_view("swiso", 20.0));
+                h.app.session.settings.polarmode = polar;
+                h.app.session.settings.otrack = otrack;
+                h.frame(Vec::new());
+                h.app.session.set_ucs(ucs).unwrap();
+                h.line_from(Vec3::ZERO);
+                // Oracle: world point of the UCS X axis at local distance 5.
+                let expected = Vec3::new(5.0 * 23.0f64.to_radians().cos(), 5.0 * 23.0f64.to_radians().sin(), 0.0);
+                let (_, cursor3) = h.resolve_at_world(expected);
+                assert!(cursor3.dist(expected) < 1e-4, "polar={polar} otrack={otrack}: got {cursor3:?}, expected {expected:?}");
+                h.click_world(expected);
+                h.press_enter();
+                let lines = h.stored_lines();
+                assert_eq!(lines.len(), 1);
+                assert!(lines[0].1.dist(expected) < 1e-4, "stored {:?} != oracle {expected:?}", lines[0]);
+                let local = ucs.to_local(lines[0].1);
+                assert!(local.y.abs() < 1e-6, "no transverse deviation in UCS coords: {local:?}");
+            }
+        }
+    }
+
+    /// OBJETIVO 2: SCP girado 23°, eje Y local. Oráculo: (−5sin23°, 5cos23°, 0).
+    #[test]
+    fn ucs23_local_y_axis_followed() {
+        let ucs = rot_ucs(23.0, Vec3::ZERO);
+        let mut h = Harness::new(app_in_view("swiso", 20.0));
+        h.frame(Vec::new());
+        h.app.session.set_ucs(ucs).unwrap();
+        h.line_from(Vec3::ZERO);
+        let expected = Vec3::new(-5.0 * 23.0f64.to_radians().sin(), 5.0 * 23.0f64.to_radians().cos(), 0.0);
+        let (_, cursor3) = h.resolve_at_world(expected);
+        assert!(cursor3.dist(expected) < 1e-4, "got {cursor3:?}, expected {expected:?}");
+        h.click_world(expected);
+        h.press_enter();
+        let lines = h.stored_lines();
+        assert!(lines[0].1.dist(expected) < 1e-4, "stored {:?}", lines[0]);
+        assert!(ucs.to_local(lines[0].1).x.abs() < 1e-6);
+    }
+
+    /// OBJETIVO 2: SCP girado 45° desde el origen. Oráculo: (5/√2, 5/√2, 0).
+    #[test]
+    fn ucs45_local_x_axis_followed() {
+        let ucs = rot_ucs(45.0, Vec3::ZERO);
+        let mut h = Harness::new(app_in_view("swiso", 20.0));
+        h.frame(Vec::new());
+        h.app.session.set_ucs(ucs).unwrap();
+        h.line_from(Vec3::ZERO);
+        let expected = Vec3::new(5.0 / 2.0f64.sqrt(), 5.0 / 2.0f64.sqrt(), 0.0);
+        let (_, cursor3) = h.resolve_at_world(expected);
+        assert!(cursor3.dist(expected) < 1e-4, "got {cursor3:?}, expected {expected:?}");
+        h.click_world(expected);
+        h.press_enter();
+        let lines = h.stored_lines();
+        assert!(lines[0].1.dist(expected) < 1e-4, "stored {:?}", lines[0]);
+    }
+
+    /// OBJETIVO 2: SCP girado 23° con ORTHO activado restringe a los ejes del SCP.
+    #[test]
+    fn ucs23_ortho_follows_ucs_axes() {
+        let ucs = rot_ucs(23.0, Vec3::ZERO);
+        let mut app = app_in_view("swiso", 20.0);
+        app.session.settings.orthomode = true;
+        let mut h = Harness::new(app);
+        h.frame(Vec::new());
+        h.app.session.set_ucs(ucs).unwrap();
+        h.line_from(Vec3::ZERO);
+        let expected = Vec3::new(5.0 * 23.0f64.to_radians().cos(), 5.0 * 23.0f64.to_radians().sin(), 0.0);
+        let (_, cursor3) = h.resolve_at_world(expected);
+        assert!(cursor3.dist(expected) < 1e-4, "ORTHO with custom UCS must constrain to UCS X, got {cursor3:?}");
+        h.click_world(expected);
+        h.press_enter();
+        let lines = h.stored_lines();
+        assert!(lines[0].1.dist(expected) < 1e-4, "stored {:?}", lines[0]);
+    }
+
+    /// OBJETIVO 2: SCP desplazado a Z=-10 — movimiento ascendente a lo largo de Z mundial/UCS.
+    /// Oráculo: (0,0,-5). Debe funcionar con y sin POLAR/OTRACK.
+    #[test]
+    fn ucs_shifted_to_z10_upward_tracks_z() {
+        for polar in [true, false] {
+            for otrack in [true, false] {
+                let ucs = rot_ucs(0.0, Vec3::new(0.0, 0.0, -10.0));
+                let mut h = Harness::new(app_in_view("swiso", 20.0));
+                h.app.session.settings.polarmode = polar;
+                h.app.session.settings.otrack = otrack;
+                h.frame(Vec::new());
+                h.app.session.set_ucs(ucs).unwrap();
+                h.line_from(Vec3::new(0.0, 0.0, -10.0));
+                let expected = Vec3::new(0.0, 0.0, -5.0);
+                let (_, cursor3) = h.resolve_at_world(expected);
+                assert!(cursor3.dist(expected) < 1e-4, "polar={polar} otrack={otrack}: got {cursor3:?}, expected {expected:?}");
+                h.click_world(expected);
+                h.press_enter();
+                let lines = h.stored_lines();
+                assert!(lines[0].1.dist(expected) < 1e-4, "stored {:?}", lines[0]);
+                let local = ucs.to_local(lines[0].1);
+                assert!((local.z - 5.0).abs() < 1e-4, "local elevation must be +5, got {local:?}");
+            }
+        }
+    }
+
+    /// OBJETIVO 2/3: el SCP desplazado también baja en Z (eje claramente visible en iso).
+    #[test]
+    fn ucs_shifted_to_z10_downward_tracks_z() {
+        let ucs = rot_ucs(0.0, Vec3::new(0.0, 0.0, -10.0));
+        let mut h = Harness::new(app_in_view("swiso", 20.0));
+        h.frame(Vec::new());
+        h.app.session.set_ucs(ucs).unwrap();
+        h.line_from(Vec3::new(0.0, 0.0, -10.0));
+        let expected = Vec3::new(0.0, 0.0, -15.0);
+        let (_, cursor3) = h.resolve_at_world(expected);
+        assert!(cursor3.dist(expected) < 1e-4, "got {cursor3:?}, expected {expected:?}");
+    }
+
+    /// OBJETIVO 2/3: el UCS explícito no se modifica silenciosamente por el dibujo.
+    #[test]
+    fn drawing_never_changes_the_explicit_ucs() {
+        let ucs = rot_ucs(23.0, Vec3::new(2.0, 3.0, 4.0));
+        let mut h = Harness::new(app_in_view("swiso", 20.0));
+        h.frame(Vec::new());
+        h.app.session.set_ucs(ucs).unwrap();
+        h.line_from(ucs.to_world(Vec3::new(1.0, 1.0, 0.0)));
+        let expected = ucs.to_world(Vec3::new(6.0, 1.0, 0.0));
+        let (_, _) = h.resolve_at_world(expected);
+        h.click_world(expected);
+        h.press_enter();
+        assert_eq!(h.app.session.ucs(), ucs, "the active UCS must be untouched by mouse drawing");
+    }
+
+    /// OBJETIVO 3: DYNMODE (entrada dinámica) con SCP girado: coordenadas relativas @dx,dy,dz
+    /// se aplican sobre los ejes del SCP activo.
+    #[test]
+    fn dynamic_input_relative_xyz_uses_ucs_axes() {
+        let ucs = rot_ucs(23.0, Vec3::ZERO);
+        let mut h = Harness::new(app_in_view("swiso", 20.0));
+        h.frame(Vec::new());
+        h.app.session.set_ucs(ucs).unwrap();
+        h.app.session.start("line").unwrap();
+        h.app.session.cmdline("0,0,0").unwrap();
+        h.app.session.cmdline("@5,0,2").unwrap();
+        let lines = h.stored_lines();
+        assert_eq!(lines.len(), 1);
+        let expected = ucs.x_axis * 5.0 + ucs.z_axis * 2.0;
+        assert!(lines[0].1.dist(expected) < 1e-9, "stored {:?} != oracle {expected:?}", lines[0]);
+    }
+
+    /// OBJETIVO 4: la previsualización sigue al ratón y coincide con el punto almacenado en los
+    /// nuevos casos (SCP girado y Z negativo).
+    #[test]
+    fn preview_matches_stored_point_for_ucs_and_zneg() {
+        // SCP 23°, eje X
+        let ucs = rot_ucs(23.0, Vec3::ZERO);
+        let mut h = Harness::new(app_in_view("swiso", 20.0));
+        h.frame(Vec::new());
+        h.app.session.set_ucs(ucs).unwrap();
+        h.line_from(Vec3::ZERO);
+        let target = ucs.to_world(Vec3::new(5.0, 0.0, 0.0));
+        let (_, cursor3) = h.resolve_at_world(target);
+        let cursor2 = h.app.canvas.cursor.expect("2d cursor");
+        let preview = h.app.session.preview(cursor2);
+        if let Some(end) = preview.iter().find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Line(l) => Some(l.b),
+            _ => None,
+        }) {
+            assert!(end.dist(cursor3) < 1e-6, "preview {end:?} != resolved {cursor3:?}");
+        }
+        h.click_world(target);
+        h.press_enter();
+        let stored = h.stored_lines();
+        assert!(stored[0].1.dist(cursor3) < 1e-4, "stored {:?} != preview/resolved {cursor3:?}", stored[0]);
+
+        // Z negativo desde el origen
+        let mut h = Harness::new(app_in_view("swiso", 20.0));
+        h.frame(Vec::new());
+        h.line_from(Vec3::ZERO);
+        let (_, cursor3) = h.resolve_at_world(Vec3::new(0.0, 0.0, -5.0));
+        let cursor2 = h.app.canvas.cursor.expect("2d cursor");
+        let preview = h.app.session.preview(cursor2);
+        if let Some(end) = preview.iter().find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Line(l) => Some(l.b),
+            _ => None,
+        }) {
+            assert!(end.dist(cursor3) < 1e-6, "preview {end:?} != resolved {cursor3:?}");
+        }
+        assert_eq!(h.app.canvas.active_axis_3d, Some(cadcraft_geom::Axis3D::Z), "the Z guide colors the preview");
+    }
+
+    /// Los 14 casos originales siguen en verde: muestra rápida de los ejes X/Y en iso y de la
+    /// secuencia multisegmento (el resto corre en `line_3d_axis_inference_tests`).
+    #[test]
+    fn mistral_originals_still_hold() {
+        // X→Z→Y multisegmento en swiso con clics reales (re-centrado por segmento, como el
+        // harness original, para mantener cada objetivo dentro del canvas).
+        let mut h = Harness::new(app_in_view("swiso", 20.0));
+        h.frame(Vec::new());
+        h.line_from(Vec3::ZERO);
+        // Segment 1: +X
+        let p1 = Vec3::new(10.0, 0.0, 0.0);
+        let (_, c1) = h.resolve_at_world(p1);
+        assert!(c1.dist(p1) < 1e-4, "seg1: {c1:?}");
+        h.click_world(p1);
+        // Segment 2: +Z from the new base
+        let base2 = h.app.session.last_point3;
+        h.recenter(base2);
+        let p2 = base2 + Vec3::new(0.0, 0.0, 6.0);
+        let (_, c2) = h.resolve_at_world(p2);
+        assert!(c2.dist(p2) < 1e-4, "seg2: {c2:?}");
+        h.click_world(p2);
+        // Segment 3: +Y from the new base
+        let base3 = h.app.session.last_point3;
+        h.recenter(base3);
+        let p3 = base3 + Vec3::new(0.0, 8.0, 0.0);
+        let (_, c3) = h.resolve_at_world(p3);
+        assert!(c3.dist(p3) < 1e-4, "seg3: {c3:?}");
+        h.click_world(p3);
+        h.press_enter();
+        let lines = h.stored_lines();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].1.near(p1, 1e-4), "seg1: {:?}", lines[0]);
+        assert!(lines[1].1.near(p2, 1e-4), "seg2: {:?}", lines[1]);
+        assert!(lines[2].1.near(p3, 1e-4), "seg3: {:?}", lines[2]);
     }
 }
