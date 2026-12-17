@@ -154,6 +154,7 @@ mod stretch_select;
 mod table_formulas;
 mod table_styles;
 mod temp_tracking;
+mod template_and_mcp_parity;
 mod text_commands;
 mod text_left_justify;
 mod tolerance;
