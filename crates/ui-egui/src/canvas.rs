@@ -2957,11 +2957,7 @@ fn soft_axis_track(
         // orbit) both directions are offered, so a line can leave the work plane downwards too.
         // `coordinate` and `base.dot(direction)` are both world coordinates along the axis: no
         // local/world elevation mixing.
-        let z_down_ambiguous_cos = if previous == Some(cadcraft_geom::Axis3D::Z) {
-            Z_DOWN_EXIT_AMBIGUOUS_COS
-        } else {
-            Z_DOWN_ENTER_AMBIGUOUS_COS
-        };
+        let z_down_ambiguous_cos = if previous == Some(cadcraft_geom::Axis3D::Z) { Z_DOWN_EXIT_AMBIGUOUS_COS } else { Z_DOWN_ENTER_AMBIGUOUS_COS };
         if axis == cadcraft_geom::Axis3D::Z && direction.dot(view).abs() >= z_down_ambiguous_cos && coordinate < base.dot(direction) - 1e-6 {
             continue;
         }
