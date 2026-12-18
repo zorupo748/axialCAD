@@ -588,7 +588,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         "ui.toggle.historybar" => {
             app.ui.show_history_bar = !app.ui.show_history_bar;
             if !app.ui.show_history_bar {
-                app.history_ui.selected = None;
+                app.history_ui.clear();
             }
             Ok(serde_json::json!({ "show": app.ui.show_history_bar }))
         }

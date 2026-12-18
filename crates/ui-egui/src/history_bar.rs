@@ -4,9 +4,15 @@
 //! every chip is a recorded document operation (creation, solids, booleans, transforms, property
 //! and layer changes, renames, visibility), never a decorative list rebuilt from the entities.
 //! The bar renders only the chips inside the scroll viewport, so its per-frame cost is
-//! proportional to what is visible, not to the number of recorded operations. Clicking a chip
-//! opens its details and can locate or select the affected entities that still exist.
+//! proportional to what is visible, not to the number of recorded operations.
+//!
+//! The open details are tied to the document they were opened in ([`HistorySelection::doc_uid`],
+//! the stable `DocState::uid`): switching or closing the document cancels them, and executing
+//! Locate/Select re-verifies the identity, so an operation of document A can never act on
+//! document B even when handles collide. The details follow the log live (undo/redo state,
+//! redo-branch truncation) through a revision-keyed cache, never a permanent static copy.
 
+use cadcraft_doc::Handle;
 use cadcraft_engine::history::HistoryEntry;
 
 use crate::{
@@ -19,11 +25,55 @@ const CHIP_H: f32 = 22.0;
 const CHIP_GAP: f32 = 4.0;
 const BAR_H: f32 = 30.0;
 
-/// Runtime (non-persisted) state of the history bar: the entry whose details are open. A copy is
-/// kept so the details popup never scans the whole log on a frame.
-#[derive(Clone, Debug, Default)]
+/// Which operation's details are open: the document that owns it (stable session `uid`, never a
+/// tab index, path or handle set) and the operation's stable sequence number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistorySelection {
+    pub doc_uid: u64,
+    pub seq: u64,
+}
+
+/// The actions the details window offers on the affected entities that still exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryAction {
+    Locate,
+    Select,
+}
+
+/// The resolved-details cache key: everything that can change what a sequence number means.
+/// The document revision bumps on every edit, undo and redo; the log length changes on every
+/// push and truncation (UI markers bump neither revision nor... they bump the length). Together
+/// they invalidate the cache exactly when the log can have changed.
+type CacheKey = (u64, u64, usize);
+
+struct ResolvedCache {
+    key: CacheKey,
+    sel: HistorySelection,
+    entry: Option<HistoryEntry>,
+}
+
+/// Runtime (non-persisted) state of the history bar.
+#[derive(Default)]
 pub struct HistoryUi {
-    pub selected: Option<HistoryEntry>,
+    pub selected: Option<HistorySelection>,
+    cache: Option<ResolvedCache>,
+}
+
+impl HistoryUi {
+    /// Close the details and drop the resolved cache.
+    pub fn clear(&mut self) {
+        self.selected = None;
+        self.cache = None;
+    }
+
+    /// The resolved entry of the current selection, when it still exists in the log.
+    pub fn selected_entry(&self) -> Option<&HistoryEntry> {
+        let c = self.cache.as_ref()?;
+        if Some(c.sel) != self.selected {
+            return None;
+        }
+        c.entry.as_ref()
+    }
 }
 
 /// The icon of an operation, mirroring the ribbon's choices for the same commands.
@@ -97,6 +147,47 @@ fn brief_name(entry: &HistoryEntry) -> String {
     if chars.next().is_some() { format!("{head}…") } else { head }
 }
 
+/// The state text of an entry.
+fn state_text(entry: &HistoryEntry) -> &'static str {
+    if entry.failed {
+        crate::tl!("failed")
+    } else if entry.undone {
+        crate::tl!("undone")
+    } else {
+        crate::tl!("applied")
+    }
+}
+
+/// Execute Locate/Select for a selection, re-verifying the document identity at execution time.
+/// This is the second protection beyond the frame-level cancel: even if a stale selection
+/// reached here, it can only act on the document that owns it, and only while the operation
+/// still exists in that document's log. Returns whether the action ran.
+pub fn run_action(app: &mut CadApp, sel: HistorySelection, action: HistoryAction) -> bool {
+    // Everything read from the session happens in this scope, so the mutable actions below
+    // never hold a borrow.
+    let existing: Vec<Handle> = {
+        let Some(st) = app.session.docs.get(app.session.active) else { return false };
+        if st.uid != sel.doc_uid {
+            return false; // never act on another document, even with colliding handles
+        }
+        let Some(entry) = st.history.entries().iter().find(|e| e.seq == sel.seq) else { return false };
+        entry.affected.iter().copied().filter(|h| st.doc.model.get(*h).is_some()).collect()
+    };
+    match action {
+        HistoryAction::Locate => {
+            if existing.is_empty() {
+                return false;
+            }
+            let handles: Vec<String> = existing.iter().map(|h| h.hex()).collect();
+            let _ = app.run("zoom.object", serde_json::json!({ "handles": handles }));
+        }
+        HistoryAction::Select => {
+            app.session.set_selection(existing);
+        }
+    }
+    true
+}
+
 /// Draw the operation history bar when `app.ui.show_history_bar` is enabled. The caller gates it
 /// to the 3D modeling workspace: the 2D drafting space never reserves this space.
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -104,9 +195,19 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         return;
     }
     let t = Tokens::get();
-    let count = app.session.history().map_or(0, |h| h.len());
 
-    let mut open_details: Option<HistoryEntry> = None;
+    // The active document's stable identity. No document: no chips, no details.
+    let doc_uid = app.session.docs.get(app.session.active).map(|d| d.uid);
+    // P0: the details belong to the document they were opened in; switching or closing the
+    // document cancels them before they can act on another drawing.
+    if let Some(sel) = app.history_ui.selected
+        && Some(sel.doc_uid) != doc_uid
+    {
+        app.history_ui.clear();
+    }
+
+    let count = app.session.history().map_or(0, |h| h.len());
+    let mut open_details: Option<HistorySelection> = None;
     let mut hide = false;
 
     egui::Panel::bottom("cc_history_bar")
@@ -160,20 +261,16 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                                 let y = rect.center().y;
                                 ui.painter().hline(text_pos.x..=(text_pos.x + w.min(rect.right() - text_pos.x - 3.0)), y, egui::Stroke::new(1.0, fg));
                             }
-                            let state = if entry.failed {
-                                crate::tl!("failed")
-                            } else if entry.undone {
-                                crate::tl!("undone")
-                            } else {
-                                crate::tl!("applied")
-                            };
-                            if resp.clicked() {
-                                open_details = Some(entry.clone());
+                            if resp.clicked()
+                                && let Some(uid) = doc_uid
+                            {
+                                open_details = Some(HistorySelection { doc_uid: uid, seq: entry.seq });
                             }
+                            let origin = origin_text(app, &entry);
                             resp.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}", entry.seq, entry.summary))
                             });
-                            resp.on_hover_text(format!("#{} {} — {}", entry.seq, entry.summary, state));
+                            resp.on_hover_text(format!("#{} {} — {} — {}", entry.seq, entry.summary, state_text(&entry), origin));
                         }
                     });
                 }
@@ -187,45 +284,65 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 
     if hide {
         app.ui.show_history_bar = false;
-        app.history_ui.selected = None;
+        app.history_ui.clear();
     }
-    if let Some(entry) = open_details {
-        app.history_ui.selected = Some(entry);
+    if let Some(sel) = open_details {
+        app.history_ui.selected = Some(sel);
+        app.history_ui.cache = None;
     }
 
-    // The details of the selected operation, with locate/select of the affected entities that
-    // still exist in the document.
-    let Some(sel) = app.history_ui.selected.clone() else { return };
+    // Resolve the selected entry live: the log is scanned only when the document, its revision
+    // or the log's length changed since the last lookup — never on every frame (P1).
+    if let (Some(sel), Some(uid)) = (app.history_ui.selected, doc_uid) {
+        let (revision, len) = app.session.docs.get(app.session.active).map(|d| (d.revision, d.history.len())).unwrap_or((0, 0));
+        let key: CacheKey = (uid, revision, len);
+        let stale = app.history_ui.cache.as_ref().is_none_or(|c| c.key != key || c.sel != sel);
+        if stale {
+            let entry = app.session.history().and_then(|h| h.entries().iter().find(|e| e.seq == sel.seq)).cloned();
+            app.history_ui.cache = Some(ResolvedCache { key, sel, entry });
+        }
+        // The operation disappeared (redo-branch truncation removed it): close the details
+        // rather than show a stale copy. Sequence numbers are never reused, so no other
+        // operation can be mistaken for it.
+        if app.history_ui.cache.as_ref().is_some_and(|c| c.entry.is_none()) {
+            app.history_ui.clear();
+        }
+    }
+
+    // The details of the selected operation, live from the resolved entry.
+    let Some(sel) = app.history_ui.selected else { return };
+    let Some(entry) = app.history_ui.selected_entry().cloned() else { return };
+    let file_seq_max = app.session.docs.get(app.session.active).map_or(0, |d| d.history_file_seq_max);
     let mut close = false;
-    let mut locate: Option<Vec<String>> = None;
-    let mut select: Option<Vec<cadcraft_doc::Handle>> = None;
+    let mut action: Option<HistoryAction> = None;
     egui::Window::new(crate::tl!("Operation Details"))
         .id(egui::Id::new("cc_history_details"))
         .collapsible(false)
         .resizable(false)
         .default_pos(egui::pos2(620.0, 500.0))
         .show(ui.ctx(), |ui| {
-            ui.label(egui::RichText::new(format!("#{} {}", sel.seq, crate::i18n::t(&sel.summary))).strong());
-            ui.label(format!("{}: {}", crate::tl!("Command"), sel.cmd));
-            let state = if sel.failed {
-                crate::tl!("failed")
-            } else if sel.undone {
-                crate::tl!("undone")
+            ui.label(egui::RichText::new(format!("#{} {}", entry.seq, crate::i18n::t(&entry.summary))).strong());
+            ui.label(format!("{}: {}", crate::tl!("Command"), entry.cmd));
+            ui.label(format!("{}: {}", crate::tl!("State"), state_text(&entry)));
+            // P1: say clearly whether this operation comes from the file (no undo snapshot in
+            // this session) or was performed in this session (undo/redo available).
+            let origin = if entry.seq <= file_seq_max && file_seq_max > 0 {
+                crate::tl!("Loaded from file — no undo snapshot in this session")
             } else {
-                crate::tl!("applied")
+                crate::tl!("Session operation — undo/redo available")
             };
-            ui.label(format!("{}: {}", crate::tl!("State"), state));
-            ui.label(format!("{}: {}", crate::tl!("Affected entities"), sel.affected.len()));
-            let shown = sel.affected.iter().take(8).map(|h| h.hex()).collect::<Vec<_>>().join(", ");
+            ui.label(origin);
+            ui.label(format!("{}: {}", crate::tl!("Affected entities"), entry.affected.len()));
+            let shown = entry.affected.iter().take(8).map(|h| h.hex()).collect::<Vec<_>>().join(", ");
             if !shown.is_empty() {
                 ui.label(shown);
             }
             ui.horizontal(|ui| {
                 if ui.button(crate::tl!("Locate")).clicked() {
-                    locate = Some(sel.affected.iter().map(|h| h.hex()).collect());
+                    action = Some(HistoryAction::Locate);
                 }
                 if ui.button(crate::tl!("Select")).clicked() {
-                    select = Some(sel.affected.clone());
+                    action = Some(HistoryAction::Select);
                 }
                 if ui.button(crate::tl!("Close")).clicked() {
                     close = true;
@@ -233,18 +350,23 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             });
         });
     if close {
-        app.history_ui.selected = None;
+        app.history_ui.clear();
         return;
     }
-    // Only entities that still exist can be located or selected; the rest are skipped.
-    let existing: Vec<cadcraft_doc::Handle> =
-        app.session.doc().map(|d| sel.affected.iter().copied().filter(|h| d.model.get(*h).is_some()).collect()).unwrap_or_default();
-    if locate.is_some() && !existing.is_empty() {
-        let handles: Vec<String> = existing.iter().map(|h| h.hex()).collect();
-        let _ = app.run("zoom.object", serde_json::json!({ "handles": handles }));
+    if let Some(a) = action {
+        // run_action re-verifies the document identity and the operation's existence.
+        run_action(app, sel, a);
     }
-    if select.is_some() {
-        app.session.set_selection(existing);
+}
+
+/// The origin text of an entry for tooltips: from the file (no snapshot this session) or
+/// performed in this session.
+fn origin_text(app: &CadApp, entry: &HistoryEntry) -> &'static str {
+    let file_seq_max = app.session.docs.get(app.session.active).map_or(0, |d| d.history_file_seq_max);
+    if entry.seq <= file_seq_max && file_seq_max > 0 {
+        crate::tl!("Loaded from file — no undo snapshot in this session")
+    } else {
+        crate::tl!("Session operation — undo/redo available")
     }
 }
 

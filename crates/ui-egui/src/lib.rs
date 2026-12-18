@@ -26,7 +26,7 @@ pub mod debug_cursor;
 pub mod dialogs;
 pub mod docking;
 pub mod hatchdlg;
-mod history_bar;
+pub mod history_bar;
 mod mtext_editor;
 pub mod spacemouse;
 pub mod start_catalog;

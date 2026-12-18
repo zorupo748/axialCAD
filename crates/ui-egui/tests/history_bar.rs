@@ -1,8 +1,12 @@
 //! Phase 3 UI: the bottom operation-history bar of the 3D modeling workspace, driven with real
-//! keyboard and pointer events (kittest), not just direct engine calls.
+//! keyboard and pointer events (kittest), not just direct engine calls. Includes the regression
+//! tests for the independent audit: document isolation of the open details, live details that
+//! follow undo/redo and redo-branch truncation, and file-loaded vs session operations.
 
+use cadcraft_doc::{Common, Drawing, EntityKind, HistoryRecord, Line, Space};
 use cadcraft_engine::Session;
-use cadcraft_ui_egui::{CadApp, Services, control};
+use cadcraft_engine::geom::Vec3;
+use cadcraft_ui_egui::{CadApp, Services, control, history_bar};
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -25,6 +29,21 @@ fn app_3d() -> CadApp {
     let mut s = Session::new();
     s.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
     s.execute("circle", &json!({ "center": [20.0, 0.0], "radius": 3.0 })).unwrap();
+    let mut app = CadApp::new(s, Services::default());
+    app.run("ui.workspace.modeling3d", json!({})).unwrap();
+    app
+}
+
+/// Two documents whose entities share the same handles, in the 3D modeling workspace.
+fn app_two_docs() -> CadApp {
+    let mut s = Session::empty();
+    for name in ["A", "B"] {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::X })).unwrap();
+        s.open_drawing(d, name, None);
+    }
+    s.active = 0;
+    s.execute("circle", &json!({ "center": [5.0, 5.0], "radius": 2.0 })).unwrap();
     let mut app = CadApp::new(s, Services::default());
     app.run("ui.workspace.modeling3d", json!({})).unwrap();
     app
@@ -59,9 +78,11 @@ fn clicking_a_chip_opens_details_and_locates_the_affected_entities() {
     // Real pointer click on the first chip.
     h.get_by_label("1 Line").click();
     h.run_steps(3);
-    let sel = h.state().history_ui.selected.clone().expect("the chip opens its details");
-    assert_eq!(sel.cmd, "line");
-    assert_eq!(sel.affected.len(), 1);
+    let sel = h.state().history_ui.selected.expect("the chip opens its details");
+    let entry = h.state().history_ui.selected_entry().expect("the details resolve the entry").clone();
+    assert_eq!(entry.cmd, "line");
+    assert_eq!(entry.affected.len(), 1);
+    assert_eq!(sel.seq, entry.seq);
     assert!(h.query_by_label("Operation Details").is_some(), "the details window is shown");
 
     // Locate frames the still-existing entity.
@@ -159,17 +180,196 @@ fn mcp_operations_are_recorded_and_failed_ones_are_not() {
     assert!(h.query_by_label("History (3)").is_some(), "the failed operation added no chip");
 }
 
+// ---- Audit regressions ----
+
+/// P0: details opened in document A must never act on document B, even with colliding handles.
+#[test]
+fn details_are_cancelled_when_switching_documents_with_colliding_handles() {
+    let mut h = make_harness(app_two_docs());
+    let uid_a = h.state().session.docs[0].uid;
+    let uid_b = h.state().session.docs[1].uid;
+    assert_ne!(uid_a, uid_b);
+    // Both documents' lines share the same handle.
+    let ha = h.state().session.docs[0].doc.model.iter().next().unwrap().handle;
+    let hb = h.state().session.docs[1].doc.model.iter().next().unwrap().handle;
+    assert_eq!(ha, hb, "the two documents collide on handles");
+
+    // Real click on A's operation chip: details open, tied to A.
+    h.get_by_label("1 Circle").click();
+    h.run_steps(3);
+    let sel = h.state().history_ui.selected.expect("details open in A");
+    assert_eq!(sel.doc_uid, uid_a);
+    assert!(h.query_by_label("Operation Details").is_some());
+
+    // Switch to document B (real click on its file tab when queryable, else the state change).
+    let switched = if let Some(tab) = h.query_by_label("B") {
+        tab.click();
+        true
+    } else {
+        h.state_mut().session.active = 1;
+        false
+    };
+    h.run_steps(3);
+    assert_eq!(h.state().session.active, 1, "document B is active (tab click: {switched})");
+
+    // The details are cancelled: no window, no selection, and B was never touched.
+    assert!(h.state().history_ui.selected.is_none(), "switching documents cancels the details");
+    assert!(h.query_by_label("Operation Details").is_none());
+    assert!(h.state().session.selection().is_empty());
+    let cam_b = h.state().session.camera().height;
+    h.run_steps(2);
+    assert_eq!(h.state().session.camera().height, cam_b, "B's camera untouched");
+
+    // Second protection: even a forged stale selection cannot act on B.
+    let forged = history_bar::HistorySelection { doc_uid: uid_a, seq: sel.seq };
+    assert!(!history_bar::run_action(h.state_mut(), forged, history_bar::HistoryAction::Locate));
+    assert!(!history_bar::run_action(h.state_mut(), forged, history_bar::HistoryAction::Select));
+    assert!(h.state().session.selection().is_empty(), "B's selection untouched");
+    assert_eq!(h.state().session.camera().height, cam_b, "B's camera still untouched");
+
+    // Back to A: the details do not resurrect on their own.
+    h.state_mut().session.active = 0;
+    h.run_steps(3);
+    assert!(h.state().history_ui.selected.is_none());
+    assert!(h.query_by_label("Operation Details").is_none());
+}
+
+/// P0: closing the document that owns the details cancels them too.
+#[test]
+fn details_are_cancelled_when_their_document_closes() {
+    let mut h = make_harness(app_two_docs());
+    h.get_by_label("1 Circle").click();
+    h.run_steps(3);
+    assert!(h.state().history_ui.selected.is_some());
+    // Close document A (the active one): B becomes active with a different uid.
+    h.state_mut().session.execute("close", &json!({ "index": 0 })).unwrap();
+    h.run_steps(3);
+    assert!(h.state().history_ui.selected.is_none(), "closing the owner document cancels the details");
+    assert!(h.query_by_label("Operation Details").is_none());
+}
+
+/// P1: the details follow undo/redo live instead of showing a static copy.
+#[test]
+fn details_follow_undo_and_redo_live() {
+    let mut h = make_harness(app_3d());
+    // Open the details of the last operation.
+    h.get_by_label("2 Circle").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("State: applied").is_some());
+
+    // Undo: the same operation's details immediately show the undone state.
+    h.state_mut().session.undo().unwrap().unwrap();
+    h.run_steps(3);
+    assert!(h.state().history_ui.selected.is_some(), "the details stay open on the same operation");
+    assert!(h.query_by_label("State: undone").is_some(), "the details reflect the undo immediately");
+    assert!(h.query_by_label("State: applied").is_none());
+
+    // Redo: back to applied.
+    h.state_mut().session.redo().unwrap().unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("State: applied").is_some(), "the details reflect the redo immediately");
+}
+
+/// P1: when redo-branch truncation removes the operation, its details close; sequence numbers
+/// never associate the wrong operation afterwards.
+#[test]
+fn details_close_when_truncation_removes_the_operation() {
+    let mut h = make_harness(app_3d());
+    h.get_by_label("2 Circle").click();
+    h.run_steps(3);
+    assert!(h.state().history_ui.selected.is_some());
+
+    // Undo the circle, then a new operation truncates it away.
+    h.state_mut().session.undo().unwrap().unwrap();
+    h.run_steps(2);
+    h.state_mut().session.execute("solid.box", &json!({ "size": [2.0, 2.0, 2.0] })).unwrap();
+    h.run_steps(3);
+    assert!(h.state().history_ui.selected.is_none(), "the truncated operation's details close");
+    assert!(h.query_by_label("Operation Details").is_none());
+
+    // Sequence numbers were not reused: the new operation is #3 and the surviving #1 still
+    // resolves to the line, not to anything else.
+    let seqs: Vec<u64> = h.state().session.history().unwrap().entries().iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, vec![1, 3]);
+    h.get_by_label("1 Line").click();
+    h.run_steps(3);
+    let entry = h.state().history_ui.selected_entry().expect("op 1 still resolves").clone();
+    assert_eq!((entry.seq, entry.cmd.as_str()), (1, "line"), "no wrong association after truncation");
+    h.get_by_label("3 Box").click();
+    h.run_steps(3);
+    let entry = h.state().history_ui.selected_entry().expect("op 3 resolves").clone();
+    assert_eq!((entry.seq, entry.cmd.as_str()), (3, "solid.box"));
+}
+
+/// P1: the details say clearly whether an operation was loaded from the file (no undo snapshot
+/// in this session) or performed in this session.
+#[test]
+fn details_distinguish_file_loaded_from_session_operations() {
+    // A drawing that carries a persisted history, as a reopened file would.
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::X })).unwrap();
+    d.history_log = vec![
+        HistoryRecord { seq: 1, cmd: "line".into(), summary: "Line".into(), affected: vec![], undone: false, ui_only: false, failed: false },
+        HistoryRecord { seq: 2, cmd: "circle".into(), summary: "Circle".into(), affected: vec![], undone: false, ui_only: false, failed: false },
+    ];
+    let mut s = Session::empty();
+    s.open_drawing(d, "reopened", None);
+    // A new operation in this session continues the sequence.
+    s.execute("solid.box", &json!({ "size": [2.0, 2.0, 2.0] })).unwrap();
+    let mut app = CadApp::new(s, Services::default());
+    app.run("ui.workspace.modeling3d", json!({})).unwrap();
+    let mut h = make_harness(app);
+
+    // File-loaded operation: consultable, but clearly without a session snapshot.
+    h.get_by_label("1 Line").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Loaded from file — no undo snapshot in this session").is_some());
+    assert!(h.query_by_label("Session operation — undo/redo available").is_none());
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+
+    // Session operation: undo/redo available.
+    h.get_by_label("3 Box").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Session operation — undo/redo available").is_some());
+    assert!(h.query_by_label("Loaded from file — no undo snapshot in this session").is_none());
+}
+
 #[test]
 fn long_histories_stay_light_and_virtualized() {
     let mut report = String::new();
-    for n in [10usize, 400] {
-        let mut s = Session::new();
-        for i in 0..n {
-            let x = (i % 50) as f64 * 5.0;
-            s.execute("line", &json!({ "points": [[x, 0.0], [x + 1.0, 1.0]] })).unwrap();
-        }
-        let mut app = CadApp::new(s, Services::default());
-        app.run("ui.workspace.modeling3d", json!({})).unwrap();
+    for n in [10usize, 400, 10_000] {
+        let app = if n <= 400 {
+            let mut s = Session::new();
+            for i in 0..n {
+                let x = (i % 50) as f64 * 5.0;
+                s.execute("line", &json!({ "points": [[x, 0.0], [x + 1.0, 1.0]] })).unwrap();
+            }
+            let mut app = CadApp::new(s, Services::default());
+            app.run("ui.workspace.modeling3d", json!({})).unwrap();
+            app
+        } else {
+            // 10,000 operations seeded as a persisted log (executing them one by one would be
+            // quadratic); the bar must stay light with them all the same.
+            let mut d = Drawing::new_metric();
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::X })).unwrap();
+            d.history_log = (1..=n as u64)
+                .map(|seq| HistoryRecord {
+                    seq,
+                    cmd: "line".into(),
+                    summary: "Line".into(),
+                    affected: vec![],
+                    undone: false,
+                    ui_only: false,
+                    failed: false,
+                })
+                .collect();
+            let mut s = Session::empty();
+            s.open_drawing(d, "large", None);
+            let mut app = CadApp::new(s, Services::default());
+            app.run("ui.workspace.modeling3d", json!({})).unwrap();
+            app
+        };
         let mut h = make_harness(app);
         let t0 = std::time::Instant::now();
         for i in 0..60 {
@@ -179,6 +379,18 @@ fn long_histories_stay_light_and_virtualized() {
         let us = t0.elapsed().as_micros() / 60;
         report.push_str(&format!("{n} operations: {us} us/frame\n"));
         assert!(us < 20_000, "{n} operations: {us} us/frame is too slow");
+        // The details of an operation deep in the log still resolve (one scan per change).
+        if n == 10_000 {
+            let uid = h.state().session.docs[h.state().session.active].uid;
+            h.state_mut().history_ui.selected = Some(history_bar::HistorySelection { doc_uid: uid, seq: 9_999 });
+            h.run_steps(2);
+            let t1 = std::time::Instant::now();
+            h.run_steps(30);
+            let us_details = t1.elapsed().as_micros() / 30;
+            report.push_str(&format!("{n} operations with details open: {us_details} us/frame\n"));
+            assert!(h.state().history_ui.selected_entry().is_some(), "the deep operation resolves");
+            assert!(us_details < 20_000, "details open: {us_details} us/frame is too slow");
+        }
     }
     std::fs::write("/tmp/history-bar-cost.txt", report).unwrap();
 }
