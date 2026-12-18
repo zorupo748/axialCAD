@@ -152,6 +152,18 @@ fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<Vec<
     }
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     let d: &cadcraft_doc::Drawing = if is_drawing_file(path) { s.state()?.drawing() } else { s.doc()? };
+    // Persist the session's operation history with drawing files: the writer receives a copy
+    // whose history_log is the live log, so saving never mutates the open drawing. Other
+    // formats (images, PDF) carry no history.
+    let with_history;
+    let d: &cadcraft_doc::Drawing = if is_drawing_file(path) {
+        let mut copy = d.clone();
+        copy.history_log = s.history().map_or_else(Vec::new, |h| h.records());
+        with_history = copy;
+        &with_history
+    } else {
+        d
+    };
     let r = if *opts == SaveAs::default() {
         (hooks.write)(d, path)
     } else {

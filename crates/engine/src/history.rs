@@ -4,7 +4,7 @@
 //! [`Drawing`] per entry, and stays synchronized with [`DocState::undo`] /
 //! [`DocState::redo`].
 
-use cadcraft_doc::{Drawing, Handle};
+use cadcraft_doc::{Drawing, Handle, HistoryRecord};
 
 /// A single recorded operation or UI marker in [`OperationHistory`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +21,10 @@ pub struct HistoryEntry {
     pub undone: bool,
     /// Whether this entry is a UI-only marker (e.g. workspace switch) rather than a drawing edit.
     pub is_ui_only: bool,
+    /// Whether the operation failed or was cancelled after changing the drawing. It stays in the
+    /// log (the undo stack has a step for it, so undo/redo marking stays 1:1), but it is never
+    /// presented as a successful operation.
+    pub failed: bool,
 }
 
 /// Incremental, append-only (with undo/redo state) operation history log.
@@ -40,7 +44,7 @@ impl OperationHistory {
     ///
     /// When `is_ui_only` is `false`, any trailing undone entries are truncated
     /// because a new edit invalidates the redo branch. Returns the assigned `seq`.
-    pub fn push(&mut self, cmd: impl Into<String>, summary: impl Into<String>, affected: Vec<Handle>, is_ui_only: bool) -> u64 {
+    pub fn push(&mut self, cmd: impl Into<String>, summary: impl Into<String>, affected: Vec<Handle>, is_ui_only: bool, failed: bool) -> u64 {
         if !is_ui_only {
             while self.entries.last().is_some_and(|e| e.undone) {
                 self.entries.pop();
@@ -51,7 +55,7 @@ impl OperationHistory {
         }
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
-        self.entries.push(HistoryEntry { seq, cmd: cmd.into(), summary: summary.into(), affected, undone: false, is_ui_only });
+        self.entries.push(HistoryEntry { seq, cmd: cmd.into(), summary: summary.into(), affected, undone: false, is_ui_only, failed });
         seq
     }
 
@@ -107,6 +111,43 @@ impl OperationHistory {
     /// Clear all recorded entries.
     pub fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    /// Seed a history from the records persisted with a drawing (the CADCRAFT_HISTORY XRECORD
+    /// read when the file opened). Sequence numbers continue after the largest imported one, so
+    /// entries keep stable identifiers across save and reopen. A drawing from another program
+    /// carries no records and gets an empty history — none is invented for it.
+    pub fn from_records(records: &[HistoryRecord]) -> Self {
+        let mut h = OperationHistory::new();
+        for r in records {
+            h.entries.push(HistoryEntry {
+                seq: r.seq,
+                cmd: r.cmd.clone(),
+                summary: r.summary.clone(),
+                affected: r.affected.clone(),
+                undone: r.undone,
+                is_ui_only: r.ui_only,
+                failed: r.failed,
+            });
+            h.next_seq = h.next_seq.max(r.seq.saturating_add(1));
+        }
+        h
+    }
+
+    /// The file representation of this history, for persisting with the drawing on save.
+    pub fn records(&self) -> Vec<HistoryRecord> {
+        self.entries
+            .iter()
+            .map(|e| HistoryRecord {
+                seq: e.seq,
+                cmd: e.cmd.clone(),
+                summary: e.summary.clone(),
+                affected: e.affected.clone(),
+                undone: e.undone,
+                ui_only: e.is_ui_only,
+                failed: e.failed,
+            })
+            .collect()
     }
 }
 

@@ -2080,6 +2080,10 @@ fn tags_for(d: &Drawing, version: Version, target: Version) -> Vec<Tag> {
     if let Some(chunks) = dxf_ext::layer_state_chunks(&d.layer_states) {
         xrecords.push((dxf_ext::LAYER_STATES_KEY, w.h(), chunks));
     }
+    // The session's operation history, persisted so a reopened drawing keeps its log.
+    if let Some(chunks) = dxf_ext::history_chunks(&d.history_log) {
+        xrecords.push((dxf_ext::HISTORY_KEY, w.h(), chunks));
+    }
     if let Some(chunks) = dxf_ext::plot_style_chunks(&d.plot_style_tables) {
         xrecords.push((dxf_ext::PLOT_STYLES_KEY, w.h(), chunks));
     }

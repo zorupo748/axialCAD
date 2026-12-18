@@ -109,7 +109,7 @@ fn workspace_switch_and_undo_redo_preserve_shared_state() {
 fn thousands_of_entries_o1_append_and_filter() {
     let mut h = OperationHistory::new();
     for i in 0..5000 {
-        h.push("line", format!("Line {i}"), Vec::new(), false);
+        h.push("line", format!("Line {i}"), Vec::new(), false, false);
     }
     assert_eq!(h.len(), 5000);
     assert_eq!(h.entries().len(), 5000);
@@ -120,7 +120,7 @@ fn thousands_of_entries_o1_append_and_filter() {
     assert_eq!(h.redoable_count(), 1);
 
     // New edit truncates the undone tail
-    h.push("circle", "Circle", Vec::new(), false);
+    h.push("circle", "Circle", Vec::new(), false, false);
     assert_eq!(h.len(), 5000);
     assert_eq!(h.redoable_count(), 0);
 }

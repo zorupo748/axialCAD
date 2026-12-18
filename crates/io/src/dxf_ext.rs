@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, Handle, LayerState, Parametric, PlotStyleTable};
+use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, Handle, HistoryRecord, LayerState, Parametric, PlotStyleTable};
 use cadcraft_dxf::{Tag, Version};
 use cadcraft_render::Arrowhead;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,8 @@ pub(crate) const PLOT_STYLE_NAMES_KEY: &str = "ACAD_PLOTSTYLENAME";
 pub(crate) const HANDSEED_KEY: &str = "CADCRAFT_HANDSEED";
 /// Named-object-dictionary key of the XRECORD holding the current multileader style.
 pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
+/// Named-object-dictionary key of the XRECORD holding the drawing's operation history.
+pub(crate) const HISTORY_KEY: &str = "CADCRAFT_HISTORY";
 /// Most plot style tables and plot style names read from a file.
 pub(crate) const MAX_PLOT_STYLE_TABLES: usize = 1000;
 pub(crate) const MAX_PLOT_STYLE_NAMES: usize = 100_000;
@@ -750,6 +752,39 @@ pub(crate) fn parse_layer_states(text: &str) -> Option<Vec<LayerState>> {
         return None;
     }
     Some(p.states)
+}
+
+/// The operation history stored in the `CADCRAFT_HISTORY` XRECORD.
+#[derive(Serialize, Deserialize)]
+struct HistoryPayload {
+    version: u32,
+    #[serde(default)]
+    entries: Vec<HistoryRecord>,
+}
+
+/// Cap for hostile input: operation records read from a file.
+pub(crate) const MAX_HISTORY_ENTRIES: usize = 100_000;
+
+/// JSON chunks for the operation history XRECORD, or `None` when the history is empty.
+pub(crate) fn history_chunks(entries: &[HistoryRecord]) -> Option<Vec<String>> {
+    if entries.is_empty() {
+        return None;
+    }
+    let json = serde_json::to_string(&HistoryPayload { version: 1, entries: entries.to_vec() }).ok()?;
+    Some(json_chunks(&json))
+}
+
+/// Parse the operation history XRECORD text; `None` when it is not a payload we understand.
+/// A file from another program has no such record and yields no history — none is invented.
+pub(crate) fn parse_history(text: &str) -> Option<Vec<HistoryRecord>> {
+    if text.len() > MAX_PAYLOAD {
+        return None;
+    }
+    let p: HistoryPayload = serde_json::from_str(text).ok()?;
+    if p.version != 1 || p.entries.len() > MAX_HISTORY_ENTRIES {
+        return None;
+    }
+    Some(p.entries)
 }
 
 /// The drawing's plot style tables stored in the `CADCRAFT_PLOTSTYLES` XRECORD.

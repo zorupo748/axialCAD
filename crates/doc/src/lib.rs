@@ -133,6 +133,35 @@ pub struct Drawing {
     /// Records of the file this drawing was read from that the reader could not place (a damaged
     /// file), counted by the section they came from. Never written to a file.
     pub skipped_records: BTreeMap<String, usize>,
+    /// The operation history persisted with the drawing (the CADCRAFT_HISTORY XRECORD). The
+    /// engine seeds the session history from it when a drawing opens and refreshes it on save.
+    /// Drawings imported from other programs carry none, and none is invented for them.
+    pub history_log: Vec<HistoryRecord>,
+}
+
+/// One recorded operation as persisted with the drawing: the file representation of the
+/// engine's session `OperationHistory` entries. Compact metadata only — never geometry copies.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HistoryRecord {
+    /// Monotonically increasing 1-based sequence number, stable across save and reopen.
+    pub seq: u64,
+    /// Command identifier (e.g. `"line"`, `"extrude"`).
+    pub cmd: String,
+    /// Human-readable summary (the command's label).
+    pub summary: String,
+    /// Entity handles created, modified or deleted by the operation.
+    #[serde(default)]
+    pub affected: Vec<Handle>,
+    /// Whether the operation has been undone.
+    #[serde(default)]
+    pub undone: bool,
+    /// Whether the entry is a UI-only marker rather than a drawing edit.
+    #[serde(default)]
+    pub ui_only: bool,
+    /// Whether the operation failed or was cancelled after changing the drawing: recorded for
+    /// coherence with the undo stack, but never presented as a successful operation.
+    #[serde(default)]
+    pub failed: bool,
 }
 
 impl Default for Drawing {
@@ -192,6 +221,7 @@ impl Drawing {
             read_notes: Vec::new(),
             refedit: None,
             skipped_records: BTreeMap::new(),
+            history_log: Vec::new(),
         }
     }
 

@@ -174,6 +174,9 @@ impl DocState {
             cadcraft_geom::UcsFrame::WORLD
         };
         let doc = Arc::new(doc);
+        // The operation history persisted with the file (CADCRAFT_HISTORY XRECORD) seeds the
+        // session log; a drawing from another program carries none and starts empty.
+        let history = history::OperationHistory::from_records(&doc.history_log);
         DocState {
             saved: doc.clone(),
             doc,
@@ -198,7 +201,7 @@ impl DocState {
             ucs,
             ucs_history: Vec::new(),
             ref_height: 10.0,
-            history: history::OperationHistory::new(),
+            history,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -1405,13 +1408,17 @@ impl Session {
             (r, _) => r,
         };
         let grouped = self.lisp_groups_undo();
+        // A command that failed after changing the drawing keeps its undo step (the change is
+        // real and must stay undoable), but the log marks it failed: it is never presented as a
+        // successful operation.
+        let failed = result.is_err();
         if spec.undoable
             && let Some((doc, sel, uid)) = before
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
             let affected = history::diff_affected_handles(&doc, &st.doc);
-            st.history.push(spec.id, spec.label, affected, false);
+            st.history.push(spec.id, spec.label, affected, false, failed);
             // Inside a LISP routine the routine's single undo step records it.
             if !grouped {
                 st.push_undo(Snapshot { label: spec.label.to_string(), doc, selection: sel });
@@ -1911,7 +1918,6 @@ impl Session {
         self.pending_window = None;
         self.select_mode = None;
         let label = find_command(&run.id).map(|c| c.label).unwrap_or("Command");
-        let _ = cancelled;
         if let Some(m) = cmd::blocks::refedit::after_command(self, &run.before, &run.id) {
             self.echo(m);
         }
@@ -1930,7 +1936,9 @@ impl Session {
             && !Arc::ptr_eq(&run.before, &st.doc)
         {
             let affected = history::diff_affected_handles(&run.before, &st.doc);
-            st.history.push(label.to_ascii_lowercase(), label, affected, false);
+            // A cancelled command that still changed the drawing is logged as failed, never as
+            // a successful operation; its undo step stays for coherence.
+            st.history.push(label.to_ascii_lowercase(), label, affected, false, cancelled);
             st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
             st.revision += 1;
         }
@@ -2642,7 +2650,7 @@ impl Session {
     /// Record a UI-only marker (such as a workspace switch) in the active document's history.
     pub fn record_ui_marker(&mut self, cmd: impl Into<String>, summary: impl Into<String>) {
         if let Ok(st) = self.state_mut() {
-            st.history.push(cmd, summary, Vec::new(), true);
+            st.history.push(cmd, summary, Vec::new(), true, false);
         }
     }
 
