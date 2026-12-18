@@ -73,6 +73,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.toggle.cmdline", "Command Line", &["Window", "Command Line"], Some("Cmd+9")),
     ("ui.toggle.viewcube", "ViewCube", &["View", "ViewCube", "On"], None),
     ("ui.toggle.modelbrowser", "3D Object Browser", &["View", "3D Object Browser"], None),
+    ("ui.toggle.historybar", "Operation History", &["View", "Operation History"], None),
     ("ui.toggle.viewcube_model", "ViewCube Miniature Model", &["View", "ViewCube", "Show Model"], None),
     ("ui.toggle.ucsicon", "UCS Icon", &["View", "UCS Icon", "On"], None),
     ("ui.trackpad.toggle", "Toggle Trackpad Mode", &["View", "Trackpad", "Toggle Pan/Orbit"], None),
@@ -583,6 +584,13 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             app.ui.show_model_browser = !app.ui.show_model_browser;
             app.ui.model_browser_hidden_by_user = !app.ui.show_model_browser;
             Ok(serde_json::json!({ "show": app.ui.show_model_browser }))
+        }
+        "ui.toggle.historybar" => {
+            app.ui.show_history_bar = !app.ui.show_history_bar;
+            if !app.ui.show_history_bar {
+                app.history_ui.selected = None;
+            }
+            Ok(serde_json::json!({ "show": app.ui.show_history_bar }))
         }
         // From a menu or typed, closing asks about unsaved changes; JSON calls close without asking.
         "close" if params.is_null() => {

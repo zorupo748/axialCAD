@@ -378,6 +378,8 @@ pub struct CadApp {
     pub services: Services,
     pub canvas: canvas::CanvasState,
     pub browser: browser::BrowserRuntime,
+    /// The operation history bar's open details (runtime only).
+    pub history_ui: history_bar::HistoryUi,
     /// Desktop HID status and navigation preferences; the web host supplies no HID backend.
     pub spacemouse: spacemouse::State,
     pub cmd: cmdline::CmdLine,
@@ -483,6 +485,7 @@ impl CadApp {
             status_bar: chrome::StatusBarState::default(),
             thumbnail_textures: std::collections::HashMap::new(),
             browser: browser::BrowserRuntime::default(),
+            history_ui: history_bar::HistoryUi::default(),
         }
     }
 
