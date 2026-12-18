@@ -1,4 +1,5 @@
 mod animation_effects;
+mod browser_object_tree;
 mod cajetin_text_editing;
 mod chrome_geometry;
 mod context_menu;

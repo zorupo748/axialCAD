@@ -102,6 +102,11 @@ pub struct Common {
     /// Named plot style: `ByLayer`, `ByBlock` or a style of the layout's named (`.stb`) plot
     /// style table.
     pub plot_style: String,
+    /// Optional object name shown and edited by the 3D model browser (Fusion-style bodies):
+    /// `None` until the user or a command names the object. Part of the object, so COPY, MIRROR,
+    /// ARRAY and paste carry it, and the undo/redo history restores it like any other property.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The annotation scales an annotative object supports (empty: not annotative).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub anno_scales: Vec<crate::AnnoScale>,
@@ -125,6 +130,7 @@ impl Default for Common {
             thickness: 0.0,
             extrusion: Vec3::Z,
             plot_style: "ByLayer".into(),
+            name: None,
             anno_scales: Vec::new(),
             xdata: Vec::new(),
         }

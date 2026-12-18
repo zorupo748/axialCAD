@@ -132,6 +132,16 @@ pub struct UiState {
     pub ribbon_tab: String,
     pub ribbon_collapsed: bool,
     pub show_model_browser: bool,
+    /// The Model Browser tree configuration (expanded sections), persisted with the workspace.
+    #[serde(default)]
+    pub model_browser: browser::BrowserState,
+    /// The Model Browser panel width the user chose (0: the default).
+    #[serde(default)]
+    pub model_browser_width: f32,
+    /// The user closed the browser in the modeling workspace; entering 3D modeling then keeps it
+    /// closed (the flag clears when the browser is opened again).
+    #[serde(default)]
+    pub model_browser_hidden_by_user: bool,
     pub show_palettes: bool,
     pub show_toolbar: bool,
     pub show_file_tabs: bool,
@@ -274,6 +284,9 @@ impl Default for UiState {
             last_tab_modeling: "Modeling3D".into(),
             show_history_bar: true,
             show_model_browser: false,
+            model_browser: browser::BrowserState::default(),
+            model_browser_width: 0.0,
+            model_browser_hidden_by_user: false,
             show_palettes: false,
             show_toolbar: true,
             show_file_tabs: true,
@@ -364,7 +377,7 @@ pub struct CadApp {
     pub options: options::UiOptions,
     pub services: Services,
     pub canvas: canvas::CanvasState,
-    pub browser: browser::BrowserState,
+    pub browser: browser::BrowserRuntime,
     /// Desktop HID status and navigation preferences; the web host supplies no HID backend.
     pub spacemouse: spacemouse::State,
     pub cmd: cmdline::CmdLine,
@@ -469,7 +482,7 @@ impl CadApp {
             bedit: bedit::State::default(),
             status_bar: chrome::StatusBarState::default(),
             thumbnail_textures: std::collections::HashMap::new(),
-            browser: browser::BrowserState::default(),
+            browser: browser::BrowserRuntime::default(),
         }
     }
 
@@ -550,6 +563,19 @@ impl CadApp {
             self.ui.ribbon_tab = restore;
         }
         self.ui.workspace_mode = mode;
+        // Entering 3D modeling opens the object browser unless the user closed it before (persisted
+        // `modelBrowserHiddenByUser`); entering 2D drafting closes it: the browser belongs to the
+        // modeling space and must never shrink the drafting area. The hidden flag only clears when
+        // the browser is opened again.
+        match mode {
+            WorkspaceMode::Modeling3D => {
+                self.ui.show_model_browser = !self.ui.model_browser_hidden_by_user;
+                if self.ui.show_model_browser {
+                    self.ui.model_browser_hidden_by_user = false;
+                }
+            }
+            _ => self.ui.show_model_browser = false,
+        }
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -1289,7 +1315,9 @@ impl CadApp {
         if self.ui.show_file_tabs {
             chrome::file_tabs(self, ui);
         }
-        if has_doc && self.ui.show_model_browser {
+        // The object browser belongs to the 3D modeling workspace; the 2D drafting space keeps
+        // its own layout untouched.
+        if has_doc && self.ui.show_model_browser && self.ui.workspace_mode == WorkspaceMode::Modeling3D {
             history_bar::show(self, ui);
             browser::show(self, ui);
         }

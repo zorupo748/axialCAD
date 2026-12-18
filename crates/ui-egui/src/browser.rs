@@ -8,9 +8,11 @@
 use std::collections::HashSet;
 
 use cadcraft_doc::{Drawing, EntityKind, Handle};
-use egui::{Sense, vec2};
+use egui::{Rect, Sense, pos2, vec2};
+use serde::{Deserialize, Serialize};
 
 use crate::CadApp;
+use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
 const ROW_HEIGHT: f32 = 20.0;
@@ -30,16 +32,29 @@ pub enum BrowserSection {
     Sketches,
 }
 
-/// Persistent UI state for the Model Browser panel.
-#[derive(Clone, Debug)]
+/// Persistent expanded-state for the Model Browser tree, stored in `UiState` (host workspace
+/// file) so the tree's configuration survives restarts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct BrowserState {
+    #[serde(default = "default_true")]
     pub doc_expanded: bool,
+    #[serde(default)]
     pub origin_expanded: bool,
+    #[serde(default)]
     pub ucs_expanded: bool,
+    #[serde(default = "default_true")]
     pub geom2d_expanded: bool,
+    #[serde(default = "default_true")]
     pub profiles_expanded: bool,
+    #[serde(default = "default_true")]
     pub solids_expanded: bool,
+    #[serde(default = "default_true")]
     pub sketches_expanded: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for BrowserState {
@@ -87,7 +102,53 @@ impl BrowserState {
 pub enum BrowserRow {
     SectionHeader { section: BrowserSection, label: String, count: Option<usize>, expanded: bool, depth: u8 },
     StaticItem { label: String, depth: u8 },
-    EntityItem { handle: Handle, label: String, selected: bool, depth: u8 },
+    EntityItem { handle: Handle, label: String, selected: bool, visible: bool, depth: u8 },
+}
+
+/// What invalidates the browser's cached row list: the document revision (any create, modify,
+/// erase, undo or redo bumps it), the selection (its marker is part of the rows), the expanded
+/// sections, and the document name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowCacheKey {
+    pub revision: u64,
+    pub selection: Vec<Handle>,
+    pub expanded: u8,
+    pub doc_name: String,
+}
+
+/// Runtime (non-persisted) browser state: the row cache and the entity being renamed inline.
+#[derive(Clone, Debug, Default)]
+pub struct BrowserRuntime {
+    pub cache: Option<(RowCacheKey, Vec<BrowserRow>)>,
+    /// The entity being renamed; its row shows an inline text edit with `rename_buffer`.
+    pub renaming: Option<Handle>,
+    pub rename_buffer: String,
+    /// How many times the row list has been rebuilt (test instrumentation: the count must not
+    /// grow while only the mouse moves).
+    pub rebuilds: u64,
+}
+
+/// Future phase (documented extension point, not implemented yet): a bottom pane listing every
+/// operation of the session, backed by the engine's `history::OperationHistory` entries. It will
+/// reuse this module's pattern — rows rebuilt only when a revision changes, never per frame.
+pub fn expanded_bits(state: &BrowserState) -> u8 {
+    (u8::from(state.doc_expanded) << 6)
+        | (u8::from(state.origin_expanded) << 5)
+        | (u8::from(state.ucs_expanded) << 4)
+        | (u8::from(state.geom2d_expanded) << 3)
+        | (u8::from(state.profiles_expanded) << 2)
+        | (u8::from(state.solids_expanded) << 1)
+        | u8::from(state.sketches_expanded)
+}
+
+/// The display name of an entity: the user's object name when set, else the type with the stable
+/// handle (`Line (#1a)`). Handles are the stable identifiers shared by the tree, the drawing and
+/// the undo/redo history.
+pub fn entity_label(entity: &cadcraft_doc::Entity) -> String {
+    match &entity.common.name {
+        Some(name) if !name.is_empty() => name.clone(),
+        _ => format!("{} (#{})", entity.kind.type_name(), entity.handle.0),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,8 +180,9 @@ pub fn build_rows(doc: &Drawing, doc_name: &str, selection: &[Handle], state: &B
     for entity in doc.model.iter() {
         let row = BrowserRow::EntityItem {
             handle: entity.handle,
-            label: format!("{} (#{})", entity.kind.type_name(), entity.handle.0),
+            label: entity_label(entity),
             selected: selected_set.contains(&entity.handle),
+            visible: entity.common.visible,
             depth: 2,
         };
         match classify_entity(&entity.kind) {
@@ -243,24 +305,29 @@ pub fn apply_entity_click(selection: &mut Vec<Handle>, handle: Handle, multi_sel
     }
 }
 
-/// Render the collapsible Model Browser side panel.
+/// Render the collapsible Model Browser side panel. The row list is cached against the document
+/// revision ([`RowCacheKey`]) and rebuilt only when the document, the selection, the expanded
+/// sections or the document name change — never per frame.
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     if !app.ui.show_model_browser {
         return;
     }
 
     let t = Tokens::get();
-    egui::Panel::left("cc_model_browser")
+    let response = egui::Panel::left("cc_model_browser")
         .resizable(true)
-        .default_size(PANEL_DEFAULT_WIDTH)
+        .default_size(if app.ui.model_browser_width > 0.0 { app.ui.model_browser_width } else { PANEL_DEFAULT_WIDTH })
         .size_range(PANEL_MIN_WIDTH..=PANEL_MAX_WIDTH)
         .frame(egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin::symmetric(6, 6)))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Navegador").strong().color(t.text));
+                ui.label(egui::RichText::new(crate::tl!("Navegador")).strong().color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("×").on_hover_text("Hide Model Browser").clicked() {
+                        // Persist the user's choice: entering the modeling workspace later keeps
+                        // it closed until it is opened again (View ▸ 3D Object Browser).
                         app.ui.show_model_browser = false;
+                        app.ui.model_browser_hidden_by_user = true;
                     }
                 });
             });
@@ -268,11 +335,31 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 
             let Some(doc_state) = app.session.docs.get(app.session.active) else { return };
             let doc_name = format!("Drawing {}", app.session.active + 1);
-            let rows = build_rows(doc_state.drawing(), &doc_name, &doc_state.selection, &app.browser);
+            // Cached rows: rebuilt only when the document revision, the selection, the expanded
+            // sections or the document name change (see `RowCacheKey`).
+            let key = RowCacheKey {
+                revision: doc_state.revision,
+                selection: doc_state.selection.clone(),
+                expanded: expanded_bits(&app.ui.model_browser),
+                doc_name: doc_name.clone(),
+            };
+            if app.browser.cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
+                let rows = build_rows(doc_state.drawing(), &doc_name, &doc_state.selection, &app.ui.model_browser);
+                app.browser.rebuilds += 1;
+                app.browser.cache = Some((key, rows));
+            }
+            let Some((_, rows)) = app.browser.cache.as_ref() else { return };
             let total_rows = rows.len();
+            // Borrow split: the panel closure below mutates app (selection, browser state), so
+            // take a copy of the cached rows to render from.
+            let rows = rows.clone();
 
             let mut toggle_section: Option<BrowserSection> = None;
             let mut clicked_entity: Option<(Handle, bool)> = None;
+            let mut locate_entity: Option<Handle> = None;
+            let mut toggle_visible: Option<(Handle, bool)> = None;
+            let mut start_rename: Option<Handle> = None;
+            let enter_pressed = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
             let multi_select = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
 
             egui::ScrollArea::vertical().id_salt("cc_model_browser_scroll").auto_shrink([false, false]).show_rows(
@@ -314,16 +401,59 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                             BrowserRow::StaticItem { label, .. } => {
                                 ui.painter().text(text_pos, egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(11.5), t.text_dim);
                             }
-                            BrowserRow::EntityItem { handle, label, selected, .. } => {
-                                ui.painter().text(
-                                    text_pos,
-                                    egui::Align2::LEFT_CENTER,
-                                    label,
-                                    egui::FontId::proportional(11.5),
-                                    if *selected { t.text } else { t.text_dim },
-                                );
-                                if resp.clicked() {
-                                    clicked_entity = Some((*handle, multi_select));
+                            BrowserRow::EntityItem { handle, label, selected, visible, .. } => {
+                                // Accessible label: screen readers and tests find rows by name.
+                                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, *selected, label.clone()));
+                                if app.browser.renaming == Some(*handle) {
+                                    // Inline rename: the buffered text commits on Enter, Esc cancels.
+                                    let edit = ui.put(
+                                        rect,
+                                        egui::TextEdit::singleline(&mut app.browser.rename_buffer)
+                                            .desired_width(rect.width() - 12.0)
+                                            .font(egui::FontId::proportional(11.5)),
+                                    );
+                                    if edit.lost_focus() || resp.clicked() && !edit.has_focus() {
+                                        app.browser.renaming = None;
+                                    }
+                                } else {
+                                    ui.painter().text(
+                                        text_pos,
+                                        egui::Align2::LEFT_CENTER,
+                                        label,
+                                        egui::FontId::proportional(11.5),
+                                        if *selected {
+                                            t.text
+                                        } else if *visible {
+                                            t.text_dim
+                                        } else {
+                                            t.text_dim.gamma_multiply(0.55)
+                                        },
+                                    );
+                                    if resp.clicked() {
+                                        clicked_entity = Some((*handle, multi_select));
+                                    }
+                                    if resp.double_clicked() {
+                                        locate_entity = Some(*handle);
+                                    }
+                                    if resp.secondary_clicked() {
+                                        start_rename = Some(*handle);
+                                    }
+                                    // Visibility eye (right edge) and rename pencil next to it.
+                                    let eye = Rect::from_min_size(pos2(rect.right() - 34.0, rect.center().y - 7.0), vec2(14.0, 14.0));
+                                    let eye_resp = ui.interact(eye, ui.id().with(("browser_eye", *handle)), Sense::click());
+                                    icons::paint(ui.painter(), eye, if *visible { Icon::Bulb } else { Icon::BulbOff }, false);
+                                    eye_resp
+                                        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Visibility toggle".to_string()));
+                                    if eye_resp.clicked() {
+                                        toggle_visible = Some((*handle, !*visible));
+                                    }
+                                    let pen = Rect::from_min_size(pos2(rect.right() - 18.0, rect.center().y - 7.0), vec2(14.0, 14.0));
+                                    let pen_resp = ui.interact(pen, ui.id().with(("browser_rename", *handle)), Sense::click());
+                                    icons::paint(ui.painter(), pen, Icon::Text, false);
+                                    pen_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Rename".to_string()));
+                                    if pen_resp.clicked() {
+                                        start_rename = Some(*handle);
+                                    }
                                 }
                             }
                         }
@@ -332,12 +462,40 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             );
 
             if let Some(section) = toggle_section {
-                app.browser.toggle(section);
+                app.ui.model_browser.toggle(section);
             }
-            if let Some((handle, multi)) = clicked_entity
-                && let Some(doc_state) = app.session.docs.get_mut(app.session.active)
-            {
-                apply_entity_click(&mut doc_state.selection, handle, multi);
+            if let Some((handle, multi)) = clicked_entity {
+                let mut selection = app.session.selection();
+                apply_entity_click(&mut selection, handle, multi);
+                app.session.set_selection(selection);
+            }
+            if let Some(handle) = locate_entity {
+                let _ = app.run("zoom.object", serde_json::json!({ "handles": [handle.hex()] }));
+            }
+            if let Some((handle, visible)) = toggle_visible {
+                let _ = app.run("properties.set", serde_json::json!({ "handles": [handle.hex()], "visible": visible }));
+            }
+            if let Some(handle) = start_rename {
+                if app.browser.renaming == Some(handle) {
+                    // Right-click on a renaming row: commit what is in the buffer.
+                    let name = app.browser.rename_buffer.trim().to_string();
+                    let _ = app.run("properties.set", serde_json::json!({ "handles": [handle.hex()], "name": name }));
+                    app.browser.renaming = None;
+                } else {
+                    app.browser.rename_buffer =
+                        app.session.doc().ok().and_then(|d| d.model.iter().find(|e| e.handle == handle)).map(|e| entity_label(e)).unwrap_or_default();
+                    app.browser.renaming = Some(handle);
+                }
+            }
+            if enter_pressed && let Some(handle) = app.browser.renaming {
+                let name = app.browser.rename_buffer.trim().to_string();
+                let _ = app.run("properties.set", serde_json::json!({ "handles": [handle.hex()], "name": name }));
+                app.browser.renaming = None;
             }
         });
+    // Persist the panel width the user chose (the panel state itself lives only in egui memory).
+    let width = response.response.rect.width();
+    if (app.ui.model_browser_width - width).abs() > 0.5 {
+        app.ui.model_browser_width = width;
+    }
 }

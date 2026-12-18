@@ -16,7 +16,7 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
-        CommandSpec::new("properties.set", "Set Properties", run_set).params("{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, <geometry fields: radius, center, start, end, text, height, rotation…>; dimensions: textOverride, dimStyle, textHeight, arrowSize, dimScale, precision (per-dimension overrides); mleaders: arrowSize (per-entity arrowhead size)}"),
+        CommandSpec::new("properties.set", "Set Properties", run_set).params("{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, name? (object name for the 3D model browser; empty clears it), <geometry fields: radius, center, start, end, text, height, rotation…>; dimensions: textOverride, dimStyle, textHeight, arrowSize, dimScale, precision (per-dimension overrides); mleaders: arrowSize (per-entity arrowhead size)}"),
         CommandSpec::new("matchprop", "Match Properties", matchprop::run_matchprop)
             .menu(&["Modify", "Match Properties"])
             .alias(&["ma", "painter"])
@@ -86,6 +86,7 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
         "thickness": e.common.thickness,
         "extrusion": [e.common.extrusion.x, e.common.extrusion.y, e.common.extrusion.z],
         "visible": e.common.visible,
+        "name": e.common.name,
     });
     if cadcraft_doc::can_be_annotative(&e.kind)
         && let Some(o) = v.as_object_mut()
@@ -225,6 +226,19 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|v| v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad("properties.set", "thickness must be a finite number")))
         .transpose()?;
     let lw = p.get("lineweight").map(|v| super::layer::parse_lw(v).ok_or_else(|| bad("properties.set", "bad lineweight"))).transpose()?;
+    // The object name for the 3D model browser: a non-empty trimmed string names the object; an
+    // empty string clears the name. Bounded so a hostile or pasted value cannot bloat the file.
+    let name = p
+        .get("name")
+        .map(|v| {
+            let raw = v.as_str().ok_or_else(|| bad("properties.set", "name must be a string"))?;
+            let trimmed = raw.trim();
+            if trimmed.chars().count() > 128 {
+                return Err(bad("properties.set", "name must be at most 128 characters"));
+            }
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+        })
+        .transpose()?;
     let dim_over = dim_overrides(p)?;
     let (linetype, dim_style) = {
         let d = s.doc()?;
@@ -289,6 +303,9 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if let Some(v) = p.get("visible").and_then(Value::as_bool) {
                 e.common.visible = v;
+            }
+            if let Some(n) = &name {
+                e.common.name.clone_from(n);
             }
             let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
             match &mut e.kind {
