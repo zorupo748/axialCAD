@@ -205,7 +205,7 @@ mod history_cap {
         }
         let (mut lo, mut hi) = (0usize, entries.len().min(max_entries));
         while lo < hi {
-            let mid = (lo + hi + 1) / 2;
+            let mid = (lo + hi).div_ceil(2);
             if fits(mid) {
                 lo = mid;
             } else {
