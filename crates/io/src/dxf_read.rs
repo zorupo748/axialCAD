@@ -83,6 +83,7 @@ fn common(t: &T) -> Common {
     }
     c.thickness = t.fd(39, 0.0);
     c.extrusion = Vec3::new(t.fd(210, 0.0), t.fd(220, 0.0), t.fd(230, 1.0));
+    c.name = crate::dxf_ext::entity_name(t.0);
     c
 }
 

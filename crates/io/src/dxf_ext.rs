@@ -332,6 +332,29 @@ pub(crate) fn xdata<'a>(tags: &'a [Tag], app: &str) -> &'a [Tag] {
     rest.get(..end).unwrap_or(&[])
 }
 
+/// The object name CADCraft stores for the 3D model browser, from the entity's xdata: the
+/// `1000 NAME` marker followed by the name in a `1000` group. Scans every `CADCRAFT` run — other
+/// writers (solids, gradients, hatches) own the first one.
+pub(crate) fn entity_name(tags: &[Tag]) -> Option<String> {
+    let mut rest = tags;
+    while rest.iter().any(|t| t.code == 1001 && t.str().trim().eq_ignore_ascii_case(APP)) {
+        let run = xdata(rest, APP);
+        let mut tags_iter = run.iter();
+        while let Some(t) = tags_iter.next() {
+            if t.code == 1000 && t.str().trim().eq_ignore_ascii_case("NAME") {
+                let name = tags_iter.next().filter(|n| n.code == 1000).map(|n| n.str().to_string());
+                if name.is_some() {
+                    return name;
+                }
+            }
+        }
+        // Skip past this run and keep scanning the following ones.
+        let consumed = run.len() + 1;
+        rest = rest.get(consumed..).unwrap_or(&[]);
+    }
+    None
+}
+
 /// The groups inside `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested braces kept).
 pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
     let Some(at) = x.iter().position(|t| t.code == 1000 && t.str().trim().eq_ignore_ascii_case(name)) else { return &[] };

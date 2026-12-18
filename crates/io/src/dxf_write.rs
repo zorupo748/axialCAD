@@ -1326,6 +1326,12 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
         // Entity types CADCraft doesn't model aren't written; the save command reports them.
         EntityKind::Unknown(_) => {}
     }
+    // The browser's custom object name: its own CADCRAFT run, after type-specific runs (other
+    // readers keep the first run; ours scans all). Text escaping (`\U+XXXX` pre-R2007, UTF-8
+    // from R2007) happens in the tag serializer, and xdata_str caps the length safely.
+    if let Some(name) = e.common.name.as_deref().filter(|n| !n.trim().is_empty()) {
+        w.xdata(vec![Tag::s(1001, dxf_ext::APP), Tag::s(1000, "NAME"), Tag::s(1000, dxf_ext::xdata_str(name))]);
+    }
 }
 
 /// `$DWGCODEPAGE`: before 2007 the code page read from the file when CADCraft knows it (the text
