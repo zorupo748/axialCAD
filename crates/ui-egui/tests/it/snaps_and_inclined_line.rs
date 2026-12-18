@@ -144,13 +144,24 @@ fn test_line_creation_by_click_in_inclined_view_at_elevation_zero() {
     h.event(Event::PointerButton { pos: center_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
 
-    // Move cursor downwards on screen (where ground extends along isometric diagonal)
+    // Move cursor downwards on screen: in an iso view the Z axis projects straight down and is
+    // clearly distinguishable (54.7° from the view direction), so the stroke tracks Z below the
+    // floor. This replaces the former expectation that a downward stroke stays on Z=0: that
+    // pinned behavior made vertical downward lines impossible without ORTHO (audit OBJETIVO 1).
+    // Ambiguity protection is unchanged in near-plan views, where Z hugs the line of sight.
     let second_screen = center_pt + vec2(0.0, 60.0);
     h.event(Event::PointerMoved(second_screen));
     h.run_steps(2);
 
-    let second_pt3 = h.state().canvas.cursor3.expect("second point resolves on ground");
-    assert_eq!(second_pt3.z, 0.0, "second free point moving downward must NOT plunge below floor, got {}", second_pt3.z);
+    let second_pt3 = h.state().canvas.cursor3.expect("second point resolves");
+    assert!(
+        second_pt3.z < first_pt3.z - 0.1,
+        "a straight downward stroke in an iso view must track the clearly visible Z axis below the floor, got {}",
+        second_pt3.z
+    );
+    assert_eq!(second_pt3.x, first_pt3.x, "vertical stroke keeps X");
+    assert_eq!(second_pt3.y, first_pt3.y, "vertical stroke keeps Y");
+    assert_eq!(h.state().canvas.active_axis_3d, Some(cadcraft_engine::geom::Axis3D::Z), "the guide must identify the Z axis");
 
     // Click second point
     h.event(Event::PointerButton { pos: second_screen, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -171,7 +182,9 @@ fn test_line_creation_by_click_in_inclined_view_at_elevation_zero() {
         .collect();
     assert_eq!(lines.len(), 1, "exactly one line segment should be created");
     assert_eq!(lines[0].a.z, 0.0, "start Z must be exactly 0.0");
-    assert_eq!(lines[0].b.z, 0.0, "end Z must be exactly 0.0, not below floor");
+    assert!(lines[0].b.z < -0.1, "stored end must be the tracked Z point below the floor, got {}", lines[0].b.z);
+    assert_eq!(lines[0].b.x, lines[0].a.x, "stored vertical keeps X");
+    assert_eq!(lines[0].b.y, lines[0].a.y, "stored vertical keeps Y");
     assert!(lines[0].a != lines[0].b, "line must have non-zero length");
 }
 
@@ -202,8 +215,16 @@ fn test_line_creation_with_user_configured_elevation() {
     h.event(Event::PointerMoved(second_screen));
     h.run_steps(2);
 
-    let second_pt3 = h.state().canvas.cursor3.expect("second point resolves on elevation");
-    assert_eq!(second_pt3.z, 25.0, "second free point must remain at configured elevation 25.0, got {}", second_pt3.z);
+    // A straight downward stroke from an elevated base sits exactly on the projected Z axis,
+    // which is clearly distinguishable in an iso view (54.7° from the view direction): it tracks
+    // Z below the configured elevation. This replaces the former expectation that the point
+    // stayed at 25.0 — that pinned behavior made downward vertical lines from an elevated plane
+    // impossible without ORTHO (audit OBJETIVO 1). Non-axis (free) points still draft on the
+    // configured elevation plane.
+    let second_pt3 = h.state().canvas.cursor3.expect("second point resolves");
+    assert!(second_pt3.z < 25.0 - 0.1, "a downward vertical stroke must track the clearly visible Z axis, got {}", second_pt3.z);
+    assert_eq!(second_pt3.x, first_pt3.x, "vertical stroke keeps X");
+    assert_eq!(second_pt3.y, first_pt3.y, "vertical stroke keeps Y");
 
     h.event(Event::PointerButton { pos: second_screen, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.event(Event::PointerButton { pos: second_screen, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
@@ -222,8 +243,8 @@ fn test_line_creation_with_user_configured_elevation() {
         })
         .collect();
     assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].a.z, 25.0);
-    assert_eq!(lines[0].b.z, 25.0);
+    assert_eq!(lines[0].a.z, 25.0, "start stays on the configured elevation");
+    assert!(lines[0].b.z < 24.9, "stored end must be the tracked Z point, got {}", lines[0].b.z);
 }
 
 #[test]

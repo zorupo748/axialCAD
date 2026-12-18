@@ -6267,13 +6267,10 @@
     "command": "new",
     "pack": "workspace",
     "params": [
+      "template",
       "metric"
     ],
-    "required": [
-      [
-        "metric"
-      ]
-    ],
+    "required": [],
     "access": "edit"
   },
   {

@@ -2325,7 +2325,14 @@ impl Session {
                     }
                     if self.settings.orthomode && !self.camera().is_plan() {
                         if self.cursor3_valid && self.cursor3_base == Some(base3) {
-                            let (pt, _) = self.camera().closest_axis_3d(self.camera().project_point(self.cursor3), base3);
+                            // ORTHO follows the active UCS axes, not the world axes.
+                            let ucs = self.ucs();
+                            let screen = self.camera().project_point(self.cursor3);
+                            let (pt, _, _) = if ucs.is_world() {
+                                self.camera().closest_axis_3d_with_prev(screen, base3, None)
+                            } else {
+                                self.camera().closest_axis_3d_in_ucs(screen, base3, None, [ucs.x_axis, ucs.y_axis, ucs.z_axis])
+                            };
                             let diff = pt - base3;
                             if diff.len() > 1e-6 {
                                 let p3 = base3 + diff.normalized() * dist;
@@ -2373,7 +2380,14 @@ impl Session {
                         return self.input(Input::Point3(p3));
                     }
                     if self.settings.orthomode && !self.camera().is_plan() {
-                        let (pt, delta) = self.camera().closest_axis_3d(self.camera().project_point(self.cursor3), self.last_point3);
+                        // ORTHO follows the active UCS axes, not the world axes.
+                        let ucs = self.ucs();
+                        let screen = self.camera().project_point(self.cursor3);
+                        let (pt, _, delta) = if ucs.is_world() {
+                            self.camera().closest_axis_3d_with_prev(screen, self.last_point3, None)
+                        } else {
+                            self.camera().closest_axis_3d_in_ucs(screen, self.last_point3, None, [ucs.x_axis, ucs.y_axis, ucs.z_axis])
+                        };
                         let diff = pt - self.last_point3;
                         if diff.len() > 1e-6 {
                             let sign = if delta >= 0.0 { 1.0 } else { -1.0 };

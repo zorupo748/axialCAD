@@ -61,7 +61,7 @@ pub fn tool_definitions(has_ui: bool, read_only: bool) -> Value {
                 "window": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 2},
                 "limit": {"type": "integer", "minimum": 0}, "offset": {"type": "integer", "minimum": 0}}},
             "annotations": readonly_annotations.clone()}),
-        json!({"name": "new_drawing", "description": "Create a new drawing (imperial by default, or metric).",
+        json!({"name": "new_drawing", "description": "Create a new drawing (uses QNEWTEMPLATE if configured, or blank imperial/metric).",
             "inputSchema": {"type": "object", "properties": {"metric": {"type": "boolean"}}}}),
         json!({"name": "open", "description": "Open a DXF or DWG file.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}),
         json!({"name": "save", "description": "Save the drawing (DXF or DWG by extension). A .svg, .png or .pdf path exports instead: the drawing keeps its name and unsaved changes.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}),
