@@ -114,7 +114,6 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.workspace.switch", "Switch Workspace", &[], None),
     ("ui.workspace.drafting", "2D Drafting", &["Tools", "Workspace", "2D Drafting"], None),
     ("ui.workspace.modeling3d", "3D Modeling", &["Tools", "Workspace", "3D Modeling"], None),
-    ("ui.workspace.electrical", "Electrical (próximamente)", &["Tools", "Workspace", "Electrical"], None),
     ("ui.quit", "Quit axialCAD", &[], Some("Cmd+Q")),
 ];
 
@@ -578,12 +577,6 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         "ui.workspace.modeling3d" => {
             app.set_workspace_mode(crate::WorkspaceMode::Modeling3D);
             Ok(serde_json::json!({ "workspace": app.ui.workspace_mode }))
-        }
-        // Menu path: visible but not available yet; the click explains instead of failing silently
-        // (UI-command errors are not surfaced by the menu dispatch, so echo the status line).
-        "ui.workspace.electrical" => {
-            app.session.echo(crate::tl!("The Electrical workspace is reserved for a future release.").to_string());
-            Ok(Value::Null)
         }
         // From a menu or typed, closing asks about unsaved changes; JSON calls close without asking.
         "close" if params.is_null() => {

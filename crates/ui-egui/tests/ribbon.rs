@@ -974,3 +974,61 @@ fn circle_variants_ribbon_integration_and_interactive_flows() {
     assert!(app.session.running.is_some());
     app.session.cancel();
 }
+
+/// Every command id reachable from the Modeling3D tab's visible tools (items, dropdown menus and
+/// panel "more" lists), so the functional check below covers exactly what the 3D top bar shows.
+fn modeling_3d_command_ids() -> Vec<&'static str> {
+    let tab = ribbon::TABS.iter().find(|tab| tab.id == "Modeling3D").unwrap();
+    let mut ids = Vec::new();
+    for panel in tab.panels {
+        for item in panel.items {
+            match item {
+                ribbon::RibbonItem::Large { id, .. } => ids.push(*id),
+                ribbon::RibbonItem::SplitButton { id, menu, .. } | ribbon::RibbonItem::LargeDropdown { id, menu, .. } => {
+                    ids.push(*id);
+                    ids.extend(menu.iter().map(|(cmd, _, _)| *cmd));
+                }
+                ribbon::RibbonItem::CompactColumn(cols) => {
+                    for col in *cols {
+                        match col {
+                            ribbon::CompactItem::Button { id, .. } | ribbon::CompactItem::IconOnly { id, .. } => ids.push(*id),
+                            ribbon::CompactItem::Dropdown { id, menu, .. } => {
+                                ids.push(*id);
+                                ids.extend(menu.iter().map(|(cmd, _, _)| *cmd));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        ids.extend(panel.more.iter().map(|(cmd, _, _)| *cmd));
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+#[test]
+fn modeling_3d_tools_execute_functional_commands() {
+    for id in modeling_3d_command_ids() {
+        if menus::is_ui_command(id) {
+            continue; // UI toggles (ViewCube, UCS icon) are dispatched by the UI layer, not the engine.
+        }
+        let spec = cadcraft_engine::find_command(id).unwrap_or_else(|| panic!("{id} resolves to a registered command"));
+        assert!(ribbon::is_command_available(&Session::default(), id), "{id} is enabled");
+        if spec.interactive.is_some() {
+            // Interactive tools start their machine from a ribbon click (menus::activate).
+            let mut app = CadApp::new(Session::default(), Services::default());
+            menus::activate(&mut app, id);
+            assert_eq!(app.session.running.as_ref().map(|c| c.id.as_str()), Some(id), "{id} starts its interactive entry point from the ribbon");
+            app.session.cancel();
+        }
+    }
+    // The JSON-form-only tools run with parameters through the engine.
+    let mut app = CadApp::new(Session::default(), Services::default());
+    let ok = app.session.execute("solid.box", &serde_json::json!({ "size": [2.0, 3.0, 4.0] }));
+    assert!(ok.is_ok(), "solid.box executes with parameters");
+    let solid = app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Solid3d(_))).count();
+    assert_eq!(solid, 1, "solid.box created the solid");
+}

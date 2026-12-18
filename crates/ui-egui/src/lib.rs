@@ -1478,8 +1478,9 @@ mod tests {
     fn workspace_switch_rejects_the_reserved_electrical_space() {
         let mut a = app();
         assert!(a.run("ui.workspace.switch", json!({ "mode": "electrical" })).is_err());
-        assert!(a.run("ui.workspace.electrical", json!({})).is_ok(), "the menu entry echoes instead of failing");
         assert_eq!(a.ui.workspace_mode, WorkspaceMode::Drafting2D, "Electrical never activates");
+        // Hidden everywhere in the interface: no menu entry, no selectable UI command.
+        assert!(!crate::menus::is_ui_command("ui.workspace.electrical"), "no Electrical menu entry exists");
     }
 
     #[test]

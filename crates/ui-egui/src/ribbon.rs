@@ -783,9 +783,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                     // Workspace switcher: a labelled button opening the workspace menu. The active
                     // 3D workspace also gets its own visual identity (accent underline).
                     let ws_label = match app.ui.workspace_mode {
-                        WorkspaceMode::Drafting2D => "2D Drafting",
+                        WorkspaceMode::Drafting2D | WorkspaceMode::ElectricalReserved => "2D Drafting",
                         WorkspaceMode::Modeling3D => "3D Modeling",
-                        WorkspaceMode::ElectricalReserved => "Electrical",
                     };
                     let ws_button =
                         ui.small_button(crate::i18n::t(ws_label)).on_hover_text(crate::tl!("Switch workspace (2D Drafting / 3D Modeling)"));
@@ -796,6 +795,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                         ui.painter().hline(ur.left()..=tab_row_r.right(), tab_row_r.bottom() - 1.0, Stroke::new(2.0, t.accent));
                     }
                     egui::Popup::from_toggle_button_response(&ws_button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        // Only the implemented workspaces are offered; Electrical stays reserved
+                        // internally and is not shown anywhere in the interface yet.
                         for mode in [WorkspaceMode::Drafting2D, WorkspaceMode::Modeling3D] {
                             let active = app.ui.workspace_mode == mode;
                             if ui.selectable_label(active, crate::i18n::t(mode.label())).clicked() {
@@ -803,9 +804,6 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                                 ui.close();
                             }
                         }
-                        // Reserved future workspace: visible, labelled, never selectable yet.
-                        ui.add_enabled(false, egui::Button::new(crate::i18n::t(WorkspaceMode::ElectricalReserved.label())))
-                            .on_hover_text(crate::tl!("The Electrical workspace is reserved for a future release."));
                     });
                 });
             });
