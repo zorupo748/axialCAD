@@ -138,3 +138,82 @@ fn line_from_a_node_to_circle_intersection_c_with_bc_line_present() {
     assert!(new_line.a.dist(a_world) < 1e-6, "start A (NODE) mismatch: {:?}", new_line.a);
     assert!(new_line.b.dist(c_world) < 1e-6, "end C mismatch: expected {c_world:?}, got {:?}", new_line.b);
 }
+
+#[test]
+fn all_eight_combinations_acquire_int_and_preserve_xyz_across_zooms_and_cursor_offsets() {
+    let b_world = Vec3::new(175.0, 25.0, 156.06601717798213);
+    let c_world = Vec3::new(175.0, 175.0, 156.06601717798213);
+    let a_world = Vec3::new(-150.0, 0.0, 0.0);
+
+    for use_node in [false, true] {
+        for with_bc in [false, true] {
+            for (target_name, target_world) in [("B", b_world), ("C", c_world)] {
+                for (zoom_height, px_offset) in [(600.0, egui::vec2(0.0, 0.0)), (250.0, egui::vec2(3.0, -2.0))] {
+                    let (mut app, ctx) = build_app();
+                    let mut cam = app.session.camera().clone();
+                    cam.height = zoom_height;
+                    app.session.set_camera(cam);
+                    step_events(&mut app, &ctx, vec![]);
+
+                    if with_bc {
+                        app.session
+                            .doc_mut()
+                            .unwrap()
+                            .add(&Space::Model, Common::default(), EntityKind::Line(Line { a: b_world, b: c_world }))
+                            .unwrap();
+                    }
+
+                    let a_screen = app.canvas.xf.unwrap().to_screen3(a_world);
+                    let target_screen = app.canvas.xf.unwrap().to_screen3(target_world) + px_offset;
+
+                    app.cmdline("line");
+                    if use_node {
+                        step_events(
+                            &mut app,
+                            &ctx,
+                            vec![
+                                Event::PointerMoved(a_screen),
+                                Event::PointerButton { pos: a_screen, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+                                Event::PointerButton { pos: a_screen, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+                            ],
+                        );
+                    } else {
+                        app.cmdline("-150,0,0");
+                    }
+
+                    step_events(&mut app, &ctx, vec![Event::PointerMoved(target_screen)]);
+                    step_events(
+                        &mut app,
+                        &ctx,
+                        vec![
+                            Event::PointerMoved(target_screen),
+                            Event::PointerButton { pos: target_screen, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+                            Event::PointerButton { pos: target_screen, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+                        ],
+                    );
+                    step_events(
+                        &mut app,
+                        &ctx,
+                        vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+                    );
+
+                    let doc = app.session.doc().unwrap();
+                    let lines: Vec<_> = doc
+                        .space(&Space::Model)
+                        .unwrap()
+                        .iter()
+                        .filter_map(|e| match &e.kind {
+                            EntityKind::Line(l) => Some(l.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    let created = lines.last().expect("created line");
+                    assert!(
+                        created.a.dist(a_world) < 1e-6 && created.b.dist(target_world) < 1e-6,
+                        "failed combo use_node={use_node} with_bc={with_bc} target={target_name} zoom={zoom_height}: {created:?}"
+                    );
+                }
+            }
+        }
+    }
+}
