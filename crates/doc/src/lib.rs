@@ -164,6 +164,12 @@ pub struct HistoryRecord {
     pub failed: bool,
 }
 
+/// Cap for the operation records persisted with a drawing (the CADCRAFT_HISTORY XRECORD), shared
+/// by the writer (which keeps the newest entries that fit) and the reader (which refuses larger
+/// payloads as hostile input). Saving never drops entries silently: the engine warns when the
+/// oldest ones do not fit.
+pub const MAX_HISTORY_ENTRIES: usize = 100_000;
+
 impl Default for Drawing {
     fn default() -> Self {
         Drawing::new_imperial()

@@ -161,6 +161,11 @@ pub struct DocState {
     pub ref_height: f64,
     /// Incremental operation history log.
     pub history: history::OperationHistory,
+    /// The largest sequence number loaded from the file when the drawing opened (0 when the
+    /// drawing carried no history). Entries at or below it come from the file and have no undo
+    /// snapshot in this session; entries above it were performed in this session and do. Sequence
+    /// numbers are never reused, so the comparison stays correct across redo-branch truncations.
+    pub history_file_seq_max: u64,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -177,6 +182,7 @@ impl DocState {
         // The operation history persisted with the file (CADCRAFT_HISTORY XRECORD) seeds the
         // session log; a drawing from another program carries none and starts empty.
         let history = history::OperationHistory::from_records(&doc.history_log);
+        let history_file_seq_max = doc.history_log.iter().map(|r| r.seq).max().unwrap_or(0);
         DocState {
             saved: doc.clone(),
             doc,
@@ -202,6 +208,7 @@ impl DocState {
             ucs_history: Vec::new(),
             ref_height: 10.0,
             history,
+            history_file_seq_max,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet

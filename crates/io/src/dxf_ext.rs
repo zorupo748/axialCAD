@@ -762,16 +762,54 @@ struct HistoryPayload {
     entries: Vec<HistoryRecord>,
 }
 
-/// Cap for hostile input: operation records read from a file.
-pub(crate) const MAX_HISTORY_ENTRIES: usize = 100_000;
-
 /// JSON chunks for the operation history XRECORD, or `None` when the history is empty.
+///
+/// Defensive cap for direct callers: only the newest records that fit are written (at most
+/// [`cadcraft_doc::MAX_HISTORY_ENTRIES`] and within the text budget). The engine's save path caps
+/// earlier and warns the user, so this backstop only guards hand-built drawings written directly
+/// through this crate.
 pub(crate) fn history_chunks(entries: &[HistoryRecord]) -> Option<Vec<String>> {
     if entries.is_empty() {
         return None;
     }
-    let json = serde_json::to_string(&HistoryPayload { version: 1, entries: entries.to_vec() }).ok()?;
+    let keep = cap_history_records(entries, cadcraft_doc::MAX_HISTORY_ENTRIES, MAX_HISTORY_TEXT_BUDGET);
+    let json = serde_json::to_string(&HistoryPayload { version: 1, entries: entries[entries.len() - keep..].to_vec() }).ok()?;
     Some(json_chunks(&json))
+}
+
+/// Budget for the stored history text: a quarter of the reader's [`MAX_PAYLOAD`], leaving
+/// headroom for the `\u005c` text escaping (at most 3× on backslash-heavy content).
+pub(crate) const MAX_HISTORY_TEXT_BUDGET: usize = MAX_PAYLOAD / 4;
+
+/// How many of the newest records fit both the entry cap and the text budget. The stored text is
+/// the JSON payload plus the `\u005c` escaping of backslashes, measured conservatively here by
+/// serializing candidate prefixes.
+#[doc(hidden)]
+pub fn cap_history_records(entries: &[HistoryRecord], max_entries: usize, max_bytes: usize) -> usize {
+    let fits = |keep: usize| -> bool {
+        if keep == 0 || keep > max_entries || keep > entries.len() {
+            return keep == 0;
+        }
+        let slice = &entries[entries.len() - keep..];
+        let Ok(json) = serde_json::to_string(&HistoryPayload { version: 1, entries: slice.to_vec() }) else { return false };
+        // Each JSON `\\` becomes the 6-character `\u005c` in the stored text.
+        let backslashes = json.matches("\\\\").count();
+        json.len() + 4 * backslashes <= max_bytes
+    };
+    if fits(entries.len().min(max_entries)) {
+        return entries.len().min(max_entries);
+    }
+    // Binary search the largest newest-prefix that fits.
+    let (mut lo, mut hi) = (0usize, entries.len().min(max_entries));
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
 }
 
 /// Parse the operation history XRECORD text; `None` when it is not a payload we understand.
@@ -781,7 +819,7 @@ pub(crate) fn parse_history(text: &str) -> Option<Vec<HistoryRecord>> {
         return None;
     }
     let p: HistoryPayload = serde_json::from_str(text).ok()?;
-    if p.version != 1 || p.entries.len() > MAX_HISTORY_ENTRIES {
+    if p.version != 1 || p.entries.len() > cadcraft_doc::MAX_HISTORY_ENTRIES {
         return None;
     }
     Some(p.entries)

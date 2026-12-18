@@ -145,20 +145,108 @@ pub fn is_dxf(path: &str) -> bool {
 
 /// The drawing written to `path` with `opts`: through [`IoHooks::write`] when no option is set,
 /// else through the [`write_as`] hook.
-fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<Vec<u8>> {
+/// Optional hook for writing a drawing file together with the session's operation log, both by
+/// reference, so attaching the log never clones the drawing. Hosts that don't install it get the
+/// compatible path: the engine attaches the log to a copy of the drawing (safe, slower).
+pub type WriteLoggedHook = fn(&Drawing, &[cadcraft_doc::HistoryRecord], &str, &SaveAs) -> std::result::Result<Vec<u8>, String>;
+
+static WRITE_LOGGED: RwLock<Option<WriteLoggedHook>> = RwLock::new(None);
+
+pub fn set_write_logged(h: WriteLoggedHook) {
+    if let Ok(mut guard) = WRITE_LOGGED.write() {
+        *guard = Some(h);
+    }
+}
+
+pub fn write_logged() -> Option<WriteLoggedHook> {
+    WRITE_LOGGED.read().ok().and_then(|guard| *guard)
+}
+
+/// Budget for the history JSON attached at save time: a quarter of the reader's payload cap,
+/// leaving headroom for the XRECORD text escaping (at most 3× on backslash-heavy content), so a
+/// saved log always fits what the reader accepts.
+const MAX_HISTORY_SAVE_BYTES: usize = 16 << 20;
+
+/// How many of the newest history records fit the file's record: at most
+/// [`cadcraft_doc::MAX_HISTORY_ENTRIES`] and within [`MAX_HISTORY_SAVE_BYTES`] of JSON. Saving
+/// never drops entries silently — the caller warns when the oldest ones do not fit.
+fn cap_history_for_save(records: &[cadcraft_doc::HistoryRecord]) -> usize {
+    cap_history_for_save_with(records, cadcraft_doc::MAX_HISTORY_ENTRIES, MAX_HISTORY_SAVE_BYTES)
+}
+
+/// [`cap_history_for_save`] with explicit limits (test and tooling use).
+#[doc(hidden)]
+pub fn cap_history_for_save_with(records: &[cadcraft_doc::HistoryRecord], max_entries: usize, max_bytes: usize) -> usize {
+    history_cap::cap(records, max_entries, max_bytes)
+}
+
+/// The cap measurement, kept here so the engine does not depend on the I/O crate: the stored
+/// text is the JSON payload plus the `\u005c` escaping of backslashes.
+mod history_cap {
+    use cadcraft_doc::HistoryRecord;
+
+    /// The XRECORD stores a payload object around the entries array; its wrapper adds this many
+    /// bytes (`{"version":1,"entries":` plus `]}`), measured so this cap agrees exactly with the
+    /// I/O crate's own measurement of the stored payload.
+    const WRAPPER_BYTES: usize = 25;
+
+    pub fn cap(entries: &[HistoryRecord], max_entries: usize, max_bytes: usize) -> usize {
+        let fits = |keep: usize| -> bool {
+            if keep == 0 || keep > max_entries || keep > entries.len() {
+                return keep == 0;
+            }
+            let slice = &entries[entries.len() - keep..];
+            let Ok(json) = serde_json::to_string(slice) else { return false };
+            let backslashes = json.matches("\\\\").count();
+            json.len() + WRAPPER_BYTES + 4 * backslashes <= max_bytes
+        };
+        if fits(entries.len().min(max_entries)) {
+            return entries.len().min(max_entries);
+        }
+        let (mut lo, mut hi) = (0usize, entries.len().min(max_entries));
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2;
+            if fits(mid) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    }
+}
+
+fn write_bytes(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<Vec<u8>> {
     let hooks = io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     if opts.binary && !is_dxf(path) {
         return Err(bad(cmd, "binary applies to DXF files only"));
     }
+    // The session's operation history travels with drawing files. The newest entries that fit
+    // are kept; when the oldest do not fit the user is told, never silently. (Computed before
+    // borrowing the drawing, so the warning can mutably borrow the session.)
+    let records: Vec<cadcraft_doc::HistoryRecord> =
+        if is_drawing_file(path) { s.history().map_or_else(Vec::new, |h| h.records()) } else { Vec::new() };
+    let keep = cap_history_for_save(&records);
+    if keep < records.len() {
+        s.echo(format!(
+            "warning: the operation history is too large for the file record: only the newest {keep} of {} operations were saved",
+            records.len()
+        ));
+    }
+    let log = &records[records.len() - keep..];
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     let d: &cadcraft_doc::Drawing = if is_drawing_file(path) { s.state()?.drawing() } else { s.doc()? };
-    // Persist the session's operation history with drawing files: the writer receives a copy
-    // whose history_log is the live log, so saving never mutates the open drawing. Other
-    // formats (images, PDF) carry no history.
+    // Preferred path: the serializer reads the drawing and the log by reference (no clone).
+    // Compatible fallback for hosts without the logged hook: attach the log to a copy.
+    if is_drawing_file(path)
+        && let Some(wl) = write_logged()
+    {
+        return wl(d, log, path, opts).map_err(|e| bad(cmd, e));
+    }
     let with_history;
     let d: &cadcraft_doc::Drawing = if is_drawing_file(path) {
         let mut copy = d.clone();
-        copy.history_log = s.history().map_or_else(Vec::new, |h| h.records());
+        copy.history_log = log.to_vec();
         with_history = copy;
         &with_history
     } else {

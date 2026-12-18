@@ -1880,10 +1880,20 @@ pub fn tags(d: &Drawing, version: Version) -> Vec<Tag> {
     tags_for(d, version, version)
 }
 
+/// Like [`tags`], with the operation history passed by reference (see [`tags_for_log`]).
+pub fn tags_logged(d: &Drawing, version: Version, log: &[cadcraft_doc::HistoryRecord]) -> Vec<Tag> {
+    tags_for_log(d, version, version, Some(log))
+}
+
 /// The R2000 DXF the DWG bridge converts to a `dwg` version DWG: its entity types are the DWG
 /// version's (MULTILEADER from 2007).
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> String {
-    let mut tags = tags_for(d, Version::R2000, dwg);
+    dwg_bridge_logged(d, dwg, None)
+}
+
+/// Like [`dwg_bridge`], with the operation history passed by reference.
+pub(crate) fn dwg_bridge_logged(d: &Drawing, dwg: Version, log: Option<&[cadcraft_doc::HistoryRecord]>) -> String {
+    let mut tags = tags_for_log(d, Version::R2000, dwg, log);
     bridge_markers(&mut tags);
     cadcraft_dxf::write_ascii(&tags)
 }
@@ -1903,6 +1913,13 @@ fn bridge_markers(tags: &mut [Tag]) {
 /// The drawing's DXF tags, declaring `version` in `$ACADVER`, with what `target` (the version the
 /// file ends up in: `version`, or the DWG version the bridge writes) has.
 fn tags_for(d: &Drawing, version: Version, target: Version) -> Vec<Tag> {
+    tags_for_log(d, version, target, None)
+}
+
+/// Like [`tags_for`], with the operation history taken by reference instead of from the drawing,
+/// so saving never clones the drawing just to attach the session log. `None` reads the drawing's
+/// own `history_log`.
+fn tags_for_log(d: &Drawing, version: Version, target: Version, log: Option<&[cadcraft_doc::HistoryRecord]>) -> Vec<Tag> {
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
     let d: &Drawing = &committed;
@@ -2081,7 +2098,7 @@ fn tags_for(d: &Drawing, version: Version, target: Version) -> Vec<Tag> {
         xrecords.push((dxf_ext::LAYER_STATES_KEY, w.h(), chunks));
     }
     // The session's operation history, persisted so a reopened drawing keeps its log.
-    if let Some(chunks) = dxf_ext::history_chunks(&d.history_log) {
+    if let Some(chunks) = dxf_ext::history_chunks(log.unwrap_or(&d.history_log)) {
         xrecords.push((dxf_ext::HISTORY_KEY, w.h(), chunks));
     }
     if let Some(chunks) = dxf_ext::plot_style_chunks(&d.plot_style_tables) {

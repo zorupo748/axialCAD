@@ -6,6 +6,10 @@
 mod dxf_raw;
 
 mod dxf_ext;
+
+/// The history cap measurement, exposed for tests and tooling.
+#[doc(hidden)]
+pub use dxf_ext::cap_history_records;
 mod dxf_image;
 mod dxf_mleader;
 mod dxf_read;
@@ -100,6 +104,30 @@ pub fn write_with(d: &Drawing, name: &str, opts: &SaveOptions) -> Result<Vec<u8>
         "dwg" if !opts.binary => {
             let version = opts.version.unwrap_or_else(|| version.max(Version::R2004));
             cadcraft_dwg::dxf_to_dwg_as(dxf_write::dwg_bridge(d, version).as_bytes(), version.code()).map_err(IoError::Format)
+        }
+        e if opts.binary => Err(IoError::Format(format!("binary output is for DXF files, not `{e}`"))),
+        _ => write_framed(d, name, None),
+    }
+}
+
+/// Like [`write_with`], with the operation history passed by reference instead of read from the
+/// drawing: the serializer reads the drawing and the log through references, so attaching the
+/// session log never clones the drawing. Image formats ignore the log, as they do the drawing's
+/// own `history_log`.
+pub fn write_logged(d: &Drawing, log: &[cadcraft_doc::HistoryRecord], name: &str, opts: &SaveOptions) -> Result<Vec<u8>> {
+    let version = opts.version.unwrap_or_else(|| save_version(d));
+    match ext(name).as_str() {
+        "dxf" | "" => {
+            let tags = dxf_write::tags_logged(d, version, log);
+            Ok(if opts.binary {
+                cadcraft_dxf::write_binary(&tags, version.utf8())
+            } else {
+                cadcraft_dxf::write_ascii_as(&tags, version.utf8()).into_bytes()
+            })
+        }
+        "dwg" if !opts.binary => {
+            let version = opts.version.unwrap_or_else(|| version.max(Version::R2004));
+            cadcraft_dwg::dxf_to_dwg_as(dxf_write::dwg_bridge_logged(d, version, Some(log)).as_bytes(), version.code()).map_err(IoError::Format)
         }
         e if opts.binary => Err(IoError::Format(format!("binary output is for DXF files, not `{e}`"))),
         _ => write_framed(d, name, None),
