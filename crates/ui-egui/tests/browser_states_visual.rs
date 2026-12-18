@@ -24,7 +24,8 @@ fn browser_states_visual() {
     let solid = app.session.doc().unwrap().model.iter().find(|e| matches!(e.kind, cadcraft_doc::EntityKind::Solid3d(_))).map(|e| e.handle).unwrap();
     app.session.execute("properties.set", &json!({ "handles": [solid.hex()], "name": "Caja base" })).unwrap();
     // Hide the second line by its own property: the eye must show it off without touching the layer.
-    let other = app.session.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Line(_)) && e.handle != line).map(|e| e.handle).unwrap();
+    let other =
+        app.session.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Line(_)) && e.handle != line).map(|e| e.handle).unwrap();
     app.session.execute("properties.set", &json!({ "handles": [other.hex()], "visible": false })).unwrap();
 
     let mut h = Harness::builder().wgpu().with_size(vec2(1280., 760.)).build_ui_state(
