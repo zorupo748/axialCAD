@@ -137,6 +137,14 @@ pub struct Drawing {
     /// engine seeds the session history from it when a drawing opens and refreshes it on save.
     /// Drawings imported from other programs carry none, and none is invented for them.
     pub history_log: Vec<HistoryRecord>,
+    /// User folders of the object browser's folder mode (the CADCRAFT_FOLDERS XRECORD). Pure
+    /// document organization: independent of layers, blocks and geometry — belonging to a folder
+    /// changes nothing about the entity itself. Per drawing, so documents are isolated by
+    /// construction.
+    pub folders: Vec<FolderNode>,
+    /// Next folder identifier; ids are never reused, so they stay stable across save/reopen and
+    /// undo/redo.
+    pub next_folder_id: u64,
 }
 
 /// One recorded operation as persisted with the drawing: the file representation of the
@@ -169,6 +177,27 @@ pub struct HistoryRecord {
 /// payloads as hostile input). Saving never drops entries silently: the engine warns when the
 /// oldest ones do not fit.
 pub const MAX_HISTORY_ENTRIES: usize = 100_000;
+
+/// A user folder of the object browser's folder mode, persisted with the drawing. Organization
+/// only: a folder never owns geometry — deleting a folder never deletes entities, and assigning
+/// an entity to a folder changes no layer, color, position or dimension of the entity.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FolderNode {
+    /// Stable identifier, unique per drawing and never reused.
+    pub id: u64,
+    pub name: String,
+    /// Parent folder id; `None` is the root.
+    #[serde(default)]
+    pub parent: Option<u64>,
+    /// Handles of the entities assigned to this folder. An entity belongs to at most one folder.
+    #[serde(default)]
+    pub entities: Vec<Handle>,
+}
+
+/// Cap for hostile input: folders read from a file.
+pub const MAX_FOLDERS: usize = 10_000;
+/// Cap for hostile input: entity assignments in one folder read from a file.
+pub const MAX_FOLDER_ENTITIES: usize = 1_000_000;
 
 impl Default for Drawing {
     fn default() -> Self {
@@ -228,6 +257,8 @@ impl Drawing {
             refedit: None,
             skipped_records: BTreeMap::new(),
             history_log: Vec::new(),
+            folders: Vec::new(),
+            next_folder_id: 1,
         }
     }
 

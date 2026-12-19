@@ -2101,6 +2101,10 @@ fn tags_for_log(d: &Drawing, version: Version, target: Version, log: Option<&[ca
     if let Some(chunks) = dxf_ext::history_chunks(log.unwrap_or(&d.history_log)) {
         xrecords.push((dxf_ext::HISTORY_KEY, w.h(), chunks));
     }
+    // The object browser's user folders, persisted so a reopened drawing keeps its organization.
+    if let Some(chunks) = dxf_ext::folder_chunks(&d.folders, d.next_folder_id) {
+        xrecords.push((dxf_ext::FOLDERS_KEY, w.h(), chunks));
+    }
     if let Some(chunks) = dxf_ext::plot_style_chunks(&d.plot_style_tables) {
         xrecords.push((dxf_ext::PLOT_STYLES_KEY, w.h(), chunks));
     }

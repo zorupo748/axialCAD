@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, Handle, HistoryRecord, LayerState, Parametric, PlotStyleTable};
+use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, FolderNode, Handle, HistoryRecord, LayerState, Parametric, PlotStyleTable};
 use cadcraft_dxf::{Tag, Version};
 use cadcraft_render::Arrowhead;
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,8 @@ pub(crate) const HANDSEED_KEY: &str = "CADCRAFT_HANDSEED";
 pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
 /// Named-object-dictionary key of the XRECORD holding the drawing's operation history.
 pub(crate) const HISTORY_KEY: &str = "CADCRAFT_HISTORY";
+/// Named-object-dictionary key of the XRECORD holding the drawing's object-browser folders.
+pub(crate) const FOLDERS_KEY: &str = "CADCRAFT_FOLDERS";
 /// Most plot style tables and plot style names read from a file.
 pub(crate) const MAX_PLOT_STYLE_TABLES: usize = 1000;
 pub(crate) const MAX_PLOT_STYLE_NAMES: usize = 100_000;
@@ -823,6 +825,68 @@ pub(crate) fn parse_history(text: &str) -> Option<Vec<HistoryRecord>> {
         return None;
     }
     Some(p.entries)
+}
+
+/// The object-browser folders stored in the `CADCRAFT_FOLDERS` XRECORD.
+#[derive(Serialize, Deserialize)]
+struct FoldersPayload {
+    version: u32,
+    #[serde(default = "one")]
+    next_folder_id: u64,
+    #[serde(default)]
+    folders: Vec<FolderNode>,
+}
+
+fn one() -> u64 {
+    1
+}
+
+/// JSON chunks for the folders XRECORD, or `None` when the drawing has no folders.
+pub(crate) fn folder_chunks(folders: &[FolderNode], next_folder_id: u64) -> Option<Vec<String>> {
+    if folders.is_empty() {
+        return None;
+    }
+    let json = serde_json::to_string(&FoldersPayload { version: 1, next_folder_id, folders: folders.to_vec() }).ok()?;
+    Some(json_chunks(&json))
+}
+
+/// Parse the folders XRECORD text; `None` when it is not a payload we understand or it is
+/// inconsistent (duplicate ids, missing parents, cycles, hostile sizes). A file from another
+/// program has no such record and yields no folders — none are invented.
+pub(crate) fn parse_folders(text: &str) -> Option<(Vec<FolderNode>, u64)> {
+    if text.len() > MAX_PAYLOAD {
+        return None;
+    }
+    let p: FoldersPayload = serde_json::from_str(text).ok()?;
+    if p.version != 1 || p.folders.len() > cadcraft_doc::MAX_FOLDERS {
+        return None;
+    }
+    let mut ids = std::collections::HashSet::new();
+    for f in &p.folders {
+        if f.id == 0 || !ids.insert(f.id) || f.entities.len() > cadcraft_doc::MAX_FOLDER_ENTITIES {
+            return None;
+        }
+    }
+    for f in &p.folders {
+        if let Some(parent) = f.parent
+            && !ids.contains(&parent)
+        {
+            return None;
+        }
+    }
+    // Cycle check: walk each folder's ancestor chain with a step cap.
+    for f in &p.folders {
+        let mut seen = std::collections::HashSet::new();
+        let mut cur = f.parent;
+        while let Some(id) = cur {
+            if !seen.insert(id) {
+                return None;
+            }
+            cur = p.folders.iter().find(|x| x.id == id).and_then(|x| x.parent);
+        }
+    }
+    let next = p.next_folder_id.max(p.folders.iter().map(|f| f.id).max().unwrap_or(0).saturating_add(1));
+    Some((p.folders, next))
 }
 
 /// The drawing's plot style tables stored in the `CADCRAFT_PLOTSTYLES` XRECORD.

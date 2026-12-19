@@ -2203,6 +2203,17 @@ impl Objects {
                 None => d.read_notes.push("the file's operation history record was too large or damaged and could not be loaded".into()),
             }
         }
+        // The object browser's user folders (none for files from other programs). A record that
+        // is there but inconsistent is reported, never dropped silently.
+        if let Some(text) = self.xrecord_text(crate::dxf_ext::FOLDERS_KEY) {
+            match crate::dxf_ext::parse_folders(&text) {
+                Some((folders, next)) => {
+                    d.folders = folders;
+                    d.next_folder_id = next;
+                }
+                None => d.read_notes.push("the file's object browser folder record was damaged or inconsistent and could not be loaded".into()),
+            }
+        }
         // The drawing's plot style tables.
         if let Some(tables) = self.xrecord_text(crate::dxf_ext::PLOT_STYLES_KEY).and_then(|t| crate::dxf_ext::parse_plot_styles(&t)) {
             d.plot_style_tables = tables;

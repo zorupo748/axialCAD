@@ -11,6 +11,7 @@ pub mod constraints;
 mod draw;
 mod draw2;
 mod draworder;
+mod folders;
 mod edit;
 mod exchange;
 pub mod file;
@@ -202,6 +203,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(layout::specs());
         v.extend(exchange::specs());
         v.extend(props::specs());
+        v.extend(folders::specs());
         v.extend(inquiry::specs());
         v.extend(settings::specs());
         v.extend(options::specs());
