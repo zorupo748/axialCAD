@@ -175,6 +175,48 @@ impl TrackpadNavMode {
     }
 }
 
+/// The 2D coordinate frame the engine tracker worked in for the current cursor resolution: how
+/// the raw cursor point and the prompt base were expressed when `Session::snap_cursor` ran.
+/// Tracking guides are lifted from this frame onto the real 3D anchor of the operation instead
+/// of being projected onto the Z=0 floor (BUG-005).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum TrackFrame {
+    /// World XY: spatial prompts (grip editing, MOVE…) and the plain no-base fallback
+    /// (`Xf::to_world` unprojects onto the world XY plane).
+    #[default]
+    WorldXy,
+    /// UCS-local coordinates: non-spatial prompts with an explicit (non-world) UCS.
+    Ucs,
+    /// Active drawing-plane coordinates at `offset`: LINE continuations and prompts with a 3D
+    /// base on the world UCS.
+    Plane(cadcraft_geom::DrawingPlane, f64),
+}
+
+impl TrackFrame {
+    /// Embed a 2D vector of the tracker frame as a world-space vector (linear in `d`): the
+    /// spatial direction of the tracked axis.
+    fn dir3(self, app: &CadApp, d: Vec2) -> Vec3 {
+        match self {
+            TrackFrame::WorldXy => Vec3::new(d.x, d.y, 0.0),
+            TrackFrame::Ucs => {
+                let ucs = app.session.ucs();
+                ucs.x_axis * d.x + ucs.y_axis * d.y
+            }
+            TrackFrame::Plane(plane, offset) => plane.embed(d, offset) - plane.embed(Vec2::ZERO, offset),
+        }
+    }
+
+    /// Embed a 2D point of the tracker frame as a world point (the flat projection the guides
+    /// used before BUG-005 was fixed).
+    fn point3(self, app: &CadApp, p: Vec2) -> Vec3 {
+        match self {
+            TrackFrame::WorldXy => Vec3::new(p.x, p.y, 0.0),
+            TrackFrame::Ucs => app.session.ucs().to_world2(p),
+            TrackFrame::Plane(plane, offset) => plane.embed(p, offset),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CanvasState {
     pub list: Option<DisplayList>,
@@ -230,6 +272,9 @@ pub struct CanvasState {
     pub cursor3: Option<Vec3>,
     /// The polar or object snap tracking path(s) the cursor is on.
     pub track: Option<snap::tracking::Track>,
+    /// The 2D frame the tracker worked in for the current `track`; the painted guides lift
+    /// from it onto the real 3D anchor of the operation (see [`TrackFrame`], BUG-005).
+    pub(crate) track_frame: TrackFrame,
     /// Active 3D axis under ORTHO constraint (X, Y, or Z).
     pub active_axis_3d: Option<cadcraft_geom::Axis3D>,
     /// The soft Z-axis guide is snapping to the global Z = 0 crossing.
@@ -2701,13 +2746,77 @@ fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit) {
     p.galley(r.min + vec2(3.0, 1.0), galley, Color32::BLACK);
 }
 
+/// The 2D points of one tracking path around the tracked point `at`, in the tracker's frame.
+/// Shared by [`draw_tracking`] and [`tracking_guide_polylines`] so the paint code and the
+/// guide tests always look at exactly the same geometry.
+fn track_path_world_points(shape: &snap::tracking::PathShape, at: Vec2, far: f64) -> Vec<Vec2> {
+    use snap::tracking::PathShape;
+    match *shape {
+        PathShape::Ray { origin, dir } => {
+            let back = (at - origin).dot(dir).clamp(0.0, far);
+            vec![at - dir * back, at + dir * far]
+        }
+        PathShape::Line { dir, .. } => vec![at - dir * far, at + dir * far],
+        PathShape::Circle { center, radius, .. } => {
+            let (a0, span) = (center.angle_to(at), (far / radius).min(std::f64::consts::PI));
+            (0..=96).map(|i| Vec2::polar(center, radius, a0 - span + span * f64::from(i) / 48.0)).collect()
+        }
+        PathShape::Ellipse { center, major, ratio, .. } => {
+            let e = cadcraft_geom::Ellipse::full(center, major, ratio);
+            let (t0, span) = (e.param_of(at), (far / (major.len() * ratio.min(1.0))).min(std::f64::consts::PI));
+            (0..=96).map(|i| e.at_param(t0 - span + span * f64::from(i) / 48.0)).collect()
+        }
+    }
+}
+
+/// The real 3D point a tracking path is painted through (BUG-005): the operation's 3D base
+/// point for polar paths, the acquired 3D reference for alignment paths, or the frame
+/// projection of the path origin when no 3D anchor exists. Never the Z=0 floor by default.
+fn track_path_anchor3(app: &CadApp, path: &snap::tracking::Path, frame: TrackFrame) -> Vec3 {
+    // Polar and Parallel paths run through the operation's base point.
+    if matches!(path.kind, snap::tracking::PathKind::Polar | snap::tracking::PathKind::Parallel)
+        && let Some(base3) = app.session.current_prompt().and_then(|p| p.base3)
+    {
+        return base3;
+    }
+    app.session
+        .tracking
+        .acquired
+        .iter()
+        .find(|a| a.at().near(path.from, 1e-6))
+        .and_then(|a| match a {
+            snap::tracking::Acquired::Point { at3: Some(p3), .. } => Some(*p3),
+            _ => None,
+        })
+        .unwrap_or_else(|| frame.point3(app, path.from))
+}
+
+/// The screen polylines the tracking guides are painted as (what [`draw_tracking`] draws).
+/// Each path is lifted from the tracker's 2D frame onto its real 3D anchor along the spatial
+/// direction of the tracked axis (BUG-005). Exposed for the regression tests.
+#[doc(hidden)]
+pub fn tracking_guide_polylines(app: &CadApp, xf: &Xf, far: f64) -> Vec<Vec<Pos2>> {
+    let Some(tr) = app.canvas.track.as_ref() else { return Vec::new() };
+    let frame = app.canvas.track_frame;
+    tr.paths
+        .iter()
+        .map(|path| {
+            let anchor3 = track_path_anchor3(app, path, frame);
+            track_path_world_points(&path.shape, tr.point, far)
+                .into_iter()
+                .map(|p2| xf.to_screen3(anchor3 + frame.dir3(app, p2 - path.from)))
+                .collect()
+        })
+        .collect()
+}
+
 /// Acquired tracking points (small `+`, `//` for a Parallel line), the dotted paths the cursor
 /// is on and the tooltip naming them ("Endpoint: 5.0000 < 90°").
-fn draw_tracking(p: &egui::Painter, xf: &Xf, acquired: &[snap::tracking::Acquired], track: Option<&snap::tracking::Track>, far: f64) {
-    use snap::tracking::{Acquired, PathShape};
+fn draw_tracking(p: &egui::Painter, app: &CadApp, xf: &Xf, far: f64) {
+    use snap::tracking::Acquired;
     let t = Tokens::get();
     let st = Stroke::new(1.0, t.snap);
-    for a in acquired {
+    for a in &app.session.tracking.acquired {
         let c = if let Some(p3) = a.at3() { xf.to_screen3(p3) } else { xf.to_screen(a.at()) };
         if let Acquired::Parallel { .. } = a {
             p.line_segment([c + vec2(-5.0, 3.0), c + vec2(-1.0, -5.0)], st);
@@ -2717,26 +2826,17 @@ fn draw_tracking(p: &egui::Painter, xf: &Xf, acquired: &[snap::tracking::Acquire
             p.line_segment([c + vec2(0.0, -4.0), c + vec2(0.0, 4.0)], st);
         }
     }
-    let Some(tr) = track else { return };
+    let Some(tr) = app.canvas.track.as_ref() else { return };
+    let frame = app.canvas.track_frame;
     let mut tips = Vec::new();
     for path in &tr.paths {
-        // Around the cursor only (a path's origin may be far off screen).
-        let pts: Vec<Pos2> = match path.shape {
-            PathShape::Ray { origin, dir } => {
-                let back = (tr.point - origin).dot(dir).clamp(0.0, far);
-                vec![xf.to_screen(tr.point - dir * back), xf.to_screen(tr.point + dir * far)]
-            }
-            PathShape::Line { dir, .. } => vec![xf.to_screen(tr.point - dir * far), xf.to_screen(tr.point + dir * far)],
-            PathShape::Circle { center, radius, .. } => {
-                let (a0, span) = (center.angle_to(tr.point), (far / radius).min(std::f64::consts::PI));
-                (0..=96).map(|i| xf.to_screen(Vec2::polar(center, radius, a0 - span + span * f64::from(i) / 48.0))).collect()
-            }
-            PathShape::Ellipse { center, major, ratio, .. } => {
-                let e = cadcraft_geom::Ellipse::full(center, major, ratio);
-                let (t0, span) = (e.param_of(tr.point), (far / (major.len() * ratio.min(1.0))).min(std::f64::consts::PI));
-                (0..=96).map(|i| xf.to_screen(e.at_param(t0 - span + span * f64::from(i) / 48.0))).collect()
-            }
-        };
+        // Around the cursor only (a path's origin may be far off screen), lifted from the
+        // tracker's 2D frame onto the path's real 3D anchor (BUG-005).
+        let anchor3 = track_path_anchor3(app, path, frame);
+        let pts: Vec<Pos2> = track_path_world_points(&path.shape, tr.point, far)
+            .into_iter()
+            .map(|p2| xf.to_screen3(anchor3 + frame.dir3(app, p2 - path.from)))
+            .collect();
         p.extend(Shape::dotted_line(&pts, t.snap, 6.0, 1.0));
         let (distance, angle) = (
             cadcraft_engine::units::format_distance(path.from.dist(tr.point), 2, 4),
@@ -2751,7 +2851,13 @@ fn draw_tracking(p: &egui::Painter, xf: &Xf, acquired: &[snap::tracking::Acquire
     if let Some(o) = tr.object {
         tips.push(crate::i18n::t(o).to_string());
     }
-    let at = xf.to_screen(tr.point);
+    let at = match tr.paths.first() {
+        Some(path) => {
+            let anchor3 = track_path_anchor3(app, path, frame);
+            xf.to_screen3(anchor3 + frame.dir3(app, tr.point - path.from))
+        }
+        None => xf.to_screen(tr.point),
+    };
     if tr.paths.len() > 1 || tr.object.is_some() {
         p.line_segment([at + vec2(-4.0, -4.0), at + vec2(4.0, 4.0)], st);
         p.line_segment([at + vec2(4.0, -4.0), at + vec2(-4.0, 4.0)], st);
@@ -3122,6 +3228,18 @@ fn resolve_point_before_apparent_snap(
         };
         (pp, r2)
     };
+    // The 2D frame the engine tracker works in for this cursor: the painted guides lift from
+    // it onto the real 3D anchor of the operation instead of the Z=0 floor (BUG-005).
+    app.canvas.track_frame = if spatial {
+        TrackFrame::WorldXy
+    } else if fixed_plane.is_some() || !is_world_ucs {
+        TrackFrame::Ucs
+    } else if line_prompt || prompt_base3.is_some() {
+        TrackFrame::Plane(plane, continuation_offset)
+    } else {
+        // `raw_world` comes from `Xf::to_world`, which unprojects onto the world XY plane.
+        TrackFrame::WorldXy
+    };
     let prompt_point = |p: Vec2| {
         if spatial && let Some(origin) = plane_point {
             let normal = if is_world_ucs {
@@ -3408,7 +3526,7 @@ fn resolve_point_before_apparent_snap(
         } else if let Some(track) = &app.canvas.track {
             // POLAR and OTRACK follow the UCS plane passing through the 3D anchor (base3 or acquired at3).
             let anchor3 = track.paths.first().and_then(|path| match path.kind {
-                snap::tracking::PathKind::Polar => prompt_base3,
+                snap::tracking::PathKind::Polar | snap::tracking::PathKind::Parallel => prompt_base3,
                 snap::tracking::PathKind::Alignment => {
                     app.session.tracking.acquired.iter().find(|a| a.at().near(path.from, 1e-6)).and_then(|a| a.at3())
                 }
@@ -3421,9 +3539,12 @@ fn resolve_point_before_apparent_snap(
             } else if let Some(a3) = anchor3 {
                 // `eff` is expressed in the active drawing plane's 2D coordinates whenever the
                 // prompt resolves on that plane (LINE continuations and prompts with a 3D base);
-                // rebuild the 3D point on that plane through the tracking anchor. In world UCS
-                // with a non-plane prompt `eff` is world XY and only the anchor's elevation is kept.
-                if is_world_ucs && !spatial && (line_prompt || prompt_base3.is_some()) {
+                // rebuild the 3D point on that plane through the tracking anchor. Spatial prompts
+                // track in world XY: keep the anchor's elevation and never re-interpret world XY
+                // coordinates as UCS-local ones (BUG-005: inclined, vertical and offset UCS).
+                if spatial {
+                    Vec3::new(eff.x, eff.y, a3.z)
+                } else if is_world_ucs && (line_prompt || prompt_base3.is_some()) {
                     plane.embed(eff, plane.normal_offset(a3))
                 } else {
                     let a3_local = ucs.to_local(a3);
@@ -3496,8 +3617,10 @@ fn resolve_point_before_apparent_snap(
         }
     }
 
-    // Priority 5: Soft spatial axis tracking, below explicit constraints.
-    let soft_candidate = if line_prompt
+    // Priority 5: Soft spatial axis tracking, below explicit constraints. LINE continuations
+    // and grip editing (STRETCH/MOVE…) both track the spatial axes through the 3D base point.
+    let axis_track_prompt = line_prompt || app.session.running.as_ref().is_some_and(|r| r.id == "grip");
+    let soft_candidate = if axis_track_prompt
         && prompt_base3.is_some()
         && app.session.settings.axistrack
         && !orthomode
@@ -3515,7 +3638,8 @@ fn resolve_point_before_apparent_snap(
         app.canvas.parallel_plane_warning = false;
         app.canvas.track = None;
         app.canvas.axis_track_z_zero = false;
-        return Some((plane.coordinates(axis_point), axis_point));
+        let pt2 = if spatial { axis_point.xy() } else { plane.coordinates(axis_point) };
+        return Some((pt2, axis_point));
     }
 
     // Priority 6: Free plane unprojection
@@ -4832,7 +4956,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     // Acquired tracking points and the polar / tracking paths under the cursor.
     if app.canvas.cursor.is_some() {
-        draw_tracking(&painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0);
+        draw_tracking(&painter, app, &xf, view.height * 4.0);
     }
     if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
         let marker_pos = if let Some(p3) = hit.point3 { xf.to_screen3(p3) } else { xf.to_screen(hit.point) };
