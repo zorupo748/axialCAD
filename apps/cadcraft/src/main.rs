@@ -22,6 +22,7 @@ mod logging;
 mod mcp_credentials;
 mod mcp_oauth_bridge;
 mod mcp_panel;
+mod mcp_state;
 mod mcp_tunnel;
 mod mcp_tutorial;
 #[cfg(target_os = "macos")]

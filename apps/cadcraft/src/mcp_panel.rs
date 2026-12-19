@@ -33,12 +33,22 @@ const TOOLS: &[&str] = &[
 type CredentialResult = Result<Option<String>, String>;
 type CredentialRunner = Arc<dyn Fn(Action, &str) -> CredentialResult + Send + Sync>;
 
+/// Outcome of a credential job. Lookups fall back to the legacy per-version
+/// profile (the config directory path) when the stable channel profile misses,
+/// and copy the found credential into the stable profile so it survives future
+/// version or worktree changes. The legacy item is never modified or deleted.
+struct CredentialOutcome {
+    result: CredentialResult,
+    migrated_from_legacy: bool,
+    migration_error: Option<String>,
+}
+
 struct PendingCredentialJob {
     kind: CredentialJob,
     service_gen: u64,
     remote_gen: u64,
     oauth_gen: u64,
-    rx: Receiver<CredentialResult>,
+    rx: Receiver<CredentialOutcome>,
 }
 
 struct PendingCheck {
@@ -58,6 +68,9 @@ pub(crate) struct Panel {
     remember: bool,
     secret_service: bool,
     profile: String,
+    legacy_profile: String,
+    oauth_state_dir: Option<PathBuf>,
+    oauth_adopt_legacy_key: bool,
     remote_enabled: bool,
     tunnel_id: String,
     remote_api_key: String,
@@ -106,6 +119,61 @@ enum CredentialJob {
     ClearOAuthBridge,
 }
 
+/// Full Secret Service profile for a job kind under a base profile.
+fn credential_profile(base: &str, kind: &CredentialJob) -> String {
+    match kind {
+        CredentialJob::LoadTunnel | CredentialJob::StoreTunnel => format!("{base}:openai-tunnel-runtime"),
+        CredentialJob::LoadOAuthBridge | CredentialJob::StoreOAuthBridge | CredentialJob::ClearOAuthBridge => {
+            format!("{base}:oauth-bridge-github")
+        }
+        CredentialJob::Load | CredentialJob::Store | CredentialJob::Clear => base.to_string(),
+    }
+}
+
+/// Profiles a job runs against: the stable channel profile first; for lookups
+/// only, the legacy per-version profile of this same instance as a migration
+/// source. Store and Clear never touch the legacy profile.
+fn credential_profiles(base: &str, legacy_base: &str, kind: &CredentialJob, is_lookup: bool) -> Vec<String> {
+    let mut profiles = vec![credential_profile(base, kind)];
+    if is_lookup && !legacy_base.is_empty() {
+        let legacy = credential_profile(legacy_base, kind);
+        if legacy != profiles[0] {
+            profiles.push(legacy);
+        }
+    }
+    profiles
+}
+
+/// Runs one credential job against the stable profile, falling back to the legacy
+/// per-version profiles for lookups and copying any legacy hit into the stable
+/// profile (migration). Store and Clear only ever touch the stable profile.
+fn run_credential_job(runner: &CredentialRunner, action: Action, profiles: &[String]) -> CredentialOutcome {
+    let mut outcome = CredentialOutcome { result: runner(action, &profiles[0]), migrated_from_legacy: false, migration_error: None };
+    if profiles.len() > 1 && matches!(outcome.result, Ok(None)) {
+        for legacy in &profiles[1..] {
+            match runner(Action::Lookup, legacy) {
+                Ok(Some(secret)) => {
+                    outcome.result = Ok(Some(secret));
+                    outcome.migrated_from_legacy = true;
+                    break;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    outcome.result = Err(error);
+                    break;
+                }
+            }
+        }
+    }
+    if outcome.migrated_from_legacy
+        && let Ok(Some(secret)) = &outcome.result
+        && let Err(error) = runner(Action::Store(secret.clone()), &profiles[0])
+    {
+        outcome.migration_error = Some(error);
+    }
+    outcome
+}
+
 impl Panel {
     pub(crate) fn load(storage: Option<&dyn eframe::Storage>, tx: SyncSender<ControlRequest>, wake: ControlWake) -> Self {
         Self::load_with(
@@ -113,7 +181,10 @@ impl Panel {
             tx,
             wake,
             mcp_credentials::available(),
+            crate::mcp_state::keyring_profile(),
             crate::config_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            crate::mcp_state::oauth_state_dir(),
+            crate::mcp_state::legacy_store_present(),
             Arc::new(mcp_credentials::run),
         )
     }
@@ -124,6 +195,9 @@ impl Panel {
         wake: ControlWake,
         secret_service: bool,
         profile: String,
+        legacy_profile: String,
+        oauth_state_dir: Option<PathBuf>,
+        oauth_adopt_legacy_key: bool,
         credential_runner: CredentialRunner,
     ) -> Self {
         let config: Value = storage.and_then(|s| s.get_string(SETTINGS)).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
@@ -150,6 +224,9 @@ impl Panel {
             remember: flag("remember"),
             secret_service,
             profile,
+            legacy_profile,
+            oauth_state_dir,
+            oauth_adopt_legacy_key,
             remote_enabled: flag("remote_enabled"),
             tunnel_id: config.get("tunnel_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
             remote_api_key: String::new(),
@@ -413,18 +490,13 @@ impl Panel {
             self.set_credential_status(kind, unavailable);
             return false;
         }
-        let profile = match kind {
-            CredentialJob::LoadTunnel | CredentialJob::StoreTunnel => format!("{}:openai-tunnel-runtime", self.profile),
-            CredentialJob::LoadOAuthBridge | CredentialJob::StoreOAuthBridge | CredentialJob::ClearOAuthBridge => {
-                format!("{}:oauth-bridge-github", self.profile)
-            }
-            CredentialJob::Load | CredentialJob::Store | CredentialJob::Clear => self.profile.clone(),
-        };
+        let profiles = credential_profiles(&self.profile, &self.legacy_profile, &kind, matches!(action, Action::Lookup));
         let wake = Arc::clone(&self.backend.wake);
         let runner = Arc::clone(&self.credential_runner);
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new().name("cadcraft-mcp-credentials".into()).spawn(move || {
-            let _ = tx.send(runner(action, &profile));
+            let outcome = run_credential_job(&runner, action, &profiles);
+            let _ = tx.send(outcome);
             wake();
         }) {
             Ok(_) => {
@@ -453,7 +525,7 @@ impl Panel {
 
         if let Some(job) = &self.credential_job {
             match job.rx.try_recv() {
-                Ok(result) => {
+                Ok(outcome) => {
                     let kind = job.kind;
                     let service_gen = job.service_gen;
                     let remote_gen = job.remote_gen;
@@ -462,6 +534,7 @@ impl Panel {
                     let service_current = service_gen == self.service_generation;
                     let remote_current = service_current && remote_gen == self.remote_generation;
                     let oauth_current = oauth_gen == self.oauth_generation;
+                    let CredentialOutcome { result, migrated_from_legacy, migration_error } = outcome;
                     match (kind, result) {
                         (CredentialJob::Load, Ok(Some(token))) if service_current && self.enabled && self.remember && !self.is_running() => {
                             self.bind(Some(token));
@@ -552,6 +625,15 @@ impl Panel {
                             self.oauth_bridge_status = error;
                         }
                         _ => {}
+                    }
+                    if service_current
+                        && migrated_from_legacy
+                        && let Some(error) = migration_error
+                    {
+                        self.set_credential_status(
+                            kind,
+                            format!("Saved credentials were found in the legacy per-version profile but could not be copied to the persistent profile: {error}"),
+                        );
                     }
                     self.run_pending_clear_jobs();
                 }
@@ -796,6 +878,12 @@ impl Panel {
             self.oauth_bridge_status = "The local MCP server is not running.".into();
             return;
         };
+        if let Some(dir) = &self.oauth_state_dir
+            && let Err(error) = crate::mcp_state::ensure_oauth_state_dir(dir)
+        {
+            self.oauth_bridge_status = error;
+            return;
+        }
         let config = crate::mcp_oauth_bridge::BridgeConfig {
             mcp_port: gateway.port(),
             pairing_token: gateway.token().to_string(),
@@ -804,6 +892,8 @@ impl Panel {
             allowed_user: self.oauth_allowed_user.trim().to_owned(),
             client_id: self.oauth_client_id.trim().to_owned(),
             client_secret: self.oauth_client_secret.clone(),
+            oauth_state_dir: self.oauth_state_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
+            adopt_legacy_key: self.oauth_adopt_legacy_key,
         };
         self.oauth_generation = self.oauth_generation.wrapping_add(1);
         let result = {
@@ -1681,6 +1771,16 @@ mod tests {
         secret_service: bool,
         runner: CredentialRunner,
     ) -> (Panel, mpsc::Receiver<ControlRequest>, mpsc::Receiver<()>) {
+        test_panel_with_profiles(storage, secret_service, "test-profile", "legacy-test-profile", runner)
+    }
+
+    fn test_panel_with_profiles(
+        storage: Option<&dyn eframe::Storage>,
+        secret_service: bool,
+        profile: &str,
+        legacy_profile: &str,
+        runner: CredentialRunner,
+    ) -> (Panel, mpsc::Receiver<ControlRequest>, mpsc::Receiver<()>) {
         let (tx, rx) = mpsc::sync_channel(8);
         let (wake_tx, wake_rx) = mpsc::channel();
         let wake_tx = Mutex::new(wake_tx);
@@ -1689,12 +1789,16 @@ mod tests {
                 let _ = guard.send(());
             }
         });
-        let panel = Panel::load_with(storage, tx, wake, secret_service, "test-profile".into(), runner);
+        let panel = Panel::load_with(storage, tx, wake, secret_service, profile.into(), legacy_profile.into(), None, false, runner);
         (panel, rx, wake_rx)
     }
 
     fn noop_runner() -> CredentialRunner {
         Arc::new(|_, _| Ok(None))
+    }
+
+    fn cred_outcome(result: CredentialResult) -> CredentialOutcome {
+        CredentialOutcome { result, migrated_from_legacy: false, migration_error: None }
     }
 
     fn assert_port_released(port: u16) {
@@ -1976,7 +2080,7 @@ mod tests {
             rx: rx_lt,
         });
         panel_c.set_remote_enabled(false);
-        tx_lt.send(Ok(Some("late-runtime-key".into()))).unwrap();
+        tx_lt.send(cred_outcome(Ok(Some("late-runtime-key".into())))).unwrap();
         panel_c.poll(None);
         assert!(!panel_c.remote_enabled);
         assert!(panel_c.tunnel.is_none());
@@ -1991,7 +2095,7 @@ mod tests {
             rx: rx_st,
         });
         panel_c.set_enabled(false);
-        tx_st.send(Ok(None)).unwrap();
+        tx_st.send(cred_outcome(Ok(None))).unwrap();
         panel_c.poll(None);
         assert!(!panel_c.remember_remote_key);
         assert!(panel_c.tunnel.is_none());
@@ -2319,5 +2423,194 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(cfg["listen_port"])), Handler)
         assert!(panel.is_running());
 
         panel.stop();
+    }
+
+    #[test]
+    fn credential_profiles_fall_back_to_legacy_only_for_lookups() {
+        // Lookups try the stable channel profile first, then this instance's own
+        // legacy per-version profile.
+        assert_eq!(
+            credential_profiles("axialcad-mcp:experimental", "/old/worktree/config", &CredentialJob::LoadOAuthBridge, true),
+            vec!["axialcad-mcp:experimental:oauth-bridge-github", "/old/worktree/config:oauth-bridge-github"]
+        );
+        // Store and Clear never touch the legacy profile.
+        assert_eq!(
+            credential_profiles("axialcad-mcp:experimental", "/old/worktree/config", &CredentialJob::StoreOAuthBridge, false),
+            vec!["axialcad-mcp:experimental:oauth-bridge-github"]
+        );
+        assert_eq!(
+            credential_profiles("axialcad-mcp:experimental", "/old/worktree/config", &CredentialJob::Clear, false),
+            vec!["axialcad-mcp:experimental"]
+        );
+        // No legacy profile configured, or legacy identical to the stable one: single profile.
+        assert_eq!(credential_profiles("stable", "", &CredentialJob::Load, true), vec!["stable"]);
+        assert_eq!(credential_profiles("stable", "stable", &CredentialJob::Load, true), vec!["stable"]);
+        // Tunnel runtime keys use their own suffix under both namespaces.
+        assert_eq!(
+            credential_profiles("stable", "legacy", &CredentialJob::LoadTunnel, true),
+            vec!["stable:openai-tunnel-runtime", "legacy:openai-tunnel-runtime"]
+        );
+    }
+
+    #[test]
+    fn run_credential_job_migrates_legacy_hits_into_the_stable_profile() {
+        use std::collections::HashMap;
+
+        struct FakeKeyring {
+            map: Mutex<HashMap<String, String>>,
+            log: Mutex<Vec<String>>,
+            fail_store: bool,
+        }
+        impl FakeKeyring {
+            fn runner(self: &Arc<Self>) -> CredentialRunner {
+                let keyring = Arc::clone(self);
+                Arc::new(move |action, profile| {
+                    let mut log = keyring.log.lock().unwrap();
+                    match action {
+                        Action::Lookup => {
+                            log.push(format!("lookup {profile}"));
+                            Ok(keyring.map.lock().unwrap().get(profile).cloned())
+                        }
+                        Action::Store(secret) => {
+                            log.push(format!("store {profile}"));
+                            if keyring.fail_store {
+                                return Err("keyring locked".into());
+                            }
+                            keyring.map.lock().unwrap().insert(profile.to_string(), secret);
+                            Ok(None)
+                        }
+                        Action::Clear => {
+                            log.push(format!("clear {profile}"));
+                            keyring.map.lock().unwrap().remove(profile);
+                            Ok(None)
+                        }
+                    }
+                })
+            }
+        }
+
+        let profiles = vec!["stable".to_string(), "legacy".to_string()];
+
+        // Stable hit: no legacy query, no migration store.
+        let keyring = Arc::new(FakeKeyring {
+            map: Mutex::new(HashMap::from([("stable".to_string(), "s3cret".to_string())])),
+            log: Mutex::new(Vec::new()),
+            fail_store: false,
+        });
+        let outcome = run_credential_job(&keyring.runner(), Action::Lookup, &profiles);
+        assert_eq!(outcome.result, Ok(Some("s3cret".to_string())));
+        assert!(!outcome.migrated_from_legacy);
+        assert_eq!(*keyring.log.lock().unwrap(), vec!["lookup stable"]);
+
+        // Stable miss + legacy hit: secret returned AND copied into the stable
+        // profile; the legacy item is left untouched.
+        let keyring = Arc::new(FakeKeyring {
+            map: Mutex::new(HashMap::from([("legacy".to_string(), "s3cret".to_string())])),
+            log: Mutex::new(Vec::new()),
+            fail_store: false,
+        });
+        let outcome = run_credential_job(&keyring.runner(), Action::Lookup, &profiles);
+        assert_eq!(outcome.result, Ok(Some("s3cret".to_string())));
+        assert!(outcome.migrated_from_legacy);
+        assert!(outcome.migration_error.is_none());
+        assert_eq!(*keyring.log.lock().unwrap(), vec!["lookup stable", "lookup legacy", "store stable"]);
+        let map = keyring.map.lock().unwrap();
+        assert_eq!(map.get("stable"), Some(&"s3cret".to_string()));
+        assert_eq!(map.get("legacy"), Some(&"s3cret".to_string()), "legacy item must not be modified");
+        drop(map);
+
+        // Both miss: plain miss, no store.
+        let keyring = Arc::new(FakeKeyring { map: Mutex::new(HashMap::new()), log: Mutex::new(Vec::new()), fail_store: false });
+        let outcome = run_credential_job(&keyring.runner(), Action::Lookup, &profiles);
+        assert_eq!(outcome.result, Ok(None));
+        assert!(!outcome.migrated_from_legacy);
+        assert_eq!(*keyring.log.lock().unwrap(), vec!["lookup stable", "lookup legacy"]);
+
+        // Migration store failure: the credential still works this session and the
+        // failure is reported honestly instead of being silently dropped.
+        let keyring = Arc::new(FakeKeyring {
+            map: Mutex::new(HashMap::from([("legacy".to_string(), "s3cret".to_string())])),
+            log: Mutex::new(Vec::new()),
+            fail_store: true,
+        });
+        let outcome = run_credential_job(&keyring.runner(), Action::Lookup, &profiles);
+        assert_eq!(outcome.result, Ok(Some("s3cret".to_string())));
+        assert!(outcome.migrated_from_legacy);
+        assert_eq!(outcome.migration_error.as_deref(), Some("keyring locked"));
+    }
+
+    #[test]
+    fn saved_credentials_survive_version_change_within_a_channel() {
+        use std::collections::HashMap;
+
+        // Fictitious keyring shared by all "instances"; no real Secret Service.
+        let map = Arc::new(Mutex::new(HashMap::new()));
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let runner: CredentialRunner = {
+            let map = Arc::clone(&map);
+            let log = Arc::clone(&log);
+            Arc::new(move |action, profile| match action {
+                Action::Lookup => {
+                    log.lock().unwrap().push(format!("lookup {profile}"));
+                    Ok(map.lock().unwrap().get(profile).cloned())
+                }
+                Action::Store(secret) => {
+                    log.lock().unwrap().push(format!("store {profile}"));
+                    map.lock().unwrap().insert(profile.to_string(), secret);
+                    Ok(None)
+                }
+                Action::Clear => {
+                    log.lock().unwrap().push(format!("clear {profile}"));
+                    map.lock().unwrap().remove(profile);
+                    Ok(None)
+                }
+            })
+        };
+        let token = "0123456789abcdef".repeat(4);
+        let storage = Storage(Some(json!({"enabled":true, "autostart":false, "remember":true, "port":0}).to_string()));
+
+        // Instance A (old version/worktree): the credential only exists under the
+        // legacy per-version profile (the config directory path).
+        map.lock().unwrap().insert("/old/worktree/config".to_string(), token.clone());
+        let (mut panel_a, _rx_a, wake_rx_a) =
+            test_panel_with_profiles(Some(&storage), true, "axialcad-mcp:experimental", "/old/worktree/config", Arc::clone(&runner));
+        panel_a.start();
+        wake_rx_a.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel_a.poll(None);
+        assert!(panel_a.is_running(), "migrated credential must start the local MCP server");
+        assert_eq!(panel_a.gateway.as_ref().unwrap().token(), token);
+        {
+            let map = map.lock().unwrap();
+            assert_eq!(map.get("axialcad-mcp:experimental"), Some(&token), "credential must be copied to the stable profile");
+            assert_eq!(map.get("/old/worktree/config"), Some(&token), "legacy item must be left untouched");
+        }
+        assert_eq!(*log.lock().unwrap(), vec!["lookup axialcad-mcp:experimental", "lookup /old/worktree/config", "store axialcad-mcp:experimental"]);
+        panel_a.stop();
+
+        // Instance B (new version/worktree, new config directory): the stable
+        // profile already holds the credential, so it loads with no legacy query
+        // and no re-entry of the secret.
+        log.lock().unwrap().clear();
+        let (mut panel_b, _rx_b, wake_rx_b) =
+            test_panel_with_profiles(Some(&storage), true, "axialcad-mcp:experimental", "/new/worktree/config", Arc::clone(&runner));
+        panel_b.start();
+        wake_rx_b.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel_b.poll(None);
+        assert!(panel_b.is_running(), "credential must survive the version change");
+        assert_eq!(panel_b.gateway.as_ref().unwrap().token(), token);
+        assert_eq!(*log.lock().unwrap(), vec!["lookup axialcad-mcp:experimental"]);
+        panel_b.stop();
+
+        // Instance C (different channel): fully isolated, no cross-channel copies.
+        log.lock().unwrap().clear();
+        let (mut panel_c, _rx_c, wake_rx_c) =
+            test_panel_with_profiles(Some(&storage), true, "axialcad-mcp:academic", "/academic/install/config", Arc::clone(&runner));
+        panel_c.start();
+        wake_rx_c.recv_timeout(Duration::from_secs(2)).unwrap();
+        panel_c.poll(None);
+        assert!(!panel_c.is_running());
+        assert!(panel_c.pairing_recovery);
+        assert!(!map.lock().unwrap().contains_key("axialcad-mcp:academic"), "no cross-channel credential copies");
+        assert_eq!(*log.lock().unwrap(), vec!["lookup axialcad-mcp:academic", "lookup /academic/install/config"]);
     }
 }

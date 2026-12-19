@@ -33,8 +33,10 @@ const MAX_SYMLINK_HOPS: usize = 16;
 
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
-const BRIDGE_SCRIPT: &str = r#"import json
+const BRIDGE_SCRIPT: &str = r#"import base64
+import json
 import os
+import secrets
 import select
 import signal
 import socket
@@ -171,6 +173,51 @@ class _InstanceHeaderMiddleware:
 _allowed_user = _cfg["allowed_user"]
 _public_url = _cfg["public_url"]
 
+# Persistent JWT signing key. FastMCP used to derive this key from the upstream
+# client secret on every boot; any secret change produced a new key, a new
+# encrypted client-store fingerprint and orphaned the ChatGPT client
+# registration (forced re-registration). The key is now generated once, stored
+# privately next to this state directory and reused across restarts, binary
+# updates and worktree changes. On the first run after the fix, the legacy
+# secret-derived key is adopted so the existing client store keeps working.
+_jwt_key = None
+_state_dir = _cfg.get("oauth_state_dir") or ""
+if _state_dir:
+    _key_file = os.path.join(_state_dir, "signing-key")
+    try:
+        with open(_key_file, "r", encoding="ascii") as _f:
+            _stored_key = _f.read().strip()
+        if len(base64.b64decode(_stored_key, altchars=b"-_", validate=True)) >= 32:
+            _jwt_key = _stored_key.encode("ascii")
+    except (OSError, ValueError, UnicodeError):
+        _jwt_key = None
+    if _jwt_key is None:
+        from fastmcp.server.auth.jwt_issuer import derive_jwt_key
+
+        if _cfg.get("adopt_legacy_key"):
+            # One-time adoption: reproduce exactly the key FastMCP derived from
+            # the upstream secret, so the existing encrypted client store (same
+            # fingerprint directory) and the registrations inside it keep working.
+            _jwt_key = derive_jwt_key(
+                high_entropy_material=_cfg["github_client_secret"],
+                salt="fastmcp-jwt-signing-key",
+            )
+        else:
+            _jwt_key = base64.urlsafe_b64encode(secrets.token_bytes(32))
+        try:
+            os.makedirs(_state_dir, mode=0o700, exist_ok=True)
+            _tmp_key_file = "%s.tmp.%d" % (_key_file, os.getpid())
+            with open(_tmp_key_file, "w", encoding="ascii") as _f:
+                _f.write(_jwt_key.decode("ascii"))
+            os.chmod(_tmp_key_file, 0o600)
+            os.replace(_tmp_key_file, _key_file)
+        except OSError:
+            pass
+    del _key_file
+if _jwt_key is None:
+    # No persistent state directory available: ephemeral key for this run only.
+    _jwt_key = base64.urlsafe_b64encode(secrets.token_bytes(32))
+
 
 class _PrivateGitHubVerifier(GitHubTokenVerifier):
     async def verify_token(self, token: str):
@@ -189,6 +236,7 @@ _auth = OAuthProxy(
     upstream_client_secret=_cfg["github_client_secret"],
     token_verifier=_PrivateGitHubVerifier(required_scopes=["read:user"]),
     base_url=_public_url,
+    jwt_signing_key=_jwt_key,
     allowed_client_redirect_uris=[
         "https://chatgpt.com/connector_platform_oauth_redirect",
         "https://chatgpt.com/connector/oauth/*",
@@ -259,6 +307,12 @@ pub(crate) struct BridgeConfig {
     pub(crate) allowed_user: String,
     pub(crate) client_id: String,
     pub(crate) client_secret: String,
+    /// Directory holding the persistent JWT signing key (`signing-key` inside).
+    /// Empty means ephemeral (no persistence across restarts).
+    pub(crate) oauth_state_dir: String,
+    /// Adopt the legacy secret-derived signing key on first run so the existing
+    /// encrypted FastMCP client store (and its client registrations) keep working.
+    pub(crate) adopt_legacy_key: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -434,6 +488,8 @@ impl OAuthBridgeProcess {
             "github_client_secret": config.client_secret,
             "pairing_token": config.pairing_token,
             "instance_nonce": instance_nonce,
+            "oauth_state_dir": config.oauth_state_dir,
+            "adopt_legacy_key": config.adopt_legacy_key,
         })
         .to_string();
 
@@ -701,6 +757,13 @@ fn validate_config(config: &BridgeConfig) -> Result<(), String> {
         || config.client_secret.chars().any(char::is_control)
     {
         return Err("Enter the GitHub OAuth client secret or save it in Secret Service.".into());
+    }
+    if !config.oauth_state_dir.is_empty()
+        && (config.oauth_state_dir.len() > 1024
+            || !Path::new(&config.oauth_state_dir).is_absolute()
+            || config.oauth_state_dir.chars().any(char::is_control))
+    {
+        return Err("The OAuth state directory must be an absolute path.".into());
     }
     Ok(())
 }
@@ -978,9 +1041,20 @@ fn collect_diagnostics(stderr: impl Read, sink: &Mutex<VecDeque<String>>, secret
             if !text.is_empty() {
                 let lower = text.to_ascii_lowercase();
                 let sensitive = secrets.iter().any(|secret| !secret.is_empty() && text.contains(secret))
-                    || ["authorization", "bearer ", "client_secret", "github_client_secret", "access_token", "refresh_token", "pairing_token"]
-                        .iter()
-                        .any(|needle| lower.contains(needle));
+                    || [
+                        "authorization",
+                        "bearer ",
+                        "client_secret",
+                        "github_client_secret",
+                        "access_token",
+                        "refresh_token",
+                        "pairing_token",
+                        "jwt_signing_key",
+                        "signing_key",
+                        "signing-key",
+                    ]
+                    .iter()
+                    .any(|needle| lower.contains(needle));
                 let safe = if sensitive { "Sensitive OAuth bridge diagnostic omitted.".to_string() } else { text.chars().take(512).collect() };
                 if let Ok(mut entries) = sink.lock() {
                     if entries.len() == 64 {
@@ -1115,6 +1189,8 @@ srv.serve_forever()
             allowed_user: DEFAULT_ALLOWED_USER.into(),
             client_id: "synthetic-client-id".into(),
             client_secret: "synthetic-client-secret".into(),
+            oauth_state_dir: String::new(),
+            adopt_legacy_key: false,
         };
 
         let mut bridge = OAuthBridgeProcess::start_with(
@@ -1292,6 +1368,8 @@ while sys.stdin.buffer.read(1) != b"":
             allowed_user: DEFAULT_ALLOWED_USER.into(),
             client_id: "synthetic-client-id".into(),
             client_secret: "synthetic-client-secret".into(),
+            oauth_state_dir: String::new(),
+            adopt_legacy_key: false,
         };
         let bridge = OAuthBridgeProcess::start_with(
             config,
@@ -1427,7 +1505,7 @@ while sys.stdin.buffer.read(1) != b"":
         let secret = "GITHUB_SECRET_MARKER_VALUE";
         let secrets = [secret.to_string(), pairing.to_string(), format!("Bearer {pairing}")];
         let overlong = format!("{}{secret}\n", "x".repeat(MAX_DIAGNOSTIC_LINE_BYTES - 10));
-        let input = format!("{overlong}failed auth for {pairing}\noauth bridge listening\n");
+        let input = format!("{overlong}failed auth for {pairing}\nrefreshing jwt_signing_key material\noauth bridge listening\n");
         let sink = Mutex::new(VecDeque::new());
         collect_diagnostics(input.as_bytes(), &sink, &secrets, Arc::new(|| {}));
         let entries: Vec<String> = sink.lock().unwrap().iter().cloned().collect();
@@ -1436,8 +1514,96 @@ while sys.stdin.buffer.read(1) != b"":
             vec![
                 "Overlong OAuth bridge diagnostic omitted.".to_string(),
                 "Sensitive OAuth bridge diagnostic omitted.".to_string(),
+                "Sensitive OAuth bridge diagnostic omitted.".to_string(),
                 "oauth bridge listening".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn validate_config_rejects_relative_or_hostile_oauth_state_dir() {
+        let base = || BridgeConfig {
+            mcp_port: 17978,
+            pairing_token: "a".repeat(64),
+            listen_port: 8081,
+            public_url: DEFAULT_PUBLIC_URL.into(),
+            allowed_user: DEFAULT_ALLOWED_USER.into(),
+            client_id: "synthetic-client-id".into(),
+            client_secret: "synthetic-client-secret".into(),
+            oauth_state_dir: String::new(),
+            adopt_legacy_key: false,
+        };
+        // Empty (ephemeral) is accepted.
+        assert!(validate_config(&base()).is_ok());
+        // Absolute path is accepted.
+        let mut config = base();
+        config.oauth_state_dir = "/tmp/axialcad-oauth-state".into();
+        assert!(validate_config(&config).is_ok());
+        // Relative paths are rejected (the key file must not depend on the cwd,
+        // which changes between versions and worktrees).
+        let mut config = base();
+        config.oauth_state_dir = "relative/path".into();
+        assert!(validate_config(&config).unwrap_err().contains("absolute"));
+        let mut config = base();
+        config.oauth_state_dir = "./state".into();
+        assert!(validate_config(&config).unwrap_err().contains("absolute"));
+    }
+
+    #[test]
+    fn bridge_script_persists_signing_key_and_adopts_legacy_derivation() {
+        // The signing key must be passed explicitly so FastMCP stops deriving it
+        // from the upstream secret on every boot.
+        assert!(BRIDGE_SCRIPT.contains("jwt_signing_key=_jwt_key"));
+        // One-time adoption reprodues the legacy secret-derived key so the existing
+        // encrypted client store (and its registrations) keep working.
+        assert!(BRIDGE_SCRIPT.contains("salt=\"fastmcp-jwt-signing-key\""));
+        assert!(BRIDGE_SCRIPT.contains("adopt_legacy_key"));
+        // Persisted privately and atomically: 0600 file, tmp + rename.
+        assert!(BRIDGE_SCRIPT.contains("os.chmod(_tmp_key_file, 0o600)"));
+        assert!(BRIDGE_SCRIPT.contains("os.replace(_tmp_key_file, _key_file)"));
+        assert!(BRIDGE_SCRIPT.contains("\"signing-key\""));
+        // Fresh keys are urlsafe-base64 bytes so FastMCP's storage-key derivation
+        // (which calls .decode() on the key) never fails.
+        assert!(BRIDGE_SCRIPT.contains("base64.urlsafe_b64encode(secrets.token_bytes(32))"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn boot_config_carries_oauth_state_dir_and_adoption_flag() {
+        let (root, py_link) = make_test_venv("boot-state");
+        let port = reserve_free_port();
+        let report_file = root.join("boot.json");
+        let synthetic_script = format!(
+            r#"
+import json, sys
+cfg = json.loads(sys.stdin.buffer.readline(16385).decode("utf-8"))
+with open({report:?}, "w") as f:
+    json.dump({{"oauth_state_dir": cfg.get("oauth_state_dir"), "adopt_legacy_key": cfg.get("adopt_legacy_key")}}, f)
+while sys.stdin.buffer.read(1) != b"":
+    pass
+"#,
+            report = report_file.to_str().unwrap()
+        );
+        let config = BridgeConfig {
+            mcp_port: 17978,
+            pairing_token: "a".repeat(64),
+            listen_port: port,
+            public_url: DEFAULT_PUBLIC_URL.into(),
+            allowed_user: DEFAULT_ALLOWED_USER.into(),
+            client_id: "synthetic-client-id".into(),
+            client_secret: "synthetic-client-secret".into(),
+            oauth_state_dir: "/tmp/axialcad-oauth-state".into(),
+            adopt_legacy_key: true,
+        };
+        let bridge = OAuthBridgeProcess::start_with(config, &py_link, &synthetic_script, None, Arc::new(|| {})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !report_file.is_file() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let report: Value = serde_json::from_str(&std::fs::read_to_string(&report_file).unwrap()).unwrap();
+        assert_eq!(report["oauth_state_dir"], json!("/tmp/axialcad-oauth-state"));
+        assert_eq!(report["adopt_legacy_key"], json!(true));
+        drop(bridge);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

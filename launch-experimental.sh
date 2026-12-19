@@ -11,6 +11,12 @@
 #                           experimental preferences.
 # Isolated profile: config, logs and recent-files live under the profile dir via
 # AXIALCAD_CONFIG_DIR; the academic install, ~/.local and user drawings are NOT touched.
+# OAuth/MCP credentials are NOT tied to this profile dir: they live in the per-user
+# persistent channel state (Secret Service profile "axialcad-mcp:experimental" and
+# $XDG_DATA_HOME/axialcad-mcp/experimental/oauth/signing-key), so they survive binary
+# updates, worktree changes and profile wipes. Automated tests can override the
+# channel state with AXIALCAD_MCP_CHANNEL=<name> and/or AXIALCAD_MCP_STATE_DIR=<abs dir>
+# (ephemeral) so they never reuse or modify your experimental credentials.
 # Usage: ./launch-experimental.sh [extra app args...]
 # Env overrides: AXIALCAD_EXP_BIN, AXIALCAD_EXP_PROFILE, AXIALCAD_EXP_PORT.
 set -euo pipefail
@@ -28,6 +34,8 @@ fi
 
 mkdir -p "$PROFILE/config"
 export AXIALCAD_CONFIG_DIR="$PROFILE/config"
+# Stable MCP/OAuth channel for this candidate (default channel is "academic").
+export AXIALCAD_MCP_CHANNEL="${AXIALCAD_MCP_CHANNEL:-experimental}"
 
 echo "axialCAD experimental — isolated profile: $PROFILE"
 echo "control channel: 127.0.0.1:$PORT (JSON lines; see docs/control-protocol.md)"
