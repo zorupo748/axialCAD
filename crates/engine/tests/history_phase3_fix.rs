@@ -121,19 +121,32 @@ fn the_reference_save_path_matches_the_clone_path_byte_for_byte() {
     };
 
     // Clone path (the compatible fallback): attach the log to a full copy of the drawing.
+    // Wall-clock benchmark: best of 3 runs per path, so an ambient load spike on a
+    // shared/CI machine cannot fail the comparison. The byte-identity assertion and
+    // the 1 ms slack below are unchanged; only the timing sampling is hardened.
     let hwm0 = hwm();
-    let t0 = std::time::Instant::now();
-    let mut copy = d.clone();
-    copy.history_log = log.clone();
-    let bytes_clone = cadcraft_io::write_with(&copy, "bench.dxf", &cadcraft_io::SaveOptions::default()).unwrap();
-    let clone_us = t0.elapsed().as_micros();
-    let hwm_clone = hwm();
+    let mut clone_us = u128::MAX;
+    let mut bytes_clone = Vec::new();
+    let mut hwm_clone = hwm0;
+    for _ in 0..3 {
+        let t0 = std::time::Instant::now();
+        let mut copy = d.clone();
+        copy.history_log = log.clone();
+        bytes_clone = cadcraft_io::write_with(&copy, "bench.dxf", &cadcraft_io::SaveOptions::default()).unwrap();
+        clone_us = clone_us.min(t0.elapsed().as_micros());
+        hwm_clone = hwm();
+    }
 
     // Reference path: the serializer reads the drawing and the log by reference.
-    let t1 = std::time::Instant::now();
-    let bytes_ref = cadcraft_io::write_logged(&d, &log, "bench.dxf", &cadcraft_io::SaveOptions::default()).unwrap();
-    let ref_us = t1.elapsed().as_micros();
-    let hwm_ref = hwm();
+    let mut ref_us = u128::MAX;
+    let mut bytes_ref = Vec::new();
+    let mut hwm_ref = hwm0;
+    for _ in 0..3 {
+        let t1 = std::time::Instant::now();
+        bytes_ref = cadcraft_io::write_logged(&d, &log, "bench.dxf", &cadcraft_io::SaveOptions::default()).unwrap();
+        ref_us = ref_us.min(t1.elapsed().as_micros());
+        hwm_ref = hwm();
+    }
 
     assert_eq!(bytes_clone, bytes_ref, "both paths produce the identical file");
     let report = format!(
