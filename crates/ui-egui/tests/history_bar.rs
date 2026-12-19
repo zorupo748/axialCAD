@@ -75,15 +75,20 @@ fn clicking_a_chip_opens_details_and_locates_the_affected_entities() {
     h.state_mut().session.execute("view.set", &json!({ "center": [500.0, 500.0], "height": 2000.0 })).unwrap();
     h.run_steps(2);
 
+    // Opening the dropdown must not move the camera or modify the geometry.
+    let revision_before = h.state().session.docs[h.state().session.active].revision;
+    let camera_before = h.state().session.camera().height;
     // Real pointer click on the first chip.
     h.get_by_label("1 Line").click();
     h.run_steps(3);
+    assert_eq!(h.state().session.docs[h.state().session.active].revision, revision_before, "opening never touches the drawing");
+    assert_eq!(h.state().session.camera().height, camera_before, "opening never moves the camera");
     let sel = h.state().history_ui.selected.expect("the chip opens its details");
     let entry = h.state().history_ui.selected_entry().expect("the details resolve the entry").clone();
     assert_eq!(entry.cmd, "line");
     assert_eq!(entry.affected.len(), 1);
     assert_eq!(sel.seq, entry.seq);
-    assert!(h.query_by_label("Operation Details").is_some(), "the details window is shown");
+    assert!(h.query_by_label("#1 Line").is_some(), "the dropdown is shown, anchored to the chip");
 
     // Locate frames the still-existing entity.
     h.get_by_label("Locate").click();
@@ -95,10 +100,11 @@ fn clicking_a_chip_opens_details_and_locates_the_affected_entities() {
     h.run_steps(3);
     assert_eq!(h.state().session.selection().len(), 1);
 
-    // Close dismisses the details.
-    h.get_by_label("Close").click();
+    // Pressing the open chip again closes its dropdown.
+    h.get_by_label("1 Line").click();
     h.run_steps(2);
     assert!(h.state().history_ui.selected.is_none());
+    assert!(h.query_by_label("#1 Line").is_none(), "the dropdown is gone");
 }
 
 #[test]
@@ -199,7 +205,7 @@ fn details_are_cancelled_when_switching_documents_with_colliding_handles() {
     h.run_steps(3);
     let sel = h.state().history_ui.selected.expect("details open in A");
     assert_eq!(sel.doc_uid, uid_a);
-    assert!(h.query_by_label("Operation Details").is_some());
+    assert!(h.query_by_label("#1 Circle").is_some(), "the dropdown is open in A");
 
     // Switch to document B (real click on its file tab when queryable, else the state change).
     let switched = if let Some(tab) = h.query_by_label("B") {
@@ -214,7 +220,7 @@ fn details_are_cancelled_when_switching_documents_with_colliding_handles() {
 
     // The details are cancelled: no window, no selection, and B was never touched.
     assert!(h.state().history_ui.selected.is_none(), "switching documents cancels the details");
-    assert!(h.query_by_label("Operation Details").is_none());
+    assert!(h.query_by_label("#1 Circle").is_none(), "no dropdown without its document");
     assert!(h.state().session.selection().is_empty());
     let cam_b = h.state().session.camera().height;
     h.run_steps(2);
@@ -231,7 +237,7 @@ fn details_are_cancelled_when_switching_documents_with_colliding_handles() {
     h.state_mut().session.active = 0;
     h.run_steps(3);
     assert!(h.state().history_ui.selected.is_none());
-    assert!(h.query_by_label("Operation Details").is_none());
+    assert!(h.query_by_label("#1 Circle").is_none(), "no dropdown without its document");
 }
 
 /// P0: closing the document that owns the details cancels them too.
@@ -245,7 +251,7 @@ fn details_are_cancelled_when_their_document_closes() {
     h.state_mut().session.execute("close", &json!({ "index": 0 })).unwrap();
     h.run_steps(3);
     assert!(h.state().history_ui.selected.is_none(), "closing the owner document cancels the details");
-    assert!(h.query_by_label("Operation Details").is_none());
+    assert!(h.query_by_label("#1 Circle").is_none(), "no dropdown without its document");
 }
 
 /// P1: the details follow undo/redo live instead of showing a static copy.
@@ -255,19 +261,19 @@ fn details_follow_undo_and_redo_live() {
     // Open the details of the last operation.
     h.get_by_label("2 Circle").click();
     h.run_steps(3);
-    assert!(h.query_by_label("State: applied").is_some());
+    assert!(h.query_by_label("applied").is_some(), "the dropdown header shows the live state");
 
     // Undo: the same operation's details immediately show the undone state.
     h.state_mut().session.undo().unwrap().unwrap();
     h.run_steps(3);
     assert!(h.state().history_ui.selected.is_some(), "the details stay open on the same operation");
-    assert!(h.query_by_label("State: undone").is_some(), "the details reflect the undo immediately");
-    assert!(h.query_by_label("State: applied").is_none());
+    assert!(h.query_by_label("undone").is_some(), "the dropdown reflects the undo immediately");
+    assert!(h.query_by_label("applied").is_none());
 
     // Redo: back to applied.
     h.state_mut().session.redo().unwrap().unwrap();
     h.run_steps(3);
-    assert!(h.query_by_label("State: applied").is_some(), "the details reflect the redo immediately");
+    assert!(h.query_by_label("applied").is_some(), "the dropdown reflects the redo immediately");
 }
 
 /// P1: when redo-branch truncation removes the operation, its details close; sequence numbers
@@ -285,7 +291,7 @@ fn details_close_when_truncation_removes_the_operation() {
     h.state_mut().session.execute("solid.box", &json!({ "size": [2.0, 2.0, 2.0] })).unwrap();
     h.run_steps(3);
     assert!(h.state().history_ui.selected.is_none(), "the truncated operation's details close");
-    assert!(h.query_by_label("Operation Details").is_none());
+    assert!(h.query_by_label("#1 Circle").is_none(), "no dropdown without its document");
 
     // Sequence numbers were not reused: the new operation is #3 and the surviving #1 still
     // resolves to the line, not to anything else.
@@ -343,14 +349,14 @@ fn details_distinguish_file_loaded_from_session_operations() {
     h.run_steps(3);
     assert!(h.query_by_label("Loaded from file — no undo snapshot in this session").is_some());
     assert!(h.query_by_label("Session operation — undo/redo available").is_none());
-    h.get_by_label("Close").click();
+    h.get_by_label("1 Line").click();
     h.run_steps(2);
 
-    // Session operation: undo/redo available.
+    // Session operation: no file warning, and the state navigation is offered with its count.
     h.get_by_label("3 Box").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Session operation — undo/redo available").is_some());
     assert!(h.query_by_label("Loaded from file — no undo snapshot in this session").is_none());
+    assert!(h.query_by_label("Previous state (1)").is_some(), "session operations offer real navigation");
 }
 
 #[test]
@@ -417,7 +423,7 @@ fn long_histories_stay_light_and_virtualized() {
 // ---- Compact family-coloured chips redesign ----
 
 /// The header summarizes the selected operation (sequence, full name, live state) and follows
-/// undo/redo like the details window does.
+/// undo/redo like the anchored dropdown does.
 #[test]
 fn the_header_summarizes_the_selected_operation() {
     let mut h = make_harness(app_3d());
@@ -436,8 +442,8 @@ fn the_header_summarizes_the_selected_operation() {
     h.run_steps(3);
     assert!(h.query_by_label("#2 Circle — applied").is_some(), "the header reflects the redo");
 
-    // Closing the details removes the summary.
-    h.get_by_label("Close").click();
+    // Closing the dropdown (pressing the open chip again) removes the summary.
+    h.get_by_label("2 Circle").click();
     h.run_steps(2);
     assert!(h.query_by_label("#2 Circle — applied").is_none());
 }
@@ -610,8 +616,8 @@ fn details_navigation_moves_the_real_stacks_and_counts_honestly() {
     h.get_by_label("1 Line").click();
     h.run_steps(3);
     // Going back before the line would undo both operations; the window says how many.
-    assert!(h.query_by_label("Operations that would be undone: 2").is_some(), "the honest count is shown");
-    h.get_by_label("Previous state").click();
+    assert!(h.query_by_label("Previous state (2)").is_some(), "the honest count is shown inline");
+    h.get_by_label("Previous state (2)").click();
     h.run_steps(3);
     {
         let s = &h.state().session;
@@ -620,8 +626,8 @@ fn details_navigation_moves_the_real_stacks_and_counts_honestly() {
         assert_eq!(s.doc().unwrap().model.iter().count(), 0, "the drawing is back to empty");
     }
     // Forward to the state after the line: only the line comes back.
-    assert!(h.query_by_label("Operations that would be redone: 1").is_some());
-    h.get_by_label("Next state").click();
+    assert!(h.query_by_label("Next state (1)").is_some());
+    h.get_by_label("Next state (1)").click();
     h.run_steps(3);
     {
         let s = &h.state().session;
@@ -670,20 +676,20 @@ fn file_loaded_operations_refuse_navigation_honestly() {
     h.get_by_label("1 Line").click();
     h.run_steps(3);
     assert!(h.query_by_label("Loaded from file — no undo snapshot in this session").is_some());
-    assert!(h.query_by_label("Operations that would be undone: 3").is_none(), "no misleading count for a file operation");
+    assert!(h.query_by_label("Previous state (3)").is_none(), "no misleading count for a file operation");
     let before = (h.state().session.undo_depth(), h.state().session.doc().unwrap().model.iter().count());
     h.get_by_label("Previous state").click();
     h.run_steps(3);
     let after = (h.state().session.undo_depth(), h.state().session.doc().unwrap().model.iter().count());
     assert_eq!(before, after, "a disabled navigation never touches the real stacks");
-    h.get_by_label("Close").click();
+    h.get_by_label("1 Line").click();
     h.run_steps(2);
 
     // A session operation after the file block navigates normally up to the file boundary.
     h.get_by_label("3 Box").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Operations that would be undone: 1").is_some());
-    h.get_by_label("Previous state").click();
+    assert!(h.query_by_label("Previous state (1)").is_some());
+    h.get_by_label("Previous state (1)").click();
     h.run_steps(3);
     assert_eq!(h.state().session.doc().unwrap().model.iter().count(), 1, "only the session box was undone");
     assert_eq!(h.state().session.redo_depth(), 1);
@@ -705,7 +711,7 @@ fn structured_details_render_the_real_geometry() {
     let handle = h.state().session.history().unwrap().entries()[0].affected[0];
     let label = format!("Line (#{})", handle.0);
     assert!(h.query_all(by().label(label.as_str())).next().is_some(), "browser-format handle {label}");
-    h.get_by_label("Close").click();
+    h.get_by_label("1 Line").click();
     h.run_steps(2);
 
     // The circle's details: center, radius and plane normal.
@@ -715,4 +721,115 @@ fn structured_details_render_the_real_geometry() {
     assert!(h.query_by_label("Radius").is_some());
     assert!(h.query_all(by().label("3.000")).next().is_some(), "the real radius");
     assert!(h.query_all(by().label("(20.000, 0.000, 0.000)")).next().is_some(), "the real center");
+}
+
+// ---- Anchored dropdown refinement ----
+
+/// Pressing another chip moves the single open dropdown to that operation.
+#[test]
+fn clicking_another_chip_switches_the_dropdown() {
+    let mut h = make_harness(app_3d());
+    h.get_by_label("1 Line").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("#1 Line").is_some());
+    assert!(h.query_by_label("#2 Circle").is_none());
+
+    // Only one dropdown is open at a time: pressing the other chip switches it.
+    h.get_by_label("2 Circle").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("#1 Line").is_none(), "the previous dropdown closed");
+    assert!(h.query_by_label("#2 Circle").is_some(), "the dropdown moved to the new chip");
+    let sel = h.state().history_ui.selected.expect("still exactly one selection");
+    assert_eq!(sel.seq, 2);
+}
+
+/// Escape closes the dropdown.
+#[test]
+fn escape_closes_the_dropdown() {
+    let mut h = make_harness(app_3d());
+    h.get_by_label("1 Line").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("#1 Line").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().history_ui.selected.is_none(), "Escape closes the dropdown");
+    assert!(h.query_by_label("#1 Line").is_none());
+}
+
+/// A click outside the dropdown and its chip closes it.
+#[test]
+fn click_outside_closes_the_dropdown() {
+    let mut h = make_harness(app_3d());
+    h.get_by_label("1 Line").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("#1 Line").is_some());
+    // A real click on the bar's counter label: outside the dropdown and outside the chip.
+    h.get_by_label("History (2)").click();
+    h.run_steps(3);
+    assert!(h.state().history_ui.selected.is_none(), "the outside click closed the dropdown");
+    assert!(h.query_by_label("#1 Line").is_none());
+}
+
+/// Clicks inside the dropdown are absorbed by it: they never reach the canvas, never move the
+/// camera and never touch the geometry, and the dropdown stays open.
+#[test]
+fn clicking_inside_the_dropdown_does_not_reach_the_canvas() {
+    let mut h = make_harness(app_3d());
+    h.get_by_label("1 Line").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("#1 Line").is_some());
+    let revision = h.state().session.docs[h.state().session.active].revision;
+    let camera = h.state().session.camera().height;
+    let selection = h.state().session.selection().len();
+    // A real click on the dropdown's header label: inside the dropdown, on no button.
+    h.get_by_label("#1 Line").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.docs[h.state().session.active].revision, revision, "the drawing is untouched");
+    assert_eq!(h.state().session.camera().height, camera, "the camera did not move");
+    assert_eq!(h.state().session.selection().len(), selection, "the selection is untouched");
+    assert!(h.state().history_ui.selected.is_some(), "the dropdown stays open");
+    assert!(h.query_by_label("#1 Line").is_some());
+}
+
+/// The dropdown opens upward, directly above its chip, horizontally tied to it, and stays
+/// inside the window even for a chip at the right edge (horizontal clamping).
+#[test]
+fn dropdown_opens_above_the_chip_and_stays_on_screen() {
+    let mut h = make_harness(app_3d());
+    h.get_by_label("2 Circle").click();
+    h.run_steps(4);
+    let chip = h.get_by_label("2 Circle").rect();
+    let header = h.get_by_label("#2 Circle").rect();
+    let select = h.get_by_label("Select").rect();
+    assert!(header.bottom() <= chip.top() + 1.0, "the dropdown is above the chip: header {header:?} chip {chip:?}");
+    assert!(select.bottom() <= chip.top() + 1.0, "even its lowest row stays above the chip: {select:?} vs {chip:?}");
+    assert!(header.center().x > chip.left() - 160.0 && header.center().x < chip.right() + 160.0, "horizontally tied to the chip");
+    let size = h.input().screen_rect.map(|r| r.size()).unwrap_or(egui::vec2(1280.0, 760.0));
+    for r in [header, select] {
+        assert!(r.min.x >= 0.0 && r.max.x <= size.x && r.min.y >= 0.0 && r.max.y <= size.y, "inside the window: {r:?} vs {size:?}");
+    }
+}
+
+/// Horizontal clamping: with the view stuck to the end, the last chip sits at the right edge
+/// and its dropdown must still fit inside the window.
+#[test]
+fn dropdown_clamps_to_the_window_at_the_right_edge() {
+    let mut s = Session::new();
+    for i in 0..24 {
+        let x = (i % 12) as f64 * 5.0;
+        s.execute("line", &json!({ "points": [[x, 0.0], [x + 1.0, 1.0]] })).unwrap();
+    }
+    let mut app = CadApp::new(s, Services::default());
+    app.run("ui.workspace.modeling3d", json!({})).unwrap();
+    let mut h = make_harness(app);
+    // The view sticks to the end: the last chip is visible at the right edge.
+    h.get_by_label("24 Line").click();
+    h.run_steps(4);
+    let size = h.input().screen_rect.map(|r| r.size()).unwrap_or(egui::vec2(1280.0, 760.0));
+    for label in ["#24 Line", "Select", "Locate"] {
+        let r = h.get_by_label(label).rect();
+        assert!(r.min.x >= 0.0 && r.max.x <= size.x, "{label} clamped inside the window: {r:?} vs {size:?}");
+        assert!(r.min.y >= 0.0 && r.max.y <= size.y, "{label} inside vertically: {r:?}");
+    }
+    assert!(h.state().history_ui.selected.is_some(), "the dropdown is open");
 }

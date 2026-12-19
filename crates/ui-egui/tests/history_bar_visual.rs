@@ -36,7 +36,7 @@ fn select(h: &mut Harness<'static, CadApp>, seq: u64) {
 }
 
 /// Real executed commands across families, an undone operation, and the selected operation's
-/// ring, header summary and details window. Saves `/tmp/history-bar.png`.
+/// ring, header summary and anchored dropdown. Saves `/tmp/history-bar.png`.
 #[test]
 fn history_bar_visual() {
     let mut s = Session::new();
@@ -52,8 +52,8 @@ fn history_bar_visual() {
     app.run("ui.workspace.modeling3d", json!({})).unwrap();
 
     let mut h = harness(app, vec2(1280., 760.), 1.0);
-    // Open the details of the rename operation with a real click: selected ring, header
-    // summary and details window all show together.
+    // Open the dropdown of the rename operation with a real click: selected ring, header
+    // summary and anchored dropdown all show together.
     h.get_by_label("5 Set Properties").click();
     h.run_steps(3);
     h.render().unwrap().save("/tmp/history-bar.png").unwrap();
@@ -153,7 +153,7 @@ fn history_bar_small_and_scaled_visual() {
 /// The interactive timeline (Fase 4): the bar's own real undo/redo buttons in the header, the
 /// current-point rule at the applied/undone boundary, the semantic grip classification (a
 /// quadrant drag records "Change radius" with its own icon) and the distinct 3D primitive
-/// icons. The details window of the radius change shows its structured details and the
+/// icons. The anchored dropdown of the radius change shows its structured details and the
 /// previous/next state navigation. Saves `/tmp/history-bar-timeline.png`.
 #[test]
 fn history_bar_timeline_visual() {
@@ -173,7 +173,7 @@ fn history_bar_timeline_visual() {
     app.run("ui.workspace.modeling3d", json!({})).unwrap();
 
     let mut h = harness(app, vec2(1280., 760.), 1.0);
-    // The radius change's details: structured rows and the state navigation buttons.
+    // The radius change's dropdown: structured rows and the state navigation buttons.
     h.get_by_label("3 Change radius").click();
     h.run_steps(3);
     h.render().unwrap().save("/tmp/history-bar-timeline.png").unwrap();
@@ -194,5 +194,7 @@ fn history_bar_timeline_visual() {
     app2.run("ui.workspace.modeling3d", json!({})).unwrap();
     let mut h2 = harness(app2, vec2(1280., 760.), 2.0);
     h2.run_steps(2);
+    h2.get_by_label("3 Change radius").click();
+    h2.run_steps(4);
     h2.render().unwrap().save("/tmp/history-bar-timeline-2x.png").unwrap();
 }

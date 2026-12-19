@@ -9,13 +9,13 @@
 //! The chips are compact tiles — the operation's icon above its brief name — coloured by
 //! command family ([`history_chips`]): drawing, edit, solids, booleans, organization, with
 //! undone, failed and selected states clearly distinguished by shape cues as well as colour.
-//! The full details remain available on hover (tooltip), in the details window of the selected
-//! operation, and as a summary of the selected operation in the bar's header.
+//! The full details remain available on hover (tooltip), in the compact dropdown anchored
+//! above the selected chip, and as a summary of the selected operation in the bar's header.
 //!
-//! The open details are tied to the document they were opened in ([`HistorySelection::doc_uid`],
-//! the stable `DocState::uid`): switching or closing the document cancels them, and executing
+//! The open dropdown is tied to the document they were opened in ([`HistorySelection::doc_uid`],
+//! the stable `DocState::uid`): switching or closing the document cancels it, and executing
 //! Locate/Select re-verifies the identity, so an operation of document A can never act on
-//! document B even when handles collide. The details follow the log live (undo/redo state,
+//! document B even when handles collide. The dropdown follows the log live (undo/redo state,
 //! redo-branch truncation) through a revision-keyed cache, never a permanent static copy.
 
 use cadcraft_doc::{Handle, OpDetails, SolidPrimitive};
@@ -67,6 +67,12 @@ struct ResolvedCache {
 pub struct HistoryUi {
     pub selected: Option<HistorySelection>,
     cache: Option<ResolvedCache>,
+    /// Screen rect of the selected chip, captured while painting it: the dropdown's anchor.
+    /// Updated every frame the chip is visible (the dropdown follows the timeline scroll) and
+    /// kept at its last known position while the chip is scrolled out of the viewport, so the
+    /// dropdown never detaches mid-reading. `None` for programmatic selections that never
+    /// came from a chip click: those resolve their entry but paint no dropdown.
+    anchor: Option<egui::Rect>,
 }
 
 impl HistoryUi {
@@ -74,6 +80,7 @@ impl HistoryUi {
     pub fn clear(&mut self) {
         self.selected = None;
         self.cache = None;
+        self.anchor = None;
     }
 
     /// The resolved entry of the current selection, when it still exists in the log.
@@ -288,13 +295,18 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     {
         app.history_ui.clear();
     }
-    // Resolve before painting, so the header summary and the details window always describe the
+    // Resolve before painting, so the header summary and the dropdown always describe the
     // current log state (undo/redo, redo-branch truncation) on the same frame.
     refresh_resolved(app, doc_uid);
 
     let count = app.session.history().map_or(0, |h| h.len());
     let mut open_details: Option<HistorySelection> = None;
+    let mut close_details = false;
     let mut hide = false;
+    // Screen rects captured while painting the chips: the open chip's (the dropdown anchor)
+    // and any chip clicked this frame (the anchor when the click opens or switches it).
+    let mut selected_chip_rect: Option<egui::Rect> = None;
+    let mut clicked_chip_rect: Option<egui::Rect> = None;
     // Deferred real undo/redo from the bar's own buttons (executed after the panel, like the
     // other actions, never mid-layout).
     let mut pending_nav: Option<&'static str> = None;
@@ -474,10 +486,22 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                                 ui.painter().rect(mark, 0.0, t.text, egui::Stroke::NONE, egui::StrokeKind::Inside);
                             }
                         }
-                        if resp.clicked()
-                            && let Some(uid) = doc_uid
-                        {
-                            open_details = Some(HistorySelection { doc_uid: uid, seq: entry.seq });
+                        // Anchor capture for the dropdown: the open chip's rect and any chip clicked this
+                        // frame, both in screen points.
+                        if selected {
+                            selected_chip_rect = Some(rect);
+                        }
+                        if resp.clicked() {
+                            clicked_chip_rect = Some(rect);
+                            if let Some(uid) = doc_uid {
+                                let sel = HistorySelection { doc_uid: uid, seq: entry.seq };
+                                if app.history_ui.selected == Some(sel) {
+                                    // Pressing the open chip again closes its dropdown.
+                                    close_details = true;
+                                } else {
+                                    open_details = Some(sel);
+                                }
+                            }
                         }
                         let origin = origin_text(app, &entry);
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}", entry.seq, entry.summary)));
@@ -497,117 +521,259 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         let _ = app.run(cmd, serde_json::json!({}));
         refresh_resolved(app, doc_uid);
     }
+    if close_details {
+        app.history_ui.clear();
+    }
+    // While the selected chip is visible, the dropdown follows it (timeline scroll, auto-follow).
+    // Done before processing a click on another chip, so a fresh click anchor is never
+    // overwritten by the previous chip's rect captured during painting.
+    if open_details.is_none()
+        && let Some(r) = selected_chip_rect
+    {
+        app.history_ui.anchor = Some(r);
+    }
     if let Some(sel) = open_details {
         app.history_ui.selected = Some(sel);
         app.history_ui.cache = None;
-        // Resolve immediately so the details window opens on the same frame as the click.
+        app.history_ui.anchor = clicked_chip_rect;
+        // Resolve immediately so the dropdown opens on the same frame as the click.
         refresh_resolved(app, doc_uid);
     }
-
-    // The details of the selected operation, live from the resolved entry.
-    let Some(sel) = app.history_ui.selected else { return };
-    let Some(entry) = app.history_ui.selected_entry().cloned() else { return };
-    let file_seq_max = app.session.docs.get(app.session.active).map_or(0, |d| d.history_file_seq_max);
-    let (back_undoes, fwd_redoes) = app.history_ui.cache.as_ref().map_or((0, 0), |c| (c.back_undoes, c.fwd_redoes));
-    // Handles in the object browser's own format (`Line (#26)`), resolved before the window so
-    // the closure never holds a session borrow.
-    let affected_labels: Vec<String> = {
-        let st = app.session.docs.get(app.session.active);
-        entry
-            .affected
-            .iter()
-            .take(8)
-            .map(|h| match st.and_then(|s| s.doc.model.get(*h)) {
-                Some(e) => format!("{} (#{})", e.kind.type_name(), h.0),
-                None => format!("#{}", h.0),
-            })
-            .collect()
-    };
-    let mut close = false;
-    let mut action: Option<HistoryAction> = None;
-    // Navigate the real undo/redo stacks to the state before/after this operation.
-    let mut goto: Option<bool> = None;
-    egui::Window::new(crate::tl!("Operation Details"))
-        .id(egui::Id::new("cc_history_details"))
-        .collapsible(false)
-        .resizable(false)
-        .default_pos(egui::pos2(620.0, 500.0))
-        .show(ui.ctx(), |ui| {
-            ui.label(egui::RichText::new(format!("#{} {}", entry.seq, crate::i18n::t(&entry.summary))).strong());
-            ui.label(format!("{}: {}", crate::tl!("Command"), entry.cmd));
-            ui.label(format!("{}: {}", crate::tl!("State"), state_text(&entry)));
-            // P1: say clearly whether this operation comes from the file (no undo snapshot in
-            // this session) or was performed in this session (undo/redo available).
-            let origin = if entry.seq <= file_seq_max && file_seq_max > 0 {
-                crate::tl!("Loaded from file — no undo snapshot in this session")
-            } else {
-                crate::tl!("Session operation — undo/redo available")
-            };
-            ui.label(origin);
-            // Navigation on the real undo/redo stacks. A file-loaded operation has no snapshot,
-            // so going back before it is honestly unavailable; going forward counts only what
-            // the redo stack can really restore.
-            let back_on = entry.seq > file_seq_max && back_undoes > 0;
-            let fwd_on = fwd_redoes > 0;
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(back_on, egui::Button::new(crate::tl!("Previous state")))
-                    .on_hover_text(if back_on { crate::tl!("Previous state").to_string() } else { origin.to_string() })
-                    .clicked()
-                {
-                    goto = Some(true);
-                }
-                if ui.add_enabled(fwd_on, egui::Button::new(crate::tl!("Next state"))).on_hover_text(crate::tl!("Next state")).clicked() {
-                    goto = Some(false);
-                }
-            });
-            if back_on {
-                ui.label(format!("{}: {}", crate::tl!("Operations that would be undone"), back_undoes));
-            }
-            if fwd_on {
-                ui.label(format!("{}: {}", crate::tl!("Operations that would be redone"), fwd_redoes));
-            }
-            ui.label(format!("{}: {}", crate::tl!("Affected entities"), entry.affected.len()));
-            if !affected_labels.is_empty() {
-                ui.label(affected_labels.join(", "));
-            }
-            // The structured details the execution really recorded; old histories simply show
-            // none rather than invented parameters.
-            if let Some(details) = &entry.details {
-                ui.separator();
-                show_operation_details(ui, details);
-            }
-            ui.horizontal(|ui| {
-                if ui.button(crate::tl!("Locate")).clicked() {
-                    action = Some(HistoryAction::Locate);
-                }
-                if ui.button(crate::tl!("Select")).clicked() {
-                    action = Some(HistoryAction::Select);
-                }
-                if ui.button(crate::tl!("Close")).clicked() {
-                    close = true;
-                }
-            });
-        });
-    if close {
+    // Escape closes the dropdown before it is painted again.
+    if app.history_ui.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.history_ui.clear();
-        return;
     }
-    if let Some(before) = goto {
-        // Re-verify the document identity at execution time, as run_action does: navigation
-        // acts on the active document only, and only when it owns the selection.
-        let same_doc = app.session.docs.get(app.session.active).is_some_and(|d| d.uid == sel.doc_uid);
-        if same_doc {
-            if let Err(e) = app.session.goto_operation(sel.seq, before) {
-                app.session.echo(e.to_string());
+
+    // The compact dropdown anchored above the selected chip: it opens upward, directly over
+    // the chip, as an extension of it (theme panel fill, family border, notch pointing at the
+    // chip). Only one is open at a time (a single `selected`); it follows the chip while the
+    // timeline scrolls and closes when the operation disappears, the document changes, Escape
+    // is pressed, the open chip is pressed again, or a click lands outside it.
+    let sel = app.history_ui.selected;
+    let mut dropdown_rect: Option<egui::Rect> = None;
+    let mut goto: Option<bool> = None;
+    let mut action: Option<HistoryAction> = None;
+    if sel.is_some() {
+        let anchor = app.history_ui.anchor;
+        let entry = app.history_ui.selected_entry().cloned();
+        let (back_undoes, fwd_redoes) = app.history_ui.cache.as_ref().map_or((0, 0), |c| (c.back_undoes, c.fwd_redoes));
+        let file_seq_max = app.session.docs.get(app.session.active).map_or(0, |d| d.history_file_seq_max);
+        // Handles in the object browser's own format (`Line (#26)`), resolved before painting
+        // so the dropdown closure never holds a session borrow.
+        let affected_labels: Vec<String> = entry.as_ref().map_or_else(Vec::new, |entry| {
+            let st = app.session.docs.get(app.session.active);
+            entry
+                .affected
+                .iter()
+                .take(8)
+                .map(|h| match st.and_then(|s| s.doc.model.get(*h)) {
+                    Some(e) => format!("{} (#{})", e.kind.type_name(), h.0),
+                    None => format!("#{}", h.0),
+                })
+                .collect()
+        });
+        if let (Some(ar), Some(entry)) = (anchor, entry) {
+            let data = DropdownData { entry: &entry, back_undoes, fwd_redoes, file_seq_max, affected_labels: &affected_labels };
+            dropdown_rect = Some(show_dropdown(ui, ar, &data, &mut goto, &mut action));
+        }
+        // A selection without an anchor (programmatic, never clicked) resolves its entry but
+        // paints no dropdown; one whose operation disappeared is cleared by refresh_resolved.
+    }
+    // A click outside the dropdown and its anchor chip closes it. The opening click lands on
+    // the chip (excluded), and clicks inside the dropdown are absorbed by the area itself, so
+    // they never reach the canvas, move the camera or touch the geometry.
+    if app.history_ui.selected.is_some()
+        && let (Some(pos), Some(dr), Some(ar)) =
+            (ui.input(|i| if i.pointer.any_click() { i.pointer.interact_pos() } else { None }), dropdown_rect, app.history_ui.anchor)
+        && !dr.contains(pos)
+        && !ar.contains(pos)
+    {
+        app.history_ui.clear();
+    }
+    // Deferred actions of the dropdown, executed only while it is still open.
+    if app.history_ui.selected == sel
+        && let Some(sel) = sel
+    {
+        if let Some(before) = goto {
+            // Re-verify the document identity at execution time, as run_action does: navigation
+            // acts on the active document only, and only when it owns the selection.
+            let same_doc = app.session.docs.get(app.session.active).is_some_and(|d| d.uid == sel.doc_uid);
+            if same_doc {
+                if let Err(e) = app.session.goto_operation(sel.seq, before) {
+                    app.session.echo(e.to_string());
+                }
+                refresh_resolved(app, doc_uid);
             }
-            refresh_resolved(app, doc_uid);
+        }
+        if let Some(a) = action {
+            // run_action re-verifies the document identity and the operation's existence.
+            run_action(app, sel, a);
         }
     }
-    if let Some(a) = action {
-        // run_action re-verifies the document identity and the operation's existence.
-        run_action(app, sel, a);
-    }
+}
+
+/// The resolved data the dropdown paints, captured before painting so its closure never holds
+/// a session borrow.
+struct DropdownData<'a> {
+    entry: &'a HistoryEntry,
+    /// Applied operations at or after the selection: what "Previous state" would undo.
+    back_undoes: usize,
+    /// Undone operations up to the selection: what "Next state" would redo.
+    fwd_redoes: usize,
+    file_seq_max: u64,
+    /// Affected handles in the object browser's format, capped.
+    affected_labels: &'a [String],
+}
+
+/// The compact dropdown of the selected operation, anchored above its chip: a frame in the
+/// theme's panel fill with the operation family's border color, a compact header (icon, full
+/// name, live state), the state-navigation and entity actions with their honest counts inline,
+/// the affected entities, and the structured details in an internal scroll when they are many.
+/// A notch in the gap below points at the chip, so it reads as an extension of the chip rather
+/// than an independent window. The area absorbs the clicks inside it (egui registers the
+/// area-wide click widget before the content, so the buttons still get theirs). Returns the
+/// painted rect in screen points.
+fn show_dropdown(ui: &egui::Ui, ar: egui::Rect, data: &DropdownData, goto: &mut Option<bool>, action: &mut Option<HistoryAction>) -> egui::Rect {
+    let t = Tokens::get();
+    let ctx = ui.ctx();
+    let entry = data.entry;
+    let constrain = ctx.content_rect();
+    let w = 300.0_f32.min(constrain.width() - 16.0).max(180.0);
+    let gap = 7.0_f32;
+    // Horizontal clamping keeps the whole dropdown on screen; the bottom edge stays glued just
+    // above the chip whatever the content height, because the area grows upward from its bottom.
+    let min_cx = constrain.left() + w / 2.0 + 4.0;
+    let max_cx = (constrain.right() - w / 2.0 - 4.0).max(min_cx);
+    let cx = ar.center().x.clamp(min_cx, max_cx);
+    let offset = egui::vec2(cx - constrain.center().x, (ar.top() - 1.0) - constrain.bottom());
+    let style = history_chips::chip_style(&entry.cmd, entry.failed, entry.undone, entry.is_ui_only, true, false, &t);
+    let small = theme::small();
+    let file_loaded = entry.seq <= data.file_seq_max && data.file_seq_max > 0;
+    // Navigation on the real undo/redo stacks. A file-loaded operation has no snapshot, so
+    // going back before it is honestly unavailable; going forward counts only what the redo
+    // stack can really restore.
+    let back_on = !file_loaded && data.back_undoes > 0;
+    let fwd_on = data.fwd_redoes > 0;
+    // Room for the scrollable details: everything above the chip minus the fixed header rows.
+    let scroll_h = (ar.top() - constrain.top() - 150.0).clamp(48.0, 260.0);
+    egui::Area::new(egui::Id::new("cc_history_dropdown"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_BOTTOM, offset)
+        .default_size(egui::vec2(w, 180.0))
+        .show(ctx, |ui| {
+            ui.set_min_width(w);
+            ui.set_max_width(w);
+            egui::Frame::new()
+                .fill(t.panel)
+                .stroke(egui::Stroke::new(1.0, style.border))
+                .corner_radius(5.0)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    // Compact header: the operation's icon, its full name and its live state.
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                        icons::paint(ui.painter(), icon_rect, icon_for(&entry.cmd), false);
+                        ui.label(egui::RichText::new(format!("#{} {}", entry.seq, crate::i18n::t(&entry.summary))).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(state_text(entry)).font(small.clone()).color(style.fg));
+                        });
+                    });
+                    if file_loaded {
+                        // Honest and compact: file-loaded operations have no snapshot this
+                        // session, so the state navigation is unavailable for them.
+                        ui.label(
+                            egui::RichText::new(crate::tl!("Loaded from file — no undo snapshot in this session"))
+                                .font(small.clone())
+                                .color(t.text.gamma_multiply(0.7)),
+                        );
+                    }
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        let back_label = if back_on {
+                            format!("{} ({})", crate::tl!("Previous state"), data.back_undoes)
+                        } else {
+                            crate::tl!("Previous state").to_string()
+                        };
+                        let back_tip = if back_on {
+                            format!("{}: {}", crate::tl!("Operations that would be undone"), data.back_undoes)
+                        } else if file_loaded {
+                            crate::tl!("Loaded from file — no undo snapshot in this session").to_string()
+                        } else {
+                            crate::tl!("Previous state").to_string()
+                        };
+                        if ui
+                            .add_enabled(back_on, egui::Button::new(egui::RichText::new(back_label).font(small.clone())))
+                            .on_hover_text(back_tip)
+                            .clicked()
+                        {
+                            *goto = Some(true);
+                        }
+                        let fwd_label =
+                            if fwd_on { format!("{} ({})", crate::tl!("Next state"), data.fwd_redoes) } else { crate::tl!("Next state").to_string() };
+                        let fwd_tip = if fwd_on {
+                            format!("{}: {}", crate::tl!("Operations that would be redone"), data.fwd_redoes)
+                        } else {
+                            crate::tl!("Next state").to_string()
+                        };
+                        if ui
+                            .add_enabled(fwd_on, egui::Button::new(egui::RichText::new(fwd_label).font(small.clone())))
+                            .on_hover_text(fwd_tip)
+                            .clicked()
+                        {
+                            *goto = Some(false);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(egui::RichText::new(crate::tl!("Locate")).font(small.clone()))).clicked() {
+                            *action = Some(HistoryAction::Locate);
+                        }
+                        if ui.add(egui::Button::new(egui::RichText::new(crate::tl!("Select")).font(small.clone()))).clicked() {
+                            *action = Some(HistoryAction::Select);
+                        }
+                    });
+                    if !data.affected_labels.is_empty() {
+                        let mut text = data.affected_labels.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                        if data.affected_labels.len() > 3 {
+                            text.push_str(&format!(" +{}", data.affected_labels.len() - 3));
+                        }
+                        ui.label(egui::RichText::new(text).font(small.clone()).color(t.text.gamma_multiply(0.7)));
+                    }
+                    // The structured details the execution really recorded; old histories
+                    // simply show none rather than invented parameters. Many details scroll
+                    // inside the dropdown instead of growing it without bound.
+                    if let Some(details) = &entry.details {
+                        ui.add_space(2.0);
+                        egui::ScrollArea::vertical().max_height(scroll_h).show(ui, |ui| {
+                            show_operation_details(ui, details);
+                        });
+                    }
+                });
+            // The notch: a small triangle in the gap, pointing at the chip, so the dropdown
+            // reads as an extension of it. Its fill covers the frame's bottom border under
+            // the base; only the two slanted edges are stroked.
+            let (gap_rect, _) = ui.allocate_exact_size(egui::vec2(w, gap), egui::Sense::hover());
+            let apex_x = ar.center().x.clamp(gap_rect.left() + 10.0, gap_rect.right() - 10.0);
+            let p = ui.painter();
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(apex_x - 6.0, gap_rect.top() - 1.0),
+                    egui::pos2(apex_x + 6.0, gap_rect.top() - 1.0),
+                    egui::pos2(apex_x, gap_rect.bottom()),
+                ],
+                t.panel,
+                egui::Stroke::NONE,
+            ));
+            p.line_segment(
+                [egui::pos2(apex_x - 6.0, gap_rect.top() - 1.0), egui::pos2(apex_x, gap_rect.bottom())],
+                egui::Stroke::new(1.0, style.border),
+            );
+            p.line_segment(
+                [egui::pos2(apex_x + 6.0, gap_rect.top() - 1.0), egui::pos2(apex_x, gap_rect.bottom())],
+                egui::Stroke::new(1.0, style.border),
+            );
+        })
+        .response
+        .rect
 }
 
 /// The origin text of an entry for tooltips: from the file (no snapshot this session) or
@@ -623,84 +789,86 @@ fn origin_text(app: &CadApp, entry: &HistoryEntry) -> &'static str {
 
 /// Render the structured details an operation really recorded: only data backed by the real
 /// execution (Fase 4), never invented parameters; histories recorded before this existed simply
-/// show none. Lists are capped like everywhere else in the UI.
+/// show none. Lists are capped like everywhere else in the UI. Compact small-font rows, ordered
+/// label-value pairs, for the anchored dropdown.
 fn show_operation_details(ui: &mut egui::Ui, details: &OpDetails) {
     let fmt = |v: Vec3| format!("({:.3}, {:.3}, {:.3})", v.x, v.y, v.z);
-    fn row(ui: &mut egui::Ui, label: &str, value: String) {
+    let small = theme::small();
+    fn row(ui: &mut egui::Ui, small: &egui::FontId, label: &str, value: String) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(label).strong());
-            ui.label(value);
+            ui.label(egui::RichText::new(label).font(small.clone()).strong());
+            ui.label(egui::RichText::new(value).font(small.clone()));
         });
     }
     match details {
         OpDetails::Line { a, b } => {
-            row(ui, crate::tl!("Start point"), fmt(*a));
-            row(ui, crate::tl!("End point"), fmt(*b));
-            row(ui, crate::tl!("Length"), format!("{:.3}", (*a - *b).len()));
+            row(ui, &small, crate::tl!("Start point"), fmt(*a));
+            row(ui, &small, crate::tl!("End point"), fmt(*b));
+            row(ui, &small, crate::tl!("Length"), format!("{:.3}", (*a - *b).len()));
         }
         OpDetails::Circle { center, radius, normal } => {
-            row(ui, crate::tl!("Center"), fmt(*center));
-            row(ui, crate::tl!("Radius"), format!("{radius:.3}"));
-            row(ui, crate::tl!("Normal"), fmt(*normal));
+            row(ui, &small, crate::tl!("Center"), fmt(*center));
+            row(ui, &small, crate::tl!("Radius"), format!("{radius:.3}"));
+            row(ui, &small, crate::tl!("Normal"), fmt(*normal));
         }
         OpDetails::Arc { center, radius, start_deg, end_deg, normal } => {
-            row(ui, crate::tl!("Center"), fmt(*center));
-            row(ui, crate::tl!("Radius"), format!("{radius:.3}"));
-            row(ui, crate::tl!("Start angle"), format!("{start_deg:.2}°"));
-            row(ui, crate::tl!("End angle"), format!("{end_deg:.2}°"));
-            row(ui, crate::tl!("Normal"), fmt(*normal));
+            row(ui, &small, crate::tl!("Center"), fmt(*center));
+            row(ui, &small, crate::tl!("Radius"), format!("{radius:.3}"));
+            row(ui, &small, crate::tl!("Start angle"), format!("{start_deg:.2}°"));
+            row(ui, &small, crate::tl!("End angle"), format!("{end_deg:.2}°"));
+            row(ui, &small, crate::tl!("Normal"), fmt(*normal));
         }
         OpDetails::Move { vector, point_before, point_after } => {
-            row(ui, crate::tl!("Vector"), fmt(*vector));
-            row(ui, crate::tl!("Before"), fmt(*point_before));
-            row(ui, crate::tl!("After"), fmt(*point_after));
+            row(ui, &small, crate::tl!("Vector"), fmt(*vector));
+            row(ui, &small, crate::tl!("Before"), fmt(*point_before));
+            row(ui, &small, crate::tl!("After"), fmt(*point_after));
         }
         OpDetails::Rotate { center, axis, angle_deg } => {
-            row(ui, crate::tl!("Center"), fmt(*center));
-            row(ui, crate::tl!("Axis"), fmt(*axis));
-            row(ui, crate::tl!("Angle"), format!("{angle_deg:.2}°"));
+            row(ui, &small, crate::tl!("Center"), fmt(*center));
+            row(ui, &small, crate::tl!("Axis"), fmt(*axis));
+            row(ui, &small, crate::tl!("Angle"), format!("{angle_deg:.2}°"));
         }
         OpDetails::Scale { center, factor } => {
-            row(ui, crate::tl!("Center"), fmt(*center));
-            row(ui, crate::tl!("Factor"), format!("{factor:.4}"));
+            row(ui, &small, crate::tl!("Center"), fmt(*center));
+            row(ui, &small, crate::tl!("Factor"), format!("{factor:.4}"));
         }
         OpDetails::Radius { center, before, after, .. } => {
-            row(ui, crate::tl!("Center"), fmt(*center));
-            row(ui, crate::tl!("Radius"), format!("{before:.3} -> {after:.3}"));
+            row(ui, &small, crate::tl!("Center"), fmt(*center));
+            row(ui, &small, crate::tl!("Radius"), format!("{before:.3} -> {after:.3}"));
         }
         OpDetails::Stretch { points } => {
             for p in points.iter().take(8) {
-                row(ui, &format!("#{}", p.handle.0), format!("{} -> {}", fmt(p.before), fmt(p.after)));
+                row(ui, &small, &format!("#{}", p.handle.0), format!("{} -> {}", fmt(p.before), fmt(p.after)));
             }
         }
         OpDetails::Delete { entities } => {
             for e in entities.iter().take(8) {
-                row(ui, &format!("{} (#{})", e.kind, e.handle.0), e.summary.clone());
+                row(ui, &small, &format!("{} (#{})", e.kind, e.handle.0), e.summary.clone());
             }
         }
         OpDetails::Solid { primitive } => match primitive {
             SolidPrimitive::Box { origin, size } => {
-                row(ui, crate::tl!("Origin"), fmt(*origin));
-                row(ui, crate::tl!("Dimensions"), fmt(*size));
+                row(ui, &small, crate::tl!("Origin"), fmt(*origin));
+                row(ui, &small, crate::tl!("Dimensions"), fmt(*size));
             }
             SolidPrimitive::Cylinder { center, radius, height, axis } => {
-                row(ui, crate::tl!("Center"), fmt(*center));
-                row(ui, crate::tl!("Radius"), format!("{radius:.3}"));
-                row(ui, crate::tl!("Height"), format!("{height:.3}"));
-                row(ui, crate::tl!("Axis"), fmt(*axis));
+                row(ui, &small, crate::tl!("Center"), fmt(*center));
+                row(ui, &small, crate::tl!("Radius"), format!("{radius:.3}"));
+                row(ui, &small, crate::tl!("Height"), format!("{height:.3}"));
+                row(ui, &small, crate::tl!("Axis"), fmt(*axis));
             }
             SolidPrimitive::Sphere { center, radius } => {
-                row(ui, crate::tl!("Center"), fmt(*center));
-                row(ui, crate::tl!("Radius"), format!("{radius:.3}"));
+                row(ui, &small, crate::tl!("Center"), fmt(*center));
+                row(ui, &small, crate::tl!("Radius"), format!("{radius:.3}"));
             }
         },
         OpDetails::Extrude { profile_vertices, direction, distance } => {
-            row(ui, crate::tl!("Profile vertices"), profile_vertices.to_string());
-            row(ui, crate::tl!("Direction"), fmt(*direction));
-            row(ui, crate::tl!("Distance"), format!("{distance:.3}"));
+            row(ui, &small, crate::tl!("Profile vertices"), profile_vertices.to_string());
+            row(ui, &small, crate::tl!("Direction"), fmt(*direction));
+            row(ui, &small, crate::tl!("Distance"), format!("{distance:.3}"));
         }
         OpDetails::Mixed => {
-            ui.label(crate::tl!("Mixed geometry"));
+            ui.label(egui::RichText::new(crate::tl!("Mixed geometry")).font(small.clone()));
         }
     }
 }
