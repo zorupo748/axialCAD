@@ -119,7 +119,7 @@ fn grip_move_at_constant_elevation_translates_without_changing_z() {
 /// `translate_entities_3d` branch; otherwise the planar `mode_matrix` is applied).
 /// Oracle: the move must apply the full 3D delta like STRETCH does.
 #[test]
-#[ignore = "BUG-005-a oracle: grip MOVE drops the Z delta of a Point3 destination (griphot.rs edit, planar mode_matrix branch); un-ignore after the coordinator decides"]
+// BUG-005-a oracle (was ignored; activated for the fix): grip MOVE must apply the full 3D delta
 fn grip_move_should_apply_the_full_3d_delta() {
     for z in [0.0, 30.0, -15.0] {
         let (mut s, h) = line_at(z);
@@ -129,7 +129,9 @@ fn grip_move_should_apply_the_full_3d_delta() {
         s.input(Input::Point3(to)).unwrap();
         let l = stored_line(&s, h);
         assert!(l.a.near(to, 1e-9), "z={z}: MOVE must land on the 3D destination: {:?}", l.a);
-        assert!(l.b.near(Vec3::new(10.0, 0.0, z + 7.0), 1e-9), "z={z}: {:?}", l.b);
+        // Rigid MOVE: every point takes the same delta (4, 3, 7), so b = (10,0,z) + delta.
+        // (The original oracle expected (10,0,z+7) here, which no rigid translation satisfies.)
+        assert!(l.b.near(Vec3::new(14.0, 3.0, z + 7.0), 1e-9), "z={z}: rigid delta must apply to b too: {:?}", l.b);
     }
 }
 
@@ -191,4 +193,100 @@ fn world_ucs_lift_by_base_z_is_the_identity_on_xy() {
     let eff = Vec2::new(5.0, 2.0);
     let lifted = ucs.to_world(Vec3::new(eff.x, eff.y, local.z));
     assert_eq!(lifted, Vec3::new(5.0, 2.0, 30.0));
+}
+
+/// BUG-005-a regression: a NEGATIVE Z delta is kept as well (base elevations positive and
+/// negative), so the fix is not a one-direction patch.
+#[test]
+fn grip_move_should_apply_a_negative_z_delta() {
+    for z in [30.0, -15.0] {
+        let (mut s, h) = line_at(z);
+        s.start_grip_edit(&[(h, 0)]).unwrap();
+        s.input(Input::Enter).unwrap(); // STRETCH -> MOVE
+        let to = Vec3::new(4.0, 3.0, z - 7.0);
+        s.input(Input::Point3(to)).unwrap();
+        let l = stored_line(&s, h);
+        assert!(l.a.near(to, 1e-9), "z={z}: MOVE must land on the 3D destination: {:?}", l.a);
+        assert!(l.b.near(Vec3::new(14.0, 3.0, z - 7.0), 1e-9), "z={z}: rigid delta must apply to b too: {:?}", l.b);
+    }
+}
+
+/// BUG-005-a regression: the full 3D delta is kept under custom UCS frames (vertical,
+/// inclined 45 degrees, displaced). The stored geometry is world-space, so the frame must
+/// not alter the applied delta.
+#[test]
+fn grip_move_3d_delta_under_custom_ucs() {
+    let half = 0.5_f64.sqrt();
+    let frames = [
+        ("vertical", UcsFrame { origin: Vec3::new(0.0, 0.0, 0.0), x_axis: Vec3::X, y_axis: Vec3::Z, z_axis: Vec3::new(0.0, -1.0, 0.0) }),
+        (
+            "inclined 45deg",
+            UcsFrame { origin: Vec3::new(0.0, 0.0, 10.0), x_axis: Vec3::X, y_axis: Vec3::new(0.0, half, half), z_axis: Vec3::new(0.0, -half, half) },
+        ),
+        ("displaced", UcsFrame { origin: Vec3::new(3.0, -2.0, 7.0), ..UcsFrame::world() }),
+    ];
+    for (name, ucs) in frames {
+        for z in [30.0, -15.0] {
+            let (mut s, h) = line_at(z);
+            s.set_ucs(ucs).unwrap();
+            s.start_grip_edit(&[(h, 0)]).unwrap();
+            s.input(Input::Enter).unwrap(); // STRETCH -> MOVE
+            let to = Vec3::new(4.0, 3.0, z + 7.0);
+            s.input(Input::Point3(to)).unwrap();
+            let l = stored_line(&s, h);
+            assert!(l.a.near(to, 1e-9), "{name} z={z}: MOVE must land on the 3D destination: {:?}", l.a);
+            assert!(l.b.near(Vec3::new(14.0, 3.0, z + 7.0), 1e-9), "{name} z={z}: {:?}", l.b);
+        }
+    }
+}
+
+/// BUG-005-a regression: the 3D delta applies to EVERY selected object (multiple selection),
+/// not only to the object owning the hot grip.
+#[test]
+fn grip_move_3d_delta_applies_to_the_whole_selection() {
+    let (mut s, h) = line_at(5.0);
+    let h2 = s.add_entity(EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 5.0), b: Vec3::new(10.0, 5.0, 5.0) })).unwrap();
+    s.set_selection(vec![h, h2]);
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    s.input(Input::Enter).unwrap(); // STRETCH -> MOVE
+    let to = Vec3::new(4.0, 3.0, 12.0);
+    s.input(Input::Point3(to)).unwrap();
+    let delta = to - Vec3::new(0.0, 0.0, 5.0);
+    let l1 = stored_line(&s, h);
+    let l2 = stored_line(&s, h2);
+    assert!(l1.a.near(to, 1e-9), "hot object must land on the destination: {:?}", l1.a);
+    assert!(l2.a.near(Vec3::new(0.0, 5.0, 5.0) + delta, 1e-9), "second selected object must take the same 3D delta: {:?}", l2.a);
+    assert!(l2.b.near(Vec3::new(10.0, 5.0, 5.0) + delta, 1e-9), "second selected object must take the same 3D delta: {:?}", l2.b);
+}
+
+/// BUG-005-a regression: undo/redo round-trip of a 3D grip MOVE at a negative elevation.
+#[test]
+fn grip_move_3d_delta_undo_redo() {
+    let (mut s, h) = line_at(-15.0);
+    let before = stored_line(&s, h);
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    s.input(Input::Enter).unwrap(); // STRETCH -> MOVE
+    let to = Vec3::new(4.0, 3.0, -8.0);
+    s.input(Input::Point3(to)).unwrap();
+    let after = stored_line(&s, h);
+    assert!(after.a.near(to, 1e-9), "MOVE must land on the 3D destination: {:?}", after.a);
+    s.undo().unwrap();
+    assert_eq!(stored_line(&s, h), before, "undo must restore the original line");
+    s.redo().unwrap();
+    assert_eq!(stored_line(&s, h), after, "redo must reapply the 3D move");
+}
+
+/// BUG-005-a guard: an explicitly PLANAR destination (2D input) keeps the elevation
+/// unchanged — the fix must not turn 2D operations into 3D ones.
+#[test]
+fn grip_move_planar_input_keeps_the_elevation() {
+    for z in [30.0, -15.0] {
+        let (mut s, h) = line_at(z);
+        s.start_grip_edit(&[(h, 0)]).unwrap();
+        s.input(Input::Enter).unwrap(); // STRETCH -> MOVE
+        s.input(Input::Point(Vec2::new(4.0, 3.0))).unwrap();
+        let l = stored_line(&s, h);
+        assert!(l.a.near(Vec3::new(4.0, 3.0, z), 1e-9), "z={z}: planar input must keep Z: {:?}", l.a);
+        assert!(l.b.near(Vec3::new(14.0, 3.0, z), 1e-9), "z={z}: planar input must keep Z: {:?}", l.b);
+    }
 }

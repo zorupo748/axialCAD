@@ -450,3 +450,54 @@ fn bug005_polar_guide_with_offset_custom_ucs() {
         assert!(d < 2.0, "BUG-005: cursor and guide disagree with the offset UCS ({d:.1} pt)");
     }
 }
+
+#[test]
+fn bug005a_move_preview_and_stored_keep_the_z_delta() {
+    // BUG-005-a UI coherence: during a grip MOVE dragged along Z (ORTHO 3D), the rubber-band
+    // preview and the stored geometry must both keep the Z displacement, at positive and
+    // negative base elevations.
+    for z in [5.0, -5.0] {
+        let (mut h, handle) = app_with_elevated_line(z, "view.swiso");
+        h.state_mut().session.settings.orthomode = true;
+        let base3 = Vec3::new(0.0, 0.0, z);
+        let xf = h.state().canvas.xf.unwrap();
+        click(&mut h, xf.to_screen3(base3));
+        assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip"), "z={z}");
+        // Cycle STRETCH -> MOVE with a real Enter key press.
+        h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+        h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+        // Drag straight up on screen: ORTHO locks the Z axis through the real 3D base.
+        let xf = h.state().canvas.xf.unwrap();
+        move_to(&mut h, xf.to_screen3(base3 + Vec3::new(0.0, 0.0, 3.0)));
+        h.run_steps(2);
+        let (cursor2, cursor3) = {
+            let app = h.state();
+            assert_eq!(app.canvas.active_axis_3d, Some(cadcraft_engine::geom::Axis3D::Z), "z={z}: ORTHO must lock Z");
+            let cursor3 = app.canvas.cursor3.expect("3D cursor under ORTHO Z");
+            assert!(cursor3.z > z + 1.0, "z={z}: cursor must rise along Z, got {cursor3:?}");
+            (app.session.cursor, cursor3)
+        };
+        // The rubber-band preview must already show the Z displacement.
+        {
+            let app = h.state();
+            let preview = app.session.preview(cursor2);
+            let shown = preview.iter().any(|e| match &e.kind {
+                EntityKind::Line(l) => (l.a - cursor3).len() < 0.05 || (l.b - cursor3).len() < 0.05,
+                _ => false,
+            });
+            assert!(shown, "z={z}: preview must show the grip at the 3D cursor {cursor3:?}");
+        }
+        // Click: the stored geometry keeps the same rigid 3D delta.
+        let xf = h.state().canvas.xf.unwrap();
+        click(&mut h, xf.to_screen3(cursor3));
+        let doc = h.state().session.doc().unwrap();
+        let Some(EntityKind::Line(line)) = doc.entity(handle).map(|e| &e.kind) else {
+            panic!("z={z}: the moved entity must still be a line");
+        };
+        let delta = cursor3 - base3;
+        assert!((line.a - cursor3).len() < 1e-4, "z={z}: stored move must land on the 3D cursor: {:?} vs {cursor3:?}", line.a);
+        assert!((line.b - (Vec3::new(10.0, 0.0, z) + delta)).len() < 1e-4, "z={z}: stored move must apply the rigid 3D delta to b: {:?}", line.b);
+    }
+}
