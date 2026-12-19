@@ -1605,3 +1605,35 @@
 	applied	aplicada
 	Loaded from file — no undo snapshot in this session	Cargada desde el archivo — sin snapshot de deshacer en esta sesión
 	Session operation — undo/redo available	Operación de esta sesión — deshacer/rehacer disponible
+	By type	Por tipo
+	By layer	Por capa
+	Folders	Carpetas
+	Search…	Buscar…
+	New folder	Nueva carpeta
+	New subfolder	Nueva subcarpeta
+	Rename folder	Renombrar carpeta
+	Delete folder	Eliminar carpeta
+	Move selected objects here	Mover objetos seleccionados aquí
+	Unclassified	Sin clasificar
+	Lines	Líneas
+	Polylines	Polilíneas
+	3D Polylines	Polilíneas 3D
+	Circles	Círculos
+	Arcs	Arcos
+	Ellipses	Elipses
+	Splines	Splines
+	Helixes	Hélices
+	Points	Puntos
+	Rays and Xlines	Rayos y líneas infinitas
+	Texts	Textos
+	Dimensions	Cotas
+	Leaders	Directrices
+	Hatches	Sombreados
+	2D Solids	Sólidos 2D
+	3D Solids	Sólidos 3D
+	3D Faces	Caras 3D
+	Regions	Regiones
+	Block References	Referencias de bloque
+	Tables	Tablas
+	Images and Viewports	Imágenes y ventanas
+	Other	Otros
