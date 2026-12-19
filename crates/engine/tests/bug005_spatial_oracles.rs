@@ -14,7 +14,7 @@
 //! Run: `cargo test -p cadcraft-engine --test bug005_spatial_oracles`
 
 use cadcraft_doc::{EntityKind, Line};
-use cadcraft_engine::geom::{UcsFrame, Vec2, Vec3};
+use cadcraft_engine::geom::{Spline as GSpline, UcsFrame, Vec2, Vec3};
 use cadcraft_engine::{Input, Session};
 
 fn line_at(z: f64) -> (Session, cadcraft_doc::Handle) {
@@ -289,4 +289,66 @@ fn grip_move_planar_input_keeps_the_elevation() {
         assert!(l.a.near(Vec3::new(4.0, 3.0, z), 1e-9), "z={z}: planar input must keep Z: {:?}", l.a);
         assert!(l.b.near(Vec3::new(14.0, 3.0, z), 1e-9), "z={z}: planar input must keep Z: {:?}", l.b);
     }
+}
+
+/// BUG-005-a regression (review finding): the TYPED path — coordinates typed at the command
+/// line set input_is_explicit/input_has_explicit_z (lib.rs cmdline parsing). Typed WITH their
+/// Z component the move is spatial and keeps all three components.
+#[test]
+fn grip_move_typed_input_with_z_keeps_the_3d_delta() {
+    let (mut s, h) = line_at(0.0);
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    s.input(Input::Enter).unwrap(); // STRETCH -> MOVE
+    s.cmdline("4,3,7").unwrap();
+    let l = stored_line(&s, h);
+    assert!(l.a.near(Vec3::new(4.0, 3.0, 7.0), 1e-9), "typed 3D destination must be honored: {:?}", l.a);
+    assert!(l.b.near(Vec3::new(14.0, 3.0, 7.0), 1e-9), "rigid delta on b: {:?}", l.b);
+}
+
+/// BUG-005-a guard (review finding): typed coordinates WITHOUT a Z component are explicitly
+/// planar — the elevation is kept, the fix must not spatialize 2D typing.
+#[test]
+fn grip_move_typed_input_without_z_stays_planar() {
+    for z in [30.0, -15.0] {
+        let (mut s, h) = line_at(z);
+        s.start_grip_edit(&[(h, 0)]).unwrap();
+        s.input(Input::Enter).unwrap(); // STRETCH -> MOVE
+        s.cmdline("4,3").unwrap();
+        let l = stored_line(&s, h);
+        assert!(l.a.near(Vec3::new(4.0, 3.0, z), 1e-9), "z={z}: typed 2D must keep Z: {:?}", l.a);
+        assert!(l.b.near(Vec3::new(14.0, 3.0, z), 1e-9), "z={z}: typed 2D must keep Z: {:?}", l.b);
+    }
+}
+
+/// BUG-005-a review finding (major): translate_3d's catch-all skipped Z-carrying fields.
+/// Hatch is covered by the review repro test; Spline has the same OCS elevation field and
+/// must take the same rigid Z delta in a mixed selection.
+#[test]
+fn grip_move_spatial_applies_the_z_delta_to_a_spline() {
+    let (mut s, h) = line_at(0.0);
+    let mut sp = GSpline::from_control(vec![Vec2::new(0.0, 5.0), Vec2::new(5.0, 5.0), Vec2::new(10.0, 5.0)], 2);
+    sp.elevation = 2.0;
+    let hs = s.add_entity(EntityKind::Spline(sp)).unwrap();
+    s.set_selection(vec![h, hs]);
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    s.input(Input::Enter).unwrap(); // STRETCH -> MOVE
+    let to = Vec3::new(4.0, 3.0, 7.0);
+    s.input(Input::Point3(to)).unwrap();
+    let doc = s.doc().unwrap();
+    let EntityKind::Spline(sp) = &doc.entity(hs).unwrap().kind else { panic!("spline expected") };
+    assert!((sp.elevation - 9.0).abs() < 1e-9, "spline elevation must take the rigid Z delta (2+7), got {}", sp.elevation);
+    let l = stored_line(&s, h);
+    assert!(l.a.near(to, 1e-9), "line must take the full 3D delta: {:?}", l.a);
+}
+
+/// Declared behavior (review minor): STRETCH with typed coordinates WITH their Z component
+/// keeps the Z delta too (same root cause as BUG-005-a; previously the typed Z was dropped).
+#[test]
+fn grip_stretch_typed_input_with_z_keeps_the_3d_delta() {
+    let (mut s, h) = line_at(0.0);
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    s.cmdline("4,3,7").unwrap();
+    let l = stored_line(&s, h);
+    assert!(l.a.near(Vec3::new(4.0, 3.0, 7.0), 1e-9), "typed 3D stretch must honor Z: {:?}", l.a);
+    assert!(l.b.near(Vec3::new(10.0, 0.0, 0.0), 1e-9), "the far endpoint must not move: {:?}", l.b);
 }
