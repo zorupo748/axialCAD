@@ -21,6 +21,8 @@ mod tables;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadcraft_geom::Vec3;
+
 pub use array::*;
 pub use cadcraft_color as color;
 pub use cadcraft_geom as geom;
@@ -149,7 +151,7 @@ pub struct Drawing {
 
 /// One recorded operation as persisted with the drawing: the file representation of the
 /// engine's session `OperationHistory` entries. Compact metadata only — never geometry copies.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryRecord {
     /// Monotonically increasing 1-based sequence number, stable across save and reopen.
     pub seq: u64,
@@ -170,6 +172,91 @@ pub struct HistoryRecord {
     /// coherence with the undo stack, but never presented as a successful operation.
     #[serde(default)]
     pub failed: bool,
+    /// Structured, execution-backed details of the operation, when they were captured.
+    /// Absent in histories recorded by older versions or by other programs: nothing is
+    /// invented for them. Compact metadata only — never geometry copies or snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<OpDetails>,
+}
+
+/// Structured, execution-backed details of a recorded operation.
+///
+/// Captured from the real before/after geometry of the operation (or from a 3D solid's
+/// parametric recipe), never invented: operations whose parameters were not recorded — old
+/// histories, files from other programs — carry `None` and the UI says so honestly. The model
+/// is typed per operation class so a future parametric editor can rebuild operations from it;
+/// it stores compact parameters, never drawing copies or snapshots.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OpDetails {
+    /// A line was created: its real endpoints (length is derivable).
+    Line { a: Vec3, b: Vec3 },
+    /// A circle was created: center, radius and plane normal.
+    Circle { center: Vec3, radius: f64, normal: Vec3 },
+    /// An arc was created: center, radius, angles and plane normal.
+    Arc { center: Vec3, radius: f64, start_deg: f64, end_deg: f64, normal: Vec3 },
+    /// Rigid translation of the affected entities.
+    Move {
+        /// Displacement vector (XYZ).
+        vector: Vec3,
+        /// Reference point before the operation.
+        point_before: Vec3,
+        /// The same reference point after the operation.
+        point_after: Vec3,
+    },
+    /// Rigid rotation about an axis through a center.
+    Rotate { center: Vec3, axis: Vec3, angle_deg: f64 },
+    /// Uniform scale about a center.
+    Scale { center: Vec3, factor: f64 },
+    /// Circle radius change with the center unchanged.
+    Radius { handle: Handle, center: Vec3, before: f64, after: f64 },
+    /// Vertex/endpoint modifications with their before/after coordinates.
+    Stretch { points: Vec<PointChange> },
+    /// Deleted entities with their last known geometry.
+    Delete { entities: Vec<DeletedEntity> },
+    /// 3D primitive creation, from the solid's parametric recipe.
+    Solid { primitive: SolidPrimitive },
+    /// Extrusion of a profile, from the solid's parametric recipe.
+    Extrude {
+        /// Number of vertices of the extruded profile.
+        profile_vertices: usize,
+        /// Extrusion direction and length vector.
+        direction: Vec3,
+        /// Extrusion distance (the length of `direction`).
+        distance: f64,
+    },
+    /// The geometry changed but fits no single class above (honest fallback).
+    Mixed,
+}
+
+/// One modified point of a stretch-style edit, with its before/after coordinates.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PointChange {
+    pub handle: Handle,
+    pub before: Vec3,
+    pub after: Vec3,
+}
+
+/// One deleted entity, with its last known geometry summary.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DeletedEntity {
+    pub handle: Handle,
+    /// Entity type name (the same name the object browser shows).
+    pub kind: String,
+    /// Brief geometry summary (e.g. endpoints of a line, center and radius of a circle).
+    pub summary: String,
+}
+
+/// A 3D primitive as recorded in the solid's parametric recipe.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "primitive", rename_all = "snake_case")]
+pub enum SolidPrimitive {
+    /// Rectangular prism: origin corner and size extents.
+    Box { origin: Vec3, size: Vec3 },
+    /// Cylinder: base center, radius, height and axis.
+    Cylinder { center: Vec3, radius: f64, height: f64, axis: Vec3 },
+    /// Sphere: center and radius.
+    Sphere { center: Vec3, radius: f64 },
 }
 
 /// Cap for the operation records persisted with a drawing (the CADCRAFT_HISTORY XRECORD), shared

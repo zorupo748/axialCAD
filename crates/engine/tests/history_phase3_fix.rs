@@ -23,7 +23,7 @@ fn install_io_logged() {
 }
 
 fn record(seq: u64, cmd: &str, affected: Vec<cadcraft_doc::Handle>) -> HistoryRecord {
-    HistoryRecord { seq, cmd: cmd.into(), summary: cmd.into(), affected, undone: false, ui_only: false, failed: false }
+    HistoryRecord { seq, cmd: cmd.into(), summary: cmd.into(), affected, undone: false, ui_only: false, failed: false, details: None }
 }
 
 fn temp_path(tag: &str, ext: &str) -> String {

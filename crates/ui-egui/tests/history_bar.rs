@@ -9,7 +9,7 @@ use cadcraft_engine::geom::Vec3;
 use cadcraft_ui_egui::{CadApp, Services, control, history_bar};
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{Queryable, by};
 use serde_json::json;
 
 fn make_harness(app: CadApp) -> Harness<'static, CadApp> {
@@ -309,8 +309,26 @@ fn details_distinguish_file_loaded_from_session_operations() {
     let mut d = Drawing::new_metric();
     d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::X })).unwrap();
     d.history_log = vec![
-        HistoryRecord { seq: 1, cmd: "line".into(), summary: "Line".into(), affected: vec![], undone: false, ui_only: false, failed: false },
-        HistoryRecord { seq: 2, cmd: "circle".into(), summary: "Circle".into(), affected: vec![], undone: false, ui_only: false, failed: false },
+        HistoryRecord {
+            seq: 1,
+            cmd: "line".into(),
+            summary: "Line".into(),
+            affected: vec![],
+            undone: false,
+            ui_only: false,
+            failed: false,
+            details: None,
+        },
+        HistoryRecord {
+            seq: 2,
+            cmd: "circle".into(),
+            summary: "Circle".into(),
+            affected: vec![],
+            undone: false,
+            ui_only: false,
+            failed: false,
+            details: None,
+        },
     ];
     let mut s = Session::empty();
     s.open_drawing(d, "reopened", None);
@@ -362,6 +380,7 @@ fn long_histories_stay_light_and_virtualized() {
                     undone: false,
                     ui_only: false,
                     failed: false,
+                    details: None,
                 })
                 .collect();
             let mut s = Session::empty();
@@ -558,4 +577,142 @@ fn brief_names_ellipsize_only_when_they_genuinely_exceed_the_chip() {
     // A genuinely long name still ellipsizes; the tooltip and details carry the full text.
     let long = cadcraft_ui_egui::history_bar::ellipsize_to_width(width, "Editar con pinzamientos antiguos", max_w);
     assert!(long.ends_with('…'), "a name that truly exceeds the chip must ellipsize");
+}
+
+#[test]
+fn the_bar_undo_redo_buttons_drive_the_real_stacks() {
+    let mut h = make_harness(app_3d());
+    // The bar's own buttons, with accessible labels distinct from the toolbar's.
+    assert!(h.query_by_label("History Undo").is_some());
+    assert!(h.query_by_label("History Redo").is_some());
+    let entities = |h: &Harness<'static, CadApp>| h.state().session.doc().unwrap().model.iter().count();
+    assert_eq!(entities(&h), 2);
+
+    // Undo from the bar: the engine's real stack moves, the circle disappears, the chip stays.
+    h.get_by_label("History Undo").click();
+    h.run_steps(3);
+    assert_eq!(entities(&h), 1, "undo removed the circle");
+    assert!(h.state().session.history().unwrap().entries().last().unwrap().undone);
+    assert_eq!(h.state().session.redo_depth(), 1);
+    assert!(h.query_by_label("History (2)").is_some(), "the undone chip stays consultable");
+
+    // Redo from the bar restores the geometry through the real redo stack.
+    h.get_by_label("History Redo").click();
+    h.run_steps(3);
+    assert_eq!(entities(&h), 2, "redo restored the circle");
+    assert_eq!(h.state().session.redo_depth(), 0);
+    assert!(!h.state().session.history().unwrap().entries().last().unwrap().undone);
+}
+
+#[test]
+fn details_navigation_moves_the_real_stacks_and_counts_honestly() {
+    let mut h = make_harness(app_3d());
+    h.get_by_label("1 Line").click();
+    h.run_steps(3);
+    // Going back before the line would undo both operations; the window says how many.
+    assert!(h.query_by_label("Operations that would be undone: 2").is_some(), "the honest count is shown");
+    h.get_by_label("Previous state").click();
+    h.run_steps(3);
+    {
+        let s = &h.state().session;
+        assert_eq!(s.undo_depth(), 0, "both operations were undone through the real stack");
+        assert_eq!(s.redo_depth(), 2);
+        assert_eq!(s.doc().unwrap().model.iter().count(), 0, "the drawing is back to empty");
+    }
+    // Forward to the state after the line: only the line comes back.
+    assert!(h.query_by_label("Operations that would be redone: 1").is_some());
+    h.get_by_label("Next state").click();
+    h.run_steps(3);
+    {
+        let s = &h.state().session;
+        assert_eq!(s.doc().unwrap().model.iter().count(), 1, "only the line is back");
+        let entries = s.history().unwrap().entries();
+        assert!(!entries[0].undone, "the line is applied again");
+        assert!(entries[1].undone, "the circle stays undone");
+    }
+}
+
+#[test]
+fn file_loaded_operations_refuse_navigation_honestly() {
+    // A reopened drawing: its operations have no snapshot in this session.
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::X })).unwrap();
+    d.history_log = vec![
+        HistoryRecord {
+            seq: 1,
+            cmd: "line".into(),
+            summary: "Line".into(),
+            affected: vec![],
+            undone: false,
+            ui_only: false,
+            failed: false,
+            details: None,
+        },
+        HistoryRecord {
+            seq: 2,
+            cmd: "circle".into(),
+            summary: "Circle".into(),
+            affected: vec![],
+            undone: false,
+            ui_only: false,
+            failed: false,
+            details: None,
+        },
+    ];
+    let mut s = Session::empty();
+    s.open_drawing(d, "reopened", None);
+    s.execute("solid.box", &json!({ "size": [2.0, 2.0, 2.0] })).unwrap();
+    let mut app = CadApp::new(s, Services::default());
+    app.run("ui.workspace.modeling3d", json!({})).unwrap();
+    let mut h = make_harness(app);
+
+    // File-loaded operation: consultable, but navigation before it is honestly unavailable.
+    h.get_by_label("1 Line").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Loaded from file — no undo snapshot in this session").is_some());
+    assert!(h.query_by_label("Operations that would be undone: 3").is_none(), "no misleading count for a file operation");
+    let before = (h.state().session.undo_depth(), h.state().session.doc().unwrap().model.iter().count());
+    h.get_by_label("Previous state").click();
+    h.run_steps(3);
+    let after = (h.state().session.undo_depth(), h.state().session.doc().unwrap().model.iter().count());
+    assert_eq!(before, after, "a disabled navigation never touches the real stacks");
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+
+    // A session operation after the file block navigates normally up to the file boundary.
+    h.get_by_label("3 Box").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Operations that would be undone: 1").is_some());
+    h.get_by_label("Previous state").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.doc().unwrap().model.iter().count(), 1, "only the session box was undone");
+    assert_eq!(h.state().session.redo_depth(), 1);
+}
+
+#[test]
+fn structured_details_render_the_real_geometry() {
+    let mut h = make_harness(app_3d());
+    // The line was really created from (0,0) to (10,0): its details are backed by the execution.
+    h.get_by_label("1 Line").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Start point").is_some());
+    assert!(h.query_by_label("End point").is_some());
+    assert!(h.query_by_label("Length").is_some());
+    assert!(h.query_all(by().label("(0.000, 0.000, 0.000)")).next().is_some(), "the real start point");
+    assert!(h.query_all(by().label("(10.000, 0.000, 0.000)")).next().is_some(), "the real end point");
+    assert!(h.query_all(by().label("10.000")).next().is_some(), "the derived length");
+    // Handles use the object browser's own format, with the real stable handle.
+    let handle = h.state().session.history().unwrap().entries()[0].affected[0];
+    let label = format!("Line (#{})", handle.0);
+    assert!(h.query_all(by().label(label.as_str())).next().is_some(), "browser-format handle {label}");
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+
+    // The circle's details: center, radius and plane normal.
+    h.get_by_label("2 Circle").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Center").is_some());
+    assert!(h.query_by_label("Radius").is_some());
+    assert!(h.query_all(by().label("3.000")).next().is_some(), "the real radius");
+    assert!(h.query_all(by().label("(20.000, 0.000, 0.000)")).next().is_some(), "the real center");
 }

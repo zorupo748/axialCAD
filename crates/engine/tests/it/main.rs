@@ -59,6 +59,7 @@ mod hatch_numeric_validation;
 mod hatch_options;
 mod hatch_user_defined;
 mod helix;
+mod history_navigation;
 mod inquiry_keywords;
 mod inquiry_z;
 mod insert_prompts;

@@ -201,14 +201,14 @@ fn foreign_drawings_get_no_invented_history() {
 #[test]
 fn records_round_trip_preserves_every_field() {
     let mut h = OperationHistory::new();
-    h.push("line", "Line", vec![cadcraft_doc::Handle(0x100)], false, false);
-    h.push("properties.set", "Properties", vec![cadcraft_doc::Handle(0x101)], false, true);
-    h.push("ui.workspace", "Workspace", vec![], true, false);
+    h.push("line", "Line", vec![cadcraft_doc::Handle(0x100)], false, false, None);
+    h.push("properties.set", "Properties", vec![cadcraft_doc::Handle(0x101)], false, true, None);
+    h.push("ui.workspace", "Workspace", vec![], true, false, None);
     h.mark_last_undone();
     let records = h.records();
     let h2 = OperationHistory::from_records(&records);
     assert_eq!(h.entries(), h2.entries(), "every field survives the file representation");
     // Sequence numbers continue after the imported maximum.
-    let seq = h2.clone().push("circle", "Circle", vec![], false, false);
+    let seq = h2.clone().push("circle", "Circle", vec![], false, false, None);
     assert_eq!(seq, 4);
 }

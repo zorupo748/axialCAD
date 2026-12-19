@@ -1639,3 +1639,22 @@
 	Tables	Tablas
 	Images and Viewports	Imágenes y ventanas
 	Other	Otros
+	Change radius	Cambiar radio
+	Grip edit	Edición por pinzamiento
+	Previous state	Estado anterior
+	Next state	Estado posterior
+	Operations that would be undone	Operaciones que se deshacerían
+	Operations that would be redone	Operaciones que se rehacerían
+	A new operation discards the redo branch	Una operación nueva descarta la rama de rehacer
+	Start point	Punto inicial
+	End point	Punto final
+	Vector	Vector
+	Before	Antes
+	After	Después
+	Axis	Eje
+	Factor	Factor
+	Normal	Normal
+	Origin	Origen
+	Profile vertices	Vértices del perfil
+	Direction	Dirección
+	Mixed geometry	Cambios geométricos mixtos

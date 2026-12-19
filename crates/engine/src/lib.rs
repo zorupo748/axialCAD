@@ -25,6 +25,7 @@ mod guard;
 pub mod history;
 pub mod lisp;
 pub mod mtext_edit;
+pub mod opdetails;
 pub mod pointmod;
 pub mod prompt;
 mod recent;
@@ -124,6 +125,29 @@ pub struct Snapshot {
     pub label: String,
     pub doc: Arc<Drawing>,
     pub selection: Vec<Handle>,
+}
+
+/// Record an operation in the document's history log, deriving its structured details from the
+/// real before/after geometry and classifying grip edits by the action actually executed (a
+/// circle dragged by its center grip records as a Move, not a Stretch). Returns how many redo
+/// steps the new operation discards (0 for UI markers), so the caller can warn about the lost
+/// redo branch after pushing the undo step.
+fn record_operation(st: &mut DocState, before: &Drawing, cmd: &str, summary: &str, affected: Vec<Handle>, is_ui_only: bool, failed: bool) -> usize {
+    let redo_dropped = if is_ui_only { 0 } else { st.redo.len() };
+    let intent = opdetails::GripIntent::from_cmd(cmd);
+    let (cmd, summary, details) = if cmd.starts_with("grip") {
+        match opdetails::classify_modification(before, &st.doc, &affected, intent) {
+            Some(class) => {
+                let (c, s) = class.cmd_summary();
+                (c.to_string(), s.to_string(), Some(class.details()))
+            }
+            None => (cmd.to_string(), summary.to_string(), opdetails::derive_details(before, &st.doc, &affected, intent)),
+        }
+    } else {
+        (cmd.to_string(), summary.to_string(), opdetails::derive_details(before, &st.doc, &affected, intent))
+    };
+    st.history.push(cmd, summary, affected, is_ui_only, failed, details);
+    redo_dropped
 }
 
 /// One open drawing.
@@ -1426,18 +1450,22 @@ impl Session {
         // real and must stay undoable), but the log marks it failed: it is never presented as a
         // successful operation.
         let failed = result.is_err();
+        let mut redo_dropped = 0;
         if spec.undoable
             && let Some((doc, sel, uid)) = before
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
             let affected = history::diff_affected_handles(&doc, &st.doc);
-            st.history.push(spec.id, spec.label, affected, false, failed);
+            redo_dropped = record_operation(st, &doc, spec.id, spec.label, affected, false, failed);
             // Inside a LISP routine the routine's single undo step records it.
             if !grouped {
                 st.push_undo(Snapshot { label: spec.label.to_string(), doc, selection: sel });
             }
             st.revision += 1;
+        }
+        if redo_dropped > 0 {
+            self.echo(format!("Redo branch discarded: {redo_dropped} operation(s) can no longer be redone."));
         }
         result
     }
@@ -1952,15 +1980,19 @@ impl Session {
             }
             return;
         }
+        let mut redo_dropped = 0;
         if let Ok(st) = self.state_mut()
             && !Arc::ptr_eq(&run.before, &st.doc)
         {
             let affected = history::diff_affected_handles(&run.before, &st.doc);
             // A cancelled command that still changed the drawing is logged as failed, never as
             // a successful operation; its undo step stays for coherence.
-            st.history.push(label.to_ascii_lowercase(), label, affected, false, cancelled);
+            redo_dropped = record_operation(st, &run.before, &label.to_ascii_lowercase(), label, affected, false, cancelled);
             st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
             st.revision += 1;
+        }
+        if redo_dropped > 0 {
+            self.echo(format!("Redo branch discarded: {redo_dropped} operation(s) can no longer be redone."));
         }
     }
 
@@ -2671,6 +2703,77 @@ impl Session {
         Ok(Some(snap.label))
     }
 
+    /// Depth of the real undo stack: snapshots available for undo right now.
+    pub fn undo_depth(&self) -> usize {
+        self.state().map(|st| st.undo.len()).unwrap_or(0)
+    }
+
+    /// Depth of the real redo stack: snapshots available for redo right now.
+    pub fn redo_depth(&self) -> usize {
+        self.state().map(|st| st.redo.len()).unwrap_or(0)
+    }
+
+    /// Navigate the real undo/redo stacks to the state just after operation `seq` (or just
+    /// before it when `before` is true), reusing [`Session::undo`] and [`Session::redo`].
+    ///
+    /// Returns the number of steps taken. The navigation stops honestly when a stack runs out
+    /// or when the next step would mark an operation loaded from a file, which has no snapshot
+    /// in this session: the returned count is then smaller than the distance to the target, and
+    /// the caller can report that the state is not reachable.
+    pub fn goto_operation(&mut self, seq: u64, before: bool) -> Result<usize> {
+        enum Dir {
+            Back,
+            Forward,
+            Done,
+            Blocked,
+        }
+        let mut steps = 0usize;
+        loop {
+            let dir = {
+                let Ok(st) = self.state() else { return Ok(steps) };
+                let entries = st.history.entries();
+                let max_active = entries.iter().filter(|e| !e.undone && !e.is_ui_only).map(|e| e.seq).max();
+                let back = max_active.is_some_and(|m| if before { m >= seq } else { m > seq });
+                let fwd = entries.iter().any(|e| e.undone && !e.is_ui_only && if before { e.seq < seq } else { e.seq <= seq });
+                if back {
+                    // The entry the next undo would mark must be a session operation with a
+                    // snapshot in the stack; file-loaded operations have none.
+                    let next = max_active.unwrap_or(0);
+                    if next <= st.history_file_seq_max || st.undo.is_empty() { Dir::Blocked } else { Dir::Back }
+                } else if fwd {
+                    let last_active = entries.iter().filter(|e| !e.undone && !e.is_ui_only).map(|e| e.seq).max().unwrap_or(0);
+                    let next = entries.iter().filter(|e| e.undone && !e.is_ui_only && e.seq > last_active).map(|e| e.seq).min();
+                    match next {
+                        Some(n) if n <= st.history_file_seq_max || st.redo.is_empty() => Dir::Blocked,
+                        Some(_) => Dir::Forward,
+                        None => Dir::Done,
+                    }
+                } else {
+                    Dir::Done
+                }
+            };
+            match dir {
+                Dir::Back => {
+                    if self.undo()?.is_none() {
+                        break;
+                    }
+                    steps += 1;
+                }
+                Dir::Forward => {
+                    if self.redo()?.is_none() {
+                        break;
+                    }
+                    steps += 1;
+                }
+                Dir::Done | Dir::Blocked => break,
+            }
+            if steps >= 100_000 {
+                break; // hostile-input cap
+            }
+        }
+        Ok(steps)
+    }
+
     /// Read-only access to the active document's incremental operation history.
     pub fn history(&self) -> Option<&history::OperationHistory> {
         self.state().ok().map(|st| &st.history)
@@ -2684,7 +2787,7 @@ impl Session {
     /// Record a UI-only marker (such as a workspace switch) in the active document's history.
     pub fn record_ui_marker(&mut self, cmd: impl Into<String>, summary: impl Into<String>) {
         if let Ok(st) = self.state_mut() {
-            st.history.push(cmd, summary, Vec::new(), true, false);
+            st.history.push(cmd, summary, Vec::new(), true, false, None);
         }
     }
 

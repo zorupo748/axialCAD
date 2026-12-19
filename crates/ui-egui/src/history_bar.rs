@@ -18,7 +18,8 @@
 //! document B even when handles collide. The details follow the log live (undo/redo state,
 //! redo-branch truncation) through a revision-keyed cache, never a permanent static copy.
 
-use cadcraft_doc::Handle;
+use cadcraft_doc::{Handle, OpDetails, SolidPrimitive};
+use cadcraft_engine::geom::Vec3;
 use cadcraft_engine::history::HistoryEntry;
 
 use crate::{
@@ -55,6 +56,10 @@ struct ResolvedCache {
     key: CacheKey,
     sel: HistorySelection,
     entry: Option<HistoryEntry>,
+    /// Applied operations at or after the selection: what "Previous state" would undo.
+    back_undoes: usize,
+    /// Undone operations up to the selection: what "Next state" would redo.
+    fwd_redoes: usize,
 }
 
 /// Runtime (non-persisted) state of the history bar.
@@ -101,12 +106,14 @@ fn icon_for(cmd: &str) -> Icon {
         "rotate" => Icon::Rotate,
         "scale" => Icon::Scale,
         "mirror" => Icon::Mirror,
-        // Grip editing records the mode actually executed ("grip move" from the interactive
-        // session, "grip.move" from the JSON command); both spellings map to the mode's icon.
+        // Grip editing records the semantic action actually executed ("grip.radius" for a
+        // quadrant drag, "grip.stretch" for a vertex drag, "move"/"rotate"/"scale" when the
+        // geometry shows a rigid transform); every spelling maps to its action's icon.
         "grip move" | "grip.move" => Icon::Move,
         "grip rotate" | "grip.rotate" => Icon::Rotate,
         "grip scale" | "grip.scale" => Icon::Scale,
         "grip mirror" | "grip.mirror" => Icon::Mirror,
+        "grip radius" | "grip.radius" => Icon::Radius,
         "grip stretch" | "grip.stretch" | "grip edit" | "grip" => Icon::Stretch,
         "erase.selection" | "erase selection" | "delete" => Icon::Erase,
         "offset" => Icon::Offset,
@@ -125,24 +132,17 @@ fn icon_for(cmd: &str) -> Icon {
         "properties" | "properties.set" | "chprop" | "matchprop" => Icon::Properties,
         "zoom" | "zoom.object" | "zoom.extents" => Icon::ZoomExtents,
         "pan" => Icon::Pan,
-        // Solids, primitives, extrusions, revolutions and booleans share the ribbon's 3D icon.
+        // Solids, primitives, extrusions, revolutions and booleans: each primitive keeps its
+        // own representative icon (a box, a cylinder and a sphere must not look alike);
+        // the rest share the ribbon's generic 3D icon. Both the plain and the `solid.*`
+        // spellings are mapped: the recorded command id is the spec id that ran.
+        "solid.box" | "box" => Icon::Box3d,
+        "solid.cylinder" | "cylinder" => Icon::Cylinder3d,
+        "solid.sphere" | "sphere" => Icon::Sphere3d,
         c if c.starts_with("solid.")
             || matches!(
                 c,
-                "box"
-                    | "sphere"
-                    | "cylinder"
-                    | "cone"
-                    | "wedge"
-                    | "torus"
-                    | "extrude"
-                    | "revolve"
-                    | "union"
-                    | "subtract"
-                    | "intersect"
-                    | "sweep"
-                    | "loft"
-                    | "presspull"
+                "cone" | "wedge" | "torus" | "extrude" | "revolve" | "union" | "subtract" | "intersect" | "sweep" | "loft" | "presspull"
             ) =>
         {
             Icon::Blocks
@@ -228,7 +228,8 @@ pub fn run_action(app: &mut CadApp, sel: HistorySelection, action: HistoryAction
 /// when the document, its revision or the log's length changed since the last lookup — never on
 /// every frame (P1). When the operation disappeared (redo-branch truncation removed it), the
 /// selection is cleared rather than showing a stale copy; sequence numbers are never reused, so
-/// no other operation can be mistaken for it.
+/// no other operation can be mistaken for it. The same single pass counts what navigating to
+/// the selection would undo or redo, so the details window never rescans the log per frame.
 fn refresh_resolved(app: &mut CadApp, doc_uid: Option<u64>) {
     let (Some(sel), Some(uid)) = (app.history_ui.selected, doc_uid) else {
         return;
@@ -237,8 +238,25 @@ fn refresh_resolved(app: &mut CadApp, doc_uid: Option<u64>) {
     let key: CacheKey = (uid, revision, len);
     let stale = app.history_ui.cache.as_ref().is_none_or(|c| c.key != key || c.sel != sel);
     if stale {
-        let entry = app.session.history().and_then(|h| h.entries().iter().find(|e| e.seq == sel.seq)).cloned();
-        app.history_ui.cache = Some(ResolvedCache { key, sel, entry });
+        let mut entry = None;
+        let mut back_undoes = 0usize;
+        let mut fwd_redoes = 0usize;
+        if let Some(h) = app.session.history() {
+            for e in h.entries() {
+                if e.seq == sel.seq {
+                    entry = Some(e.clone());
+                }
+                if !e.is_ui_only {
+                    if !e.undone && e.seq >= sel.seq {
+                        back_undoes += 1;
+                    }
+                    if e.undone && e.seq <= sel.seq {
+                        fwd_redoes += 1;
+                    }
+                }
+            }
+        }
+        app.history_ui.cache = Some(ResolvedCache { key, sel, entry, back_undoes, fwd_redoes });
     }
     if app.history_ui.cache.as_ref().is_some_and(|c| c.entry.is_none()) {
         app.history_ui.clear();
@@ -277,36 +295,48 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let count = app.session.history().map_or(0, |h| h.len());
     let mut open_details: Option<HistorySelection> = None;
     let mut hide = false;
+    // Deferred real undo/redo from the bar's own buttons (executed after the panel, like the
+    // other actions, never mid-layout).
+    let mut pending_nav: Option<&'static str> = None;
 
     egui::Panel::bottom("cc_history_bar")
         .resizable(false)
         .exact_size(bar_h)
         .frame(egui::Frame::new().fill(t.panel).stroke(egui::Stroke::new(1.0, t.border)).inner_margin(egui::Margin::symmetric(6, 3)))
         .show(ui, |ui| {
-            // Deterministic geometry: header at the left, hide button at the right, and the chip
+            // Deterministic geometry: header at the left, tool buttons at the right, and the chip
             // scroll area in an exact rect between them. A horizontal layout let the ScrollArea
             // collapse towards its content height, which is what clipped the chips; an exact
             // child rect cannot.
             let content = ui.max_rect();
             let close_w = 24.0_f32.min(content.width() * 0.1);
+            let small = theme::small();
+            // Real undo/redo driven from the bar: the buttons act on the engine's own stacks
+            // (never a visual simulation), and the redo button carries the honest warning that
+            // a new operation discards the redo branch.
+            let undo_depth = app.session.undo_depth();
+            let redo_depth = app.session.redo_depth();
+            let undo_label = crate::tl!("Undo").to_string();
+            let redo_label = if redo_depth > 0 { format!("{} ({redo_depth})", crate::tl!("Redo")) } else { crate::tl!("Redo").to_string() };
+            let text_w = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), small.clone(), t.text).size().x;
+            let btn_w = |s: &str| text_w(s) + 14.0;
+            let tools_w = btn_w(&undo_label) + btn_w(&redo_label) + close_w + 8.0;
             // The header reserves exactly what its content needs: the counter and, only while an
             // operation is selected, its summary. With no selection there is no reserved space:
             // the first chip starts right after the counter and the chips grow rightwards.
-            let small = theme::small();
             let counter_text = format!("{} ({count})", crate::tl!("History"));
-            let text_w = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), small.clone(), t.text).size().x;
             let counter_w = text_w(&counter_text);
             let summary_text =
                 app.history_ui.selected_entry().map(|entry| format!("#{} {} — {}", entry.seq, crate::i18n::t(&entry.summary), state_text(entry)));
             let summary_w = summary_text.as_deref().map_or(0.0, text_w);
             let desired_w = counter_w + 12.0 + if summary_text.is_some() { 6.0 + summary_w } else { 0.0 };
             // Never invert the rects on a tiny window, and always leave room for ~one chip.
-            let room = (content.width() - close_w - 60.0).max(counter_w + 12.0);
+            let room = (content.width() - tools_w - 60.0).max(counter_w + 12.0);
             let label_w = desired_w.clamp(counter_w + 12.0, room);
             let label_rect = egui::Rect::from_min_max(content.left_top(), egui::pos2(content.left() + label_w, content.bottom()));
-            let close_rect = egui::Rect::from_min_max(egui::pos2(content.right() - close_w, content.top()), content.right_bottom());
+            let tools_rect = egui::Rect::from_min_max(egui::pos2(content.right() - tools_w, content.top()), content.right_bottom());
             let scroll_rect =
-                egui::Rect::from_min_max(egui::pos2(label_rect.right() + 4.0, content.top()), egui::pos2(close_rect.left() - 4.0, content.bottom()));
+                egui::Rect::from_min_max(egui::pos2(label_rect.right() + 4.0, content.top()), egui::pos2(tools_rect.left() - 4.0, content.bottom()));
 
             let mut label_ui = ui.new_child(egui::UiBuilder::new().max_rect(label_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
             label_ui.label(egui::RichText::new(&counter_text).font(small.clone()).color(t.text.gamma_multiply(0.6)));
@@ -317,9 +347,27 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 label_ui.add_space(6.0);
                 label_ui.add(egui::Label::new(egui::RichText::new(summary).font(small.clone()).color(t.text)).truncate());
             }
-            let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            if close_ui.small_button("×").on_hover_text(crate::tl!("Hide Operation History")).clicked() {
+            let mut tools_ui = ui.new_child(egui::UiBuilder::new().max_rect(tools_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if tools_ui.small_button("×").on_hover_text(crate::tl!("Hide Operation History")).clicked() {
                 hide = true;
+            }
+            let redo_tip = if redo_depth > 0 {
+                format!("{}\n{}", crate::tl!("Redo"), crate::tl!("A new operation discards the redo branch"))
+            } else {
+                crate::tl!("Redo").to_string()
+            };
+            let redo_resp =
+                tools_ui.add_enabled(redo_depth > 0, egui::Button::new(egui::RichText::new(&redo_label).font(small.clone()))).on_hover_text(redo_tip);
+            redo_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, redo_depth > 0, "History Redo"));
+            if redo_resp.clicked() {
+                pending_nav = Some("redo");
+            }
+            let undo_resp = tools_ui
+                .add_enabled(undo_depth > 0, egui::Button::new(egui::RichText::new(&undo_label).font(small.clone())))
+                .on_hover_text(crate::tl!("Undo"));
+            undo_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, undo_depth > 0, "History Undo"));
+            if undo_resp.clicked() {
+                pending_nav = Some("undo");
             }
 
             if count == 0 {
@@ -401,6 +449,31 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                                 t.text,
                             );
                         }
+                        // The current point of the timeline: the boundary between the applied operations and
+                        // the undone ones, drawn as a vertical rule at the left edge of the first
+                        // undone chip. Only visible chips are examined (a bounded walk skips UI
+                        // markers), so the per-frame cost stays proportional to the viewport.
+                        if entry.undone {
+                            let mut boundary = true;
+                            let mut j = idx;
+                            let mut steps = 0usize;
+                            while j > 0 && steps < 8 {
+                                j -= 1;
+                                steps += 1;
+                                match app.session.history().and_then(|h| h.entries().get(j)) {
+                                    Some(prev) if prev.is_ui_only => continue,
+                                    Some(prev) => {
+                                        boundary = !prev.undone;
+                                        break;
+                                    }
+                                    None => break,
+                                }
+                            }
+                            if boundary {
+                                let mark = egui::Rect::from_min_size(egui::pos2(rect.left() - 1.5, rect.top()), egui::vec2(2.0, rect.height()));
+                                ui.painter().rect(mark, 0.0, t.text, egui::Stroke::NONE, egui::StrokeKind::Inside);
+                            }
+                        }
                         if resp.clicked()
                             && let Some(uid) = doc_uid
                         {
@@ -419,6 +492,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.ui.history_bar_hidden_by_user = true;
         app.history_ui.clear();
     }
+    if let Some(cmd) = pending_nav {
+        // The bar's own undo/redo: the engine's real stacks, exactly like the command line.
+        let _ = app.run(cmd, serde_json::json!({}));
+        refresh_resolved(app, doc_uid);
+    }
     if let Some(sel) = open_details {
         app.history_ui.selected = Some(sel);
         app.history_ui.cache = None;
@@ -430,8 +508,25 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let Some(sel) = app.history_ui.selected else { return };
     let Some(entry) = app.history_ui.selected_entry().cloned() else { return };
     let file_seq_max = app.session.docs.get(app.session.active).map_or(0, |d| d.history_file_seq_max);
+    let (back_undoes, fwd_redoes) = app.history_ui.cache.as_ref().map_or((0, 0), |c| (c.back_undoes, c.fwd_redoes));
+    // Handles in the object browser's own format (`Line (#26)`), resolved before the window so
+    // the closure never holds a session borrow.
+    let affected_labels: Vec<String> = {
+        let st = app.session.docs.get(app.session.active);
+        entry
+            .affected
+            .iter()
+            .take(8)
+            .map(|h| match st.and_then(|s| s.doc.model.get(*h)) {
+                Some(e) => format!("{} (#{})", e.kind.type_name(), h.0),
+                None => format!("#{}", h.0),
+            })
+            .collect()
+    };
     let mut close = false;
     let mut action: Option<HistoryAction> = None;
+    // Navigate the real undo/redo stacks to the state before/after this operation.
+    let mut goto: Option<bool> = None;
     egui::Window::new(crate::tl!("Operation Details"))
         .id(egui::Id::new("cc_history_details"))
         .collapsible(false)
@@ -449,10 +544,38 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 crate::tl!("Session operation — undo/redo available")
             };
             ui.label(origin);
+            // Navigation on the real undo/redo stacks. A file-loaded operation has no snapshot,
+            // so going back before it is honestly unavailable; going forward counts only what
+            // the redo stack can really restore.
+            let back_on = entry.seq > file_seq_max && back_undoes > 0;
+            let fwd_on = fwd_redoes > 0;
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(back_on, egui::Button::new(crate::tl!("Previous state")))
+                    .on_hover_text(if back_on { crate::tl!("Previous state").to_string() } else { origin.to_string() })
+                    .clicked()
+                {
+                    goto = Some(true);
+                }
+                if ui.add_enabled(fwd_on, egui::Button::new(crate::tl!("Next state"))).on_hover_text(crate::tl!("Next state")).clicked() {
+                    goto = Some(false);
+                }
+            });
+            if back_on {
+                ui.label(format!("{}: {}", crate::tl!("Operations that would be undone"), back_undoes));
+            }
+            if fwd_on {
+                ui.label(format!("{}: {}", crate::tl!("Operations that would be redone"), fwd_redoes));
+            }
             ui.label(format!("{}: {}", crate::tl!("Affected entities"), entry.affected.len()));
-            let shown = entry.affected.iter().take(8).map(|h| h.hex()).collect::<Vec<_>>().join(", ");
-            if !shown.is_empty() {
-                ui.label(shown);
+            if !affected_labels.is_empty() {
+                ui.label(affected_labels.join(", "));
+            }
+            // The structured details the execution really recorded; old histories simply show
+            // none rather than invented parameters.
+            if let Some(details) = &entry.details {
+                ui.separator();
+                show_operation_details(ui, details);
             }
             ui.horizontal(|ui| {
                 if ui.button(crate::tl!("Locate")).clicked() {
@@ -470,6 +593,17 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.history_ui.clear();
         return;
     }
+    if let Some(before) = goto {
+        // Re-verify the document identity at execution time, as run_action does: navigation
+        // acts on the active document only, and only when it owns the selection.
+        let same_doc = app.session.docs.get(app.session.active).is_some_and(|d| d.uid == sel.doc_uid);
+        if same_doc {
+            if let Err(e) = app.session.goto_operation(sel.seq, before) {
+                app.session.echo(e.to_string());
+            }
+            refresh_resolved(app, doc_uid);
+        }
+    }
     if let Some(a) = action {
         // run_action re-verifies the document identity and the operation's existence.
         run_action(app, sel, a);
@@ -484,5 +618,89 @@ fn origin_text(app: &CadApp, entry: &HistoryEntry) -> &'static str {
         crate::tl!("Loaded from file — no undo snapshot in this session")
     } else {
         crate::tl!("Session operation — undo/redo available")
+    }
+}
+
+/// Render the structured details an operation really recorded: only data backed by the real
+/// execution (Fase 4), never invented parameters; histories recorded before this existed simply
+/// show none. Lists are capped like everywhere else in the UI.
+fn show_operation_details(ui: &mut egui::Ui, details: &OpDetails) {
+    let fmt = |v: Vec3| format!("({:.3}, {:.3}, {:.3})", v.x, v.y, v.z);
+    fn row(ui: &mut egui::Ui, label: &str, value: String) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(label).strong());
+            ui.label(value);
+        });
+    }
+    match details {
+        OpDetails::Line { a, b } => {
+            row(ui, crate::tl!("Start point"), fmt(*a));
+            row(ui, crate::tl!("End point"), fmt(*b));
+            row(ui, crate::tl!("Length"), format!("{:.3}", (*a - *b).len()));
+        }
+        OpDetails::Circle { center, radius, normal } => {
+            row(ui, crate::tl!("Center"), fmt(*center));
+            row(ui, crate::tl!("Radius"), format!("{radius:.3}"));
+            row(ui, crate::tl!("Normal"), fmt(*normal));
+        }
+        OpDetails::Arc { center, radius, start_deg, end_deg, normal } => {
+            row(ui, crate::tl!("Center"), fmt(*center));
+            row(ui, crate::tl!("Radius"), format!("{radius:.3}"));
+            row(ui, crate::tl!("Start angle"), format!("{start_deg:.2}°"));
+            row(ui, crate::tl!("End angle"), format!("{end_deg:.2}°"));
+            row(ui, crate::tl!("Normal"), fmt(*normal));
+        }
+        OpDetails::Move { vector, point_before, point_after } => {
+            row(ui, crate::tl!("Vector"), fmt(*vector));
+            row(ui, crate::tl!("Before"), fmt(*point_before));
+            row(ui, crate::tl!("After"), fmt(*point_after));
+        }
+        OpDetails::Rotate { center, axis, angle_deg } => {
+            row(ui, crate::tl!("Center"), fmt(*center));
+            row(ui, crate::tl!("Axis"), fmt(*axis));
+            row(ui, crate::tl!("Angle"), format!("{angle_deg:.2}°"));
+        }
+        OpDetails::Scale { center, factor } => {
+            row(ui, crate::tl!("Center"), fmt(*center));
+            row(ui, crate::tl!("Factor"), format!("{factor:.4}"));
+        }
+        OpDetails::Radius { center, before, after, .. } => {
+            row(ui, crate::tl!("Center"), fmt(*center));
+            row(ui, crate::tl!("Radius"), format!("{before:.3} → {after:.3}"));
+        }
+        OpDetails::Stretch { points } => {
+            for p in points.iter().take(8) {
+                row(ui, &format!("#{}", p.handle.0), format!("{} → {}", fmt(p.before), fmt(p.after)));
+            }
+        }
+        OpDetails::Delete { entities } => {
+            for e in entities.iter().take(8) {
+                row(ui, &format!("{} (#{})", e.kind, e.handle.0), e.summary.clone());
+            }
+        }
+        OpDetails::Solid { primitive } => match primitive {
+            SolidPrimitive::Box { origin, size } => {
+                row(ui, crate::tl!("Origin"), fmt(*origin));
+                row(ui, crate::tl!("Dimensions"), fmt(*size));
+            }
+            SolidPrimitive::Cylinder { center, radius, height, axis } => {
+                row(ui, crate::tl!("Center"), fmt(*center));
+                row(ui, crate::tl!("Radius"), format!("{radius:.3}"));
+                row(ui, crate::tl!("Height"), format!("{height:.3}"));
+                row(ui, crate::tl!("Axis"), fmt(*axis));
+            }
+            SolidPrimitive::Sphere { center, radius } => {
+                row(ui, crate::tl!("Center"), fmt(*center));
+                row(ui, crate::tl!("Radius"), format!("{radius:.3}"));
+            }
+        },
+        OpDetails::Extrude { profile_vertices, direction, distance } => {
+            row(ui, crate::tl!("Profile vertices"), profile_vertices.to_string());
+            row(ui, crate::tl!("Direction"), fmt(*direction));
+            row(ui, crate::tl!("Distance"), format!("{distance:.3}"));
+        }
+        OpDetails::Mixed => {
+            ui.label(crate::tl!("Mixed geometry"));
+        }
     }
 }

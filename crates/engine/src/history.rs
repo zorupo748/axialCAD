@@ -4,10 +4,10 @@
 //! [`Drawing`] per entry, and stays synchronized with [`DocState::undo`] /
 //! [`DocState::redo`].
 
-use cadcraft_doc::{Drawing, Handle, HistoryRecord};
+use cadcraft_doc::{Drawing, Handle, HistoryRecord, OpDetails};
 
 /// A single recorded operation or UI marker in [`OperationHistory`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
     /// Monotonically increasing 1-based sequence number.
     pub seq: u64,
@@ -25,6 +25,8 @@ pub struct HistoryEntry {
     /// log (the undo stack has a step for it, so undo/redo marking stays 1:1), but it is never
     /// presented as a successful operation.
     pub failed: bool,
+    /// Structured, execution-backed details, when captured (absent for old/file-loaded entries).
+    pub details: Option<OpDetails>,
 }
 
 /// Incremental, append-only (with undo/redo state) operation history log.
@@ -44,7 +46,15 @@ impl OperationHistory {
     ///
     /// When `is_ui_only` is `false`, any trailing undone entries are truncated
     /// because a new edit invalidates the redo branch. Returns the assigned `seq`.
-    pub fn push(&mut self, cmd: impl Into<String>, summary: impl Into<String>, affected: Vec<Handle>, is_ui_only: bool, failed: bool) -> u64 {
+    pub fn push(
+        &mut self,
+        cmd: impl Into<String>,
+        summary: impl Into<String>,
+        affected: Vec<Handle>,
+        is_ui_only: bool,
+        failed: bool,
+        details: Option<OpDetails>,
+    ) -> u64 {
         if !is_ui_only {
             while self.entries.last().is_some_and(|e| e.undone) {
                 self.entries.pop();
@@ -55,7 +65,7 @@ impl OperationHistory {
         }
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
-        self.entries.push(HistoryEntry { seq, cmd: cmd.into(), summary: summary.into(), affected, undone: false, is_ui_only, failed });
+        self.entries.push(HistoryEntry { seq, cmd: cmd.into(), summary: summary.into(), affected, undone: false, is_ui_only, failed, details });
         seq
     }
 
@@ -128,6 +138,7 @@ impl OperationHistory {
                 undone: r.undone,
                 is_ui_only: r.ui_only,
                 failed: r.failed,
+                details: r.details.clone(),
             });
             h.next_seq = h.next_seq.max(r.seq.saturating_add(1));
         }
@@ -146,6 +157,7 @@ impl OperationHistory {
                 undone: e.undone,
                 ui_only: e.is_ui_only,
                 failed: e.failed,
+                details: e.details.clone(),
             })
             .collect()
     }

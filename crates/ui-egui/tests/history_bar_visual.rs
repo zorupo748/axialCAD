@@ -26,7 +26,7 @@ fn harness(app: CadApp, size: egui::Vec2, scale: f32) -> Harness<'static, CadApp
 
 /// A persisted history record, as a reopened file would carry.
 fn rec(seq: u64, cmd: &str, summary: &str, undone: bool, failed: bool, ui_only: bool) -> HistoryRecord {
-    HistoryRecord { seq, cmd: cmd.into(), summary: summary.into(), affected: vec![], undone, ui_only, failed }
+    HistoryRecord { seq, cmd: cmd.into(), summary: summary.into(), affected: vec![], undone, ui_only, failed, details: None }
 }
 
 /// Select an operation directly (its chip may be outside the laid-out viewport at small sizes).
@@ -148,4 +148,51 @@ fn history_bar_small_and_scaled_visual() {
         h.run_steps(3);
         h.render().unwrap().save(format!("/tmp/history-bar-{name}.png")).unwrap();
     }
+}
+
+/// The interactive timeline (Fase 4): the bar's own real undo/redo buttons in the header, the
+/// current-point rule at the applied/undone boundary, the semantic grip classification (a
+/// quadrant drag records "Change radius" with its own icon) and the distinct 3D primitive
+/// icons. The details window of the radius change shows its structured details and the
+/// previous/next state navigation. Saves `/tmp/history-bar-timeline.png`.
+#[test]
+fn history_bar_timeline_visual() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0.0, 0.0], [30.0, 0.0]] })).unwrap();
+    s.execute("circle", &json!({ "center": [15.0, 10.0], "radius": 6.0 })).unwrap();
+    let circle = s.doc().unwrap().model.iter().nth(1).unwrap().handle;
+    // A real quadrant-grip drag: the history records a radius change, not a generic stretch.
+    s.start_grip_edit(&[(circle, 1)]).unwrap();
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(25.0, 10.0))).unwrap();
+    s.execute("solid.box", &json!({ "size": [10.0, 6.0, 4.0] })).unwrap();
+    s.execute("cylinder", &json!({ "radius": 4.0, "height": 12.0 })).unwrap();
+    s.execute("sphere", &json!({ "center": [40.0, 0.0, 0.0], "radius": 5.0 })).unwrap();
+    s.undo().unwrap().unwrap(); // sphere undone
+    s.undo().unwrap().unwrap(); // cylinder undone: the current-point rule sits before it
+    let mut app = CadApp::new(s, Services::default());
+    app.run("ui.workspace.modeling3d", json!({})).unwrap();
+
+    let mut h = harness(app, vec2(1280., 760.), 1.0);
+    // The radius change's details: structured rows and the state navigation buttons.
+    h.get_by_label("3 Change radius").click();
+    h.run_steps(3);
+    h.render().unwrap().save("/tmp/history-bar-timeline.png").unwrap();
+
+    // The same state at 2x, to inspect the current-point rule and the chip icons closely.
+    let mut s2 = Session::new();
+    s2.execute("line", &json!({ "points": [[0.0, 0.0], [30.0, 0.0]] })).unwrap();
+    s2.execute("circle", &json!({ "center": [15.0, 10.0], "radius": 6.0 })).unwrap();
+    let circle2 = s2.doc().unwrap().model.iter().nth(1).unwrap().handle;
+    s2.start_grip_edit(&[(circle2, 1)]).unwrap();
+    s2.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(25.0, 10.0))).unwrap();
+    s2.execute("solid.box", &json!({ "size": [10.0, 6.0, 4.0] })).unwrap();
+    s2.execute("cylinder", &json!({ "radius": 4.0, "height": 12.0 })).unwrap();
+    s2.execute("sphere", &json!({ "center": [40.0, 0.0, 0.0], "radius": 5.0 })).unwrap();
+    s2.undo().unwrap().unwrap();
+    s2.undo().unwrap().unwrap();
+    let mut app2 = CadApp::new(s2, Services::default());
+    app2.run("ui.workspace.modeling3d", json!({})).unwrap();
+    let mut h2 = harness(app2, vec2(1280., 760.), 2.0);
+    h2.run_steps(2);
+    h2.render().unwrap().save("/tmp/history-bar-timeline-2x.png").unwrap();
 }

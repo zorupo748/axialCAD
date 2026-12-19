@@ -30,6 +30,10 @@ pub enum Icon {
     ZoomExtents,
     Properties,
     Blocks,
+    Box3d,
+    Cylinder3d,
+    Sphere3d,
+    Radius,
     Layers,
     Help,
     Line,
@@ -349,6 +353,47 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, dim: bool) {
             pen.poly(&[(12.0, 3.0), (20.0, 7.0), (12.0, 11.0), (4.0, 7.0)], true, b);
             pen.poly(&[(4.0, 7.0), (4.0, 16.0), (12.0, 20.0), (20.0, 16.0), (20.0, 7.0)], false, b);
             pen.l(12.0, 11.0, 12.0, 20.0);
+        }
+        Box3d => {
+            // A rectangular prism: isometric top face, tall sides, central vertical edge.
+            pen.poly(&[(12.0, 2.5), (19.0, 6.0), (12.0, 9.5), (5.0, 6.0)], true, a);
+            pen.poly(&[(5.0, 6.0), (5.0, 17.5), (12.0, 21.0), (19.0, 17.5), (19.0, 6.0)], false, b);
+            pen.l(12.0, 9.5, 12.0, 21.0);
+        }
+        Cylinder3d => {
+            // An isometric cylinder: elliptical top, two vertical sides, front half of the bottom ellipse.
+            let ellipse = |cy: f32, last: usize| -> Vec<(f32, f32)> {
+                (0..=last)
+                    .map(|i| {
+                        let t = (i as f32 * 10.0f32).to_radians();
+                        (12.0 + 8.0 * t.cos(), cy + 3.5 * t.sin())
+                    })
+                    .collect()
+            };
+            pen.poly(&ellipse(7.0, 35), true, a);
+            pen.l(4.0, 7.0, 4.0, 16.0);
+            pen.l(20.0, 7.0, 20.0, 16.0);
+            pen.poly(&ellipse(16.0, 18), false, b);
+        }
+        Sphere3d => {
+            // A wireframe sphere: circular outline, horizontal equator and a vertical meridian.
+            pen.c(12.0, 12.0, 9.0, b);
+            let ellipse = |rx: f32, ry: f32| -> Vec<(f32, f32)> {
+                (0..36)
+                    .map(|i| {
+                        let t = (i as f32 * 10.0f32).to_radians();
+                        (12.0 + rx * t.cos(), 12.0 + ry * t.sin())
+                    })
+                    .collect()
+            };
+            pen.poly(&ellipse(9.0, 3.5), true, a);
+            pen.poly(&ellipse(3.5, 9.0), true, a);
+        }
+        Radius => {
+            // A circle with its radius: a line from the centre out to the rim, centre point filled.
+            pen.c(12.0, 12.0, 8.0, b);
+            pen.l(12.0, 12.0, 20.0, 12.0);
+            pen.fill_c(12.0, 12.0, 1.6, a);
         }
         Layers | LayerProps => {
             for (k, y) in [5.0f32, 10.0, 15.0].iter().enumerate() {
@@ -993,4 +1038,35 @@ pub fn describe_control(ui: &egui::Ui, response: &egui::Response, label: &str, s
         ui.painter().rect_stroke(response.rect.shrink(2.0), 2.0, Stroke::new(1.0, Tokens::get().accent), egui::StrokeKind::Inside);
     }
     crate::control::record_widget(ui, response, label, if tab { "tab" } else { "button" }, selected);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Paint `icon` in a minimal egui pass and count the shapes it produces.
+    fn painted_shapes(icon: Icon, size: f32, dim: bool) -> usize {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(64.0, 64.0))), ..Default::default() };
+        let mut shapes = 0;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter();
+            paint(painter, Rect::from_min_size(Pos2::ZERO, egui::vec2(size, size)), icon, dim);
+            painter.for_each_shape(|_| shapes += 1);
+        });
+        out.textures_delta.clear();
+        shapes
+    }
+
+    #[test]
+    fn box3d_cylinder3d_sphere3d_and_radius_paint_at_icon_sizes() {
+        for icon in [Icon::Box3d, Icon::Cylinder3d, Icon::Sphere3d, Icon::Radius] {
+            for size in [24.0f32, 16.0] {
+                for dim in [false, true] {
+                    let n = painted_shapes(icon, size, dim);
+                    assert!(n >= 3, "{icon:?} at {size}px dim={dim}: expected several shapes, got {n}");
+                }
+            }
+        }
+    }
 }
