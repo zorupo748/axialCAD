@@ -6,6 +6,12 @@
 //! The bar renders only the chips inside the scroll viewport, so its per-frame cost is
 //! proportional to what is visible, not to the number of recorded operations.
 //!
+//! The chips are compact tiles — the operation's icon above its brief name — coloured by
+//! command family ([`history_chips`]): drawing, edit, solids, booleans, organization, with
+//! undone, failed and selected states clearly distinguished by shape cues as well as colour.
+//! The full details remain available on hover (tooltip), in the details window of the selected
+//! operation, and as a summary of the selected operation in the bar's header.
+//!
 //! The open details are tied to the document they were opened in ([`HistorySelection::doc_uid`],
 //! the stable `DocState::uid`): switching or closing the document cancels them, and executing
 //! Locate/Select re-verifies the identity, so an operation of document A can never act on
@@ -16,13 +22,11 @@ use cadcraft_doc::Handle;
 use cadcraft_engine::history::HistoryEntry;
 
 use crate::{
-    CadApp,
+    CadApp, history_chips,
     icons::{self, Icon},
     theme::{self, Tokens},
 };
 
-const CHIP_H: f32 = 22.0;
-const CHIP_GAP: f32 = 4.0;
 /// Vertical padding around the chips row (panel inner margin 3+3, frame stroke 1+1, slack 2).
 const BAR_PAD: f32 = 10.0;
 
@@ -140,11 +144,13 @@ fn icon_for(cmd: &str) -> Icon {
     }
 }
 
-/// The chip's brief name: the operation's label in the active interface language.
+/// The chip's brief name: the operation's label in the active interface language, ellipsized to
+/// the compact chip's width. The full name stays in the tooltip, the header summary and the
+/// details window.
 fn brief_name(entry: &HistoryEntry) -> String {
     let translated = crate::i18n::t(&entry.summary);
     let mut chars = translated.chars();
-    let head: String = chars.by_ref().take(21).collect();
+    let head: String = chars.by_ref().take(history_chips::NAME_MAX_CHARS).collect();
     if chars.next().is_some() { format!("{head}…") } else { head }
 }
 
@@ -189,6 +195,27 @@ pub fn run_action(app: &mut CadApp, sel: HistorySelection, action: HistoryAction
     true
 }
 
+/// Resolve the selected entry live against the active document's log. The log is scanned only
+/// when the document, its revision or the log's length changed since the last lookup — never on
+/// every frame (P1). When the operation disappeared (redo-branch truncation removed it), the
+/// selection is cleared rather than showing a stale copy; sequence numbers are never reused, so
+/// no other operation can be mistaken for it.
+fn refresh_resolved(app: &mut CadApp, doc_uid: Option<u64>) {
+    let (Some(sel), Some(uid)) = (app.history_ui.selected, doc_uid) else {
+        return;
+    };
+    let (revision, len) = app.session.docs.get(app.session.active).map(|d| (d.revision, d.history.len())).unwrap_or((0, 0));
+    let key: CacheKey = (uid, revision, len);
+    let stale = app.history_ui.cache.as_ref().is_none_or(|c| c.key != key || c.sel != sel);
+    if stale {
+        let entry = app.session.history().and_then(|h| h.entries().iter().find(|e| e.seq == sel.seq)).cloned();
+        app.history_ui.cache = Some(ResolvedCache { key, sel, entry });
+    }
+    if app.history_ui.cache.as_ref().is_some_and(|c| c.entry.is_none()) {
+        app.history_ui.clear();
+    }
+}
+
 /// Draw the operation history bar when `app.ui.show_history_bar` is enabled. The caller gates it
 /// to the 3D modeling workspace: the 2D drafting space never reserves this space.
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -203,7 +230,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // Derive the height from the active style instead of a constant, so it stays correct at any
     // DPI scale or font size: chips + scroll bar + padding.
     let scroll = ui.style().spacing.scroll;
-    let bar_h = CHIP_H + scroll.bar_width + BAR_PAD;
+    let bar_h = history_chips::CHIP_H + scroll.bar_width + BAR_PAD;
 
     // The active document's stable identity. No document: no chips, no details.
     let doc_uid = app.session.docs.get(app.session.active).map(|d| d.uid);
@@ -214,6 +241,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     {
         app.history_ui.clear();
     }
+    // Resolve before painting, so the header summary and the details window always describe the
+    // current log state (undo/redo, redo-branch truncation) on the same frame.
+    refresh_resolved(app, doc_uid);
 
     let count = app.session.history().map_or(0, |h| h.len());
     let mut open_details: Option<HistorySelection> = None;
@@ -224,12 +254,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         .exact_size(bar_h)
         .frame(egui::Frame::new().fill(t.panel).stroke(egui::Stroke::new(1.0, t.border)).inner_margin(egui::Margin::symmetric(6, 3)))
         .show(ui, |ui| {
-            // Deterministic geometry: label at the left, hide button at the right, and the chip
+            // Deterministic geometry: header at the left, hide button at the right, and the chip
             // scroll area in an exact rect between them. A horizontal layout let the ScrollArea
             // collapse towards its content height, which is what clipped the chips; an exact
             // child rect cannot.
             let content = ui.max_rect();
-            let label_w = 100.0_f32.min(content.width() * 0.3);
+            let label_w = (content.width() * 0.35).clamp(100.0, 300.0);
             let close_w = 24.0_f32.min(content.width() * 0.1);
             let label_rect = egui::Rect::from_min_max(content.left_top(), egui::pos2(content.left() + label_w, content.bottom()));
             let close_rect = egui::Rect::from_min_max(egui::pos2(content.right() - close_w, content.top()), content.right_bottom());
@@ -239,6 +269,14 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             let mut label_ui = ui.new_child(egui::UiBuilder::new().max_rect(label_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
             label_ui
                 .label(egui::RichText::new(format!("{} ({count})", crate::tl!("History"))).font(theme::small()).color(t.text.gamma_multiply(0.6)));
+            // The selected operation's summary in the header: sequence, full translated name and
+            // live state. It truncates visually when space is tight; the tooltip and the details
+            // window always carry the full text.
+            if let Some(entry) = app.history_ui.selected_entry() {
+                label_ui.add_space(6.0);
+                let summary = format!("#{} {} — {}", entry.seq, crate::i18n::t(&entry.summary), state_text(entry));
+                label_ui.add(egui::Label::new(egui::RichText::new(summary).font(theme::small()).color(t.text)).truncate());
+            }
             let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
             if close_ui.small_button("×").on_hover_text(crate::tl!("Hide Operation History")).clicked() {
                 hide = true;
@@ -267,7 +305,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             };
             // Fixed-stride chips keep the virtualization arithmetic exact: only the chips inside
             // the viewport are laid out and painted, whatever the log's length.
-            let stride = chip_width() + CHIP_GAP;
+            let stride = history_chips::stride();
             egui::ScrollArea::horizontal().id_salt("cc_history_scroll").auto_shrink([false, false]).stick_to_right(true).show_viewport(
                 &mut child,
                 |ui, viewport| {
@@ -281,31 +319,47 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                         // mutation below, and only visible entries are ever cloned.
                         let Some(entry) = app.session.history().and_then(|h| h.entries().get(idx)).cloned() else { continue };
                         let x = left + (idx as f32) * stride;
-                        let rect = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(chip_width(), CHIP_H));
+                        let rect = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(history_chips::CHIP_W, history_chips::CHIP_H));
                         let resp = ui.interact(rect, ui.id().with(("history_chip", entry.seq)), egui::Sense::click());
-                        // Failed operations are never presented as successful: a distinct warm
-                        // color marks them, undone ones stay dimmed.
-                        let fail_fg = egui::Color32::from_rgb(0xe0, 0x6c, 0x60);
-                        let (bg, fg) = if entry.failed {
-                            (t.control, fail_fg)
-                        } else if entry.undone {
-                            (t.control, t.text.gamma_multiply(0.5))
-                        } else if entry.is_ui_only {
-                            (t.control, t.text)
-                        } else {
-                            (t.tab_active, t.text)
-                        };
-                        ui.painter().rect(rect, 3.0, bg, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-                        let icon_rect = egui::Rect::from_min_size(egui::pos2(rect.left() + 3.0, rect.center().y - 7.0), egui::vec2(14.0, 14.0));
-                        icons::paint(ui.painter(), icon_rect, icon_for(&entry.cmd), entry.undone || entry.failed);
+                        let selected = app.history_ui.selected.is_some_and(|s| Some(s.doc_uid) == doc_uid && s.seq == entry.seq);
+                        // Family colour for the operation, with failed, undone and selected states
+                        // resolved on top of it (shape cues included, never colour alone).
+                        let style = history_chips::chip_style(&entry.cmd, entry.failed, entry.undone, entry.is_ui_only, selected, resp.hovered(), &t);
+                        let p = ui.painter();
+                        p.rect(rect, 3.0, style.bg, egui::Stroke::new(style.border_w, style.border), egui::StrokeKind::Inside);
+                        if selected {
+                            // An outer ring in the theme's ink colour: no family uses it, so the
+                            // selected chip stays distinguishable from every family tint.
+                            p.rect(rect.expand(2.0), 4.0, egui::Color32::TRANSPARENT, egui::Stroke::new(2.0, t.text), egui::StrokeKind::Inside);
+                        }
+                        // The operation's icon above its brief name.
+                        let icon_rect = egui::Rect::from_center_size(
+                            egui::pos2(rect.center().x, rect.top() + 3.0 + history_chips::CHIP_ICON / 2.0),
+                            egui::vec2(history_chips::CHIP_ICON, history_chips::CHIP_ICON),
+                        );
+                        icons::paint(p, icon_rect, icon_for(&entry.cmd), style.dim_icon);
+                        // The brief name below the icon, clipped to the chip so a long translated
+                        // name can never bleed into its neighbours.
                         let name = brief_name(&entry);
-                        let text_pos = egui::pos2(icon_rect.right() + 3.0, rect.center().y);
-                        ui.painter().text(text_pos, egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(11.0), fg);
-                        if entry.undone {
+                        let font = egui::FontId::proportional(history_chips::NAME_FONT);
+                        let name_pos = egui::pos2(rect.center().x, rect.top() + 29.0);
+                        let p = p.with_clip_rect(rect);
+                        p.text(name_pos, egui::Align2::CENTER_CENTER, &name, font.clone(), style.fg);
+                        if style.strike {
                             // Struck through: this operation has been undone.
-                            let w = ui.painter().layout_no_wrap(name, egui::FontId::proportional(11.0), fg).size().x;
-                            let y = rect.center().y;
-                            ui.painter().hline(text_pos.x..=(text_pos.x + w.min(rect.right() - text_pos.x - 3.0)), y, egui::Stroke::new(1.0, fg));
+                            let w = p.layout_no_wrap(name, font, style.fg).size().x;
+                            p.hline(name_pos.x - w / 2.0..=name_pos.x + w / 2.0, name_pos.y, egui::Stroke::new(1.0, style.fg));
+                        }
+                        if style.badge {
+                            // Failed operations carry a "!" badge: a shape cue on top of the
+                            // stronger tint and thicker border.
+                            p.text(
+                                egui::pos2(rect.right() - 4.0, rect.top() + 2.0),
+                                egui::Align2::RIGHT_TOP,
+                                "!",
+                                egui::FontId::proportional(12.0),
+                                t.text,
+                            );
                         }
                         if resp.clicked()
                             && let Some(uid) = doc_uid
@@ -327,24 +381,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     if let Some(sel) = open_details {
         app.history_ui.selected = Some(sel);
         app.history_ui.cache = None;
-    }
-
-    // Resolve the selected entry live: the log is scanned only when the document, its revision
-    // or the log's length changed since the last lookup — never on every frame (P1).
-    if let (Some(sel), Some(uid)) = (app.history_ui.selected, doc_uid) {
-        let (revision, len) = app.session.docs.get(app.session.active).map(|d| (d.revision, d.history.len())).unwrap_or((0, 0));
-        let key: CacheKey = (uid, revision, len);
-        let stale = app.history_ui.cache.as_ref().is_none_or(|c| c.key != key || c.sel != sel);
-        if stale {
-            let entry = app.session.history().and_then(|h| h.entries().iter().find(|e| e.seq == sel.seq)).cloned();
-            app.history_ui.cache = Some(ResolvedCache { key, sel, entry });
-        }
-        // The operation disappeared (redo-branch truncation removed it): close the details
-        // rather than show a stale copy. Sequence numbers are never reused, so no other
-        // operation can be mistaken for it.
-        if app.history_ui.cache.as_ref().is_some_and(|c| c.entry.is_none()) {
-            app.history_ui.clear();
-        }
+        // Resolve immediately so the details window opens on the same frame as the click.
+        refresh_resolved(app, doc_uid);
     }
 
     // The details of the selected operation, live from the resolved entry.
@@ -406,9 +444,4 @@ fn origin_text(app: &CadApp, entry: &HistoryEntry) -> &'static str {
     } else {
         crate::tl!("Session operation — undo/redo available")
     }
-}
-
-/// The chip width: icon, brief name and padding at a fixed stride for exact virtualization.
-fn chip_width() -> f32 {
-    140.0
 }

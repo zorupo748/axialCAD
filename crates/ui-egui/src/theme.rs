@@ -125,6 +125,16 @@ pub struct Tokens {
     pub crosshair: Color32,
     /// The sheet of paper on a layout tab.
     pub paper: Color32,
+    /// Operation-history chip family colours (bottom history bar only; never drawing entities):
+    /// drawing commands, edit/transform commands, solid primitives and extrusions, booleans,
+    /// organization/property commands, and failed operations. Undone chips reuse `text_faint`
+    /// and UI/view markers `cmd_border`, so they need no token of their own.
+    pub history_drawing: Color32,
+    pub history_edit: Color32,
+    pub history_solid: Color32,
+    pub history_boolean: Color32,
+    pub history_organize: Color32,
+    pub history_failed: Color32,
 }
 
 impl Tokens {
@@ -174,6 +184,12 @@ impl Tokens {
         warn: Color32::from_rgb(0xff, 0xd0, 0x80),
         crosshair: Color32::from_rgb(0xe8, 0xe8, 0xe8),
         paper: Color32::WHITE,
+        history_drawing: Color32::from_rgb(0x4f, 0xa3, 0xf7),
+        history_edit: Color32::from_rgb(0xe0, 0x52, 0x52),
+        history_solid: Color32::from_rgb(0xb4, 0x8c, 0xf2),
+        history_boolean: Color32::from_rgb(0x4c, 0xd9, 0x7b),
+        history_organize: Color32::from_rgb(0xf2, 0xc1, 0x4e),
+        history_failed: Color32::from_rgb(0xff, 0x9a, 0x3c),
     };
 
     /// Light grey chrome with dark text. The drawing-area colours (canvas, grid, axes, selection,
@@ -204,6 +220,13 @@ impl Tokens {
         list_bg: Color32::from_rgb(0xfb, 0xfc, 0xfd),
         list_row: Color32::from_rgb(0xe3, 0xe8, 0xef),
         warn: Color32::from_rgb(0x8a, 0x53, 0x00),
+        // Darker, saturated family colours: they must stay legible on the light chrome.
+        history_drawing: Color32::from_rgb(0x1b, 0x6f, 0xd6),
+        history_edit: Color32::from_rgb(0xb0, 0x3a, 0x2e),
+        history_solid: Color32::from_rgb(0x7d, 0x3f, 0xc4),
+        history_boolean: Color32::from_rgb(0x1e, 0x8a, 0x4c),
+        history_organize: Color32::from_rgb(0x8a, 0x6d, 0x00),
+        history_failed: Color32::from_rgb(0xc2, 0x41, 0x0c),
         ..Tokens::DARK
     };
 
