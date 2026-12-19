@@ -139,7 +139,9 @@ fn is_view_command(cmd: &str) -> bool {
 
 /// Transformations and edits of existing entities.
 fn is_edit_command(cmd: &str) -> bool {
-    cmd.starts_with("grip.")
+    // Interactive grip edits run under the bare id "grip" (Running::id in griphot.rs),
+    // not "grip.<mode>", so the bare id must classify as Edit too.
+    (cmd == "grip" || cmd.starts_with("grip."))
         || cmd.starts_with("array")
         || cmd.starts_with("dimedit")
         || cmd.starts_with("dimtedit")
@@ -413,6 +415,7 @@ mod tests {
             "array",
             "arrayrect",
             "arraypolar",
+            "grip",
             "grip.move",
             "grip.stretch",
             "pedit",
