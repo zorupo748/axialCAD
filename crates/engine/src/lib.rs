@@ -614,6 +614,13 @@ pub struct Running {
     pub selection_before: Vec<Handle>,
 }
 
+/// The command name shown at the command line while a command runs. Grip editing runs as its
+/// mode's `grip.*` id (so the history records the operation executed), but the prompt keeps
+/// showing GRIP — the mode itself is echoed separately.
+fn display_running_id(r: &Running) -> &str {
+    if r.id.starts_with("grip.") { "grip" } else { &r.id }
+}
+
 /// A pending window/crossing selection started by a click on empty space.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct PendingWindow {
@@ -2066,8 +2073,8 @@ impl Session {
             return p.display();
         }
         match &self.running {
-            Some(r) if self.suspended.is_some() => format!(">>{} {}", r.id.to_ascii_uppercase(), r.machine.prompt(self).display()),
-            Some(r) => format!("{} {}", r.id.to_ascii_uppercase(), r.machine.prompt(self).display()),
+            Some(r) if self.suspended.is_some() => format!(">>{} {}", display_running_id(r).to_ascii_uppercase(), r.machine.prompt(self).display()),
+            Some(r) => format!("{} {}", display_running_id(r).to_ascii_uppercase(), r.machine.prompt(self).display()),
             None => "Command:".into(),
         }
     }

@@ -49,6 +49,8 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "modelBrowser": ui.model_browser,
         "modelBrowserWidth": ui.model_browser_width,
         "modelBrowserHiddenByUser": ui.model_browser_hidden_by_user,
+        "showHistoryBar": ui.show_history_bar,
+        "historyBarHiddenByUser": ui.history_bar_hidden_by_user,
         "ribbonTab": ui.ribbon_tab,
         "ribbonCollapsed": ui.ribbon_collapsed,
         "propertiesAll": ui.properties_all,
@@ -283,7 +285,7 @@ mod tests {
         app.run("ui.dock", json!({"operation":"float", "panel":"layers", "rect":[120,90,340,410]})).unwrap();
         ui.docking = app.ui.docking;
         store.save_if_changed(&ui).unwrap();
-        let (_, reloaded, error) = Workspace::at(Some(path));
+        let (_, reloaded, error) = Workspace::at(Some(path.clone()));
         assert!(error.is_none());
         let reloaded = reloaded.unwrap();
         assert_eq!(serde_json::to_value(&reloaded.docking).unwrap(), serde_json::to_value(&ui.docking).unwrap());
@@ -437,5 +439,40 @@ mod tests {
 
         let _ = fs::remove_file(&config_root);
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn history_bar_and_browser_visibility_survive_native_workspace_file_reload() {
+        let directory = temp_dir();
+        let path = directory.join("workspace.json");
+        let (mut store, _, _) = Workspace::at(Some(path.clone()));
+        // The user hid both 3D panels; the choice must survive the restart.
+        let ui = UiState {
+            show_model_browser: false,
+            model_browser_hidden_by_user: true,
+            show_history_bar: false,
+            history_bar_hidden_by_user: true,
+            ..Default::default()
+        };
+        store.save_if_changed(&ui).unwrap();
+        let (_, reloaded, error) = Workspace::at(Some(path.clone()));
+        assert!(error.is_none());
+        let reloaded = reloaded.unwrap();
+        assert!(!reloaded.show_model_browser && reloaded.model_browser_hidden_by_user);
+        assert!(!reloaded.show_history_bar && reloaded.history_bar_hidden_by_user);
+        // And the visible state round trips too.
+        let mut ui2 = reloaded;
+        ui2.show_model_browser = true;
+        ui2.model_browser_hidden_by_user = false;
+        ui2.show_history_bar = true;
+        ui2.history_bar_hidden_by_user = false;
+        let (mut store2, _, _) = Workspace::at(Some(path.clone()));
+        store2.save_if_changed(&ui2).unwrap();
+        let (_, reloaded2, error) = Workspace::at(Some(path.clone()));
+        assert!(error.is_none());
+        let reloaded2 = reloaded2.unwrap();
+        assert!(reloaded2.show_model_browser && reloaded2.show_history_bar);
+        assert!(!reloaded2.model_browser_hidden_by_user && !reloaded2.history_bar_hidden_by_user);
+        fs::remove_dir_all(directory).unwrap();
     }
 }
