@@ -18,8 +18,7 @@ use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("browser.folder.new", "New Browser Folder", run_new)
-            .params("{name, parent?: folder id (default: root)} → {id}"),
+        CommandSpec::new("browser.folder.new", "New Browser Folder", run_new).params("{name, parent?: folder id (default: root)} → {id}"),
         CommandSpec::new("browser.folder.rename", "Rename Browser Folder", run_rename).params("{id, name}"),
         CommandSpec::new("browser.folder.delete", "Delete Browser Folder", run_delete)
             .params("{id} (entities become unclassified, subfolders move to the parent)"),
@@ -31,10 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 fn id_param(p: &Value, key: &str) -> Result<u64> {
-    p.get(key)
-        .and_then(Value::as_u64)
-        .filter(|id| *id > 0)
-        .ok_or_else(|| bad("browser.folder", format!("`{key}` must be a positive folder id")))
+    p.get(key).and_then(Value::as_u64).filter(|id| *id > 0).ok_or_else(|| bad("browser.folder", format!("`{key}` must be a positive folder id")))
 }
 
 fn name_param(p: &Value) -> Result<String> {
@@ -151,10 +147,8 @@ fn run_assign(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().filter(|id| *id > 0).ok_or_else(|| bad("browser.folder.assign", "`folder` must be a folder id or null"))?),
     };
-    let handles = p
-        .get("handles")
-        .and_then(Value::as_array)
-        .ok_or_else(|| bad("browser.folder.assign", "`handles` must be an array of entity handles"))?;
+    let handles =
+        p.get("handles").and_then(Value::as_array).ok_or_else(|| bad("browser.folder.assign", "`handles` must be an array of entity handles"))?;
     if handles.len() > cadcraft_doc::MAX_FOLDER_ENTITIES {
         return Err(bad("browser.folder.assign", "too many handles in one assignment"));
     }

@@ -54,8 +54,6 @@ fn create_rename_delete_folders() {
     assert_eq!(list["folders"][0]["parent"], Value::Null, "the subfolder moved to the root");
 }
 
-
-
 #[test]
 fn assign_moves_entities_without_touching_their_geometry() {
     let mut s = session_with_lines(3);
