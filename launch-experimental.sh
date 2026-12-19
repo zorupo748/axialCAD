@@ -1,6 +1,8 @@
 #!/bin/bash
 # axialCAD — experimental candidate launcher (BUG-005 + BUG-005-a + compact history +
-# visual refinement). Three strictly separate profiles:
+# visual refinement + Fase 4: interactive history with real undo/redo navigation,
+# semantic grip-edit classification and structured operation details).
+# Three strictly separate profiles:
 #   1. Academic install   — the installed academic version; this script never touches it.
 #   2. Experimental user  — $HERE/.profile-experimental (persistent: your preferences,
 #                           recent files and panel choices survive restarts and reboots).
