@@ -394,3 +394,69 @@ fn long_histories_stay_light_and_virtualized() {
     }
     std::fs::write("/tmp/history-bar-cost.txt", report).unwrap();
 }
+
+// ---- Compact family-coloured chips redesign ----
+
+/// The header summarizes the selected operation (sequence, full name, live state) and follows
+/// undo/redo like the details window does.
+#[test]
+fn the_header_summarizes_the_selected_operation() {
+    let mut h = make_harness(app_3d());
+    assert!(h.query_by_label("#2 Circle — applied").is_none(), "no selection, no summary");
+
+    h.get_by_label("2 Circle").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("#2 Circle — applied").is_some(), "the header summarizes the selection");
+
+    // The summary follows undo/redo live.
+    h.state_mut().session.undo().unwrap().unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("#2 Circle — undone").is_some(), "the header reflects the undo");
+    assert!(h.query_by_label("#2 Circle — applied").is_none());
+    h.state_mut().session.redo().unwrap().unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("#2 Circle — applied").is_some(), "the header reflects the redo");
+
+    // Closing the details removes the summary.
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("#2 Circle — applied").is_none());
+}
+
+/// Compact chips: many more operations are laid out at once than the old 140 pt chips allowed,
+/// and the operations outside the scroll viewport stay virtualized (never laid out).
+#[test]
+fn compact_chips_fit_more_operations_and_keep_virtualization() {
+    let mut s = Session::new();
+    for i in 0..24 {
+        let x = (i % 12) as f64 * 5.0;
+        s.execute("line", &json!({ "points": [[x, 0.0], [x + 1.0, 1.0]] })).unwrap();
+    }
+    let mut app = CadApp::new(s, Services::default());
+    app.run("ui.workspace.modeling3d", json!({})).unwrap();
+    let h = make_harness(app);
+
+    // The view sticks to the end: the newest operations are laid out...
+    assert!(h.query_by_label("24 Line").is_some());
+    let visible = (1..=24).filter(|n| h.query_by_label(&format!("{n} Line")).is_some()).count();
+    // ...many more than the old 140 pt chips fit at this width (about 8)...
+    assert!(visible >= 12, "only {visible} chips laid out; the compact chips must fit many more");
+    // ...and the operations scrolled out of the viewport are not laid out at all (virtualization kept).
+    assert!(h.query_by_label("1 Line").is_none(), "off-screen chips stay virtualized");
+}
+
+/// Auto-follow: while the user is at the end of the history, new operations scroll into view.
+#[test]
+fn new_operations_keep_following_the_end() {
+    let mut h = make_harness(app_3d());
+    assert!(h.query_by_label("2 Circle").is_some());
+    // Grow the log one operation at a time, as a working session does.
+    for i in 0..30 {
+        let x = (i % 12) as f64 * 5.0;
+        h.state_mut().session.execute("line", &json!({ "points": [[x, 0.0], [x + 1.0, 1.0]] })).unwrap();
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("32 Line").is_some(), "the newest operation scrolled into view");
+    assert!(h.query_by_label("1 Line").is_none(), "the followed view left the oldest operations behind");
+}
