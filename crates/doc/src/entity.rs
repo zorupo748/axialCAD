@@ -1337,6 +1337,12 @@ impl EntityKind {
                 EntityKind::Table(t) => t.insert.z += delta.z,
                 EntityKind::Tolerance(t) => t.insert.z += delta.z,
                 EntityKind::Image(i) => i.insert.z += delta.z,
+                // Z-carrying fields missing from this list silently kept their old elevation
+                // on a spatial move (BUG-005-a review): a mixed selection moved non-rigidly.
+                EntityKind::Hatch(h) => h.elevation += delta.z,
+                EntityKind::Spline(s) => s.elevation += delta.z,
+                // Region and Wipeout are inherently 2D in the data model (Vec2 loops/boundary);
+                // Viewport.center.z is unused in paper space; Unknown is opaque DXF data.
                 _ => {}
             }
         }

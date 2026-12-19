@@ -3458,8 +3458,10 @@ fn resolve_point_before_apparent_snap(
                         plane.coordinates(p3)
                     };
                     // Paint the parallel guide through the real 3D base (BUG-005: this
-                    // resolution bypasses the 2D tracker, which would paint nothing).
+                    // resolution bypasses the 2D tracker, which would paint nothing). Drop any
+                    // 2D track so only the guide coherent with the returned cursor is painted.
                     app.canvas.spatial_guides3.push((b3, d3.normalized()));
+                    app.canvas.track = None;
                     app.canvas.active_axis_3d = None;
                     app.canvas.axis_track_z_zero = false;
                     app.canvas.parallel_plane_warning = false;
@@ -3479,8 +3481,10 @@ fn resolve_point_before_apparent_snap(
                 } else {
                     plane.coordinates(p3)
                 };
-                // Paint the extension ray through the acquired endpoint's real 3D position.
+                // Paint the extension ray through the acquired endpoint's real 3D position,
+                // and drop any 2D track so only the coherent guide is painted.
                 app.canvas.spatial_guides3.push((end3, dir3));
+                app.canvas.track = None;
                 app.canvas.active_axis_3d = None;
                 app.canvas.axis_track_z_zero = false;
                 app.canvas.parallel_plane_warning = false;

@@ -40,9 +40,7 @@ fn solid_hatch(elevation: f64) -> EntityKind {
 #[test]
 fn spatial_grip_move_applies_the_same_z_delta_to_a_hatch() {
     let mut s = Session::new();
-    let line = s
-        .add_entity(EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }))
-        .unwrap();
+    let line = s.add_entity(EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) })).unwrap();
     let hatch = s.add_entity(solid_hatch(0.0)).unwrap();
     s.set_selection(vec![line, hatch]);
     s.start_grip_edit(&[(line, 0)]).unwrap();
