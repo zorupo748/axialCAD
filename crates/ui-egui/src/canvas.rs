@@ -275,6 +275,11 @@ pub struct CanvasState {
     /// The 2D frame the tracker worked in for the current `track`; the painted guides lift
     /// from it onto the real 3D anchor of the operation (see [`TrackFrame`], BUG-005).
     pub(crate) track_frame: TrackFrame,
+    /// 3D OTRACK alignment guide resolved by the canvas itself (Priority 2c) through an
+    /// acquired point's real 3D position: (origin, unit direction). The 2D tracker never sees
+    /// these resolutions, so without this field no guide would be painted for them (BUG-005
+    /// coherence: cursor, guide and stored point must agree).
+    pub(crate) otrack_guide3: Option<(Vec3, Vec3)>,
     /// Active 3D axis under ORTHO constraint (X, Y, or Z).
     pub active_axis_3d: Option<cadcraft_geom::Axis3D>,
     /// The soft Z-axis guide is snapping to the global Z = 0 crossing.
@@ -3161,6 +3166,8 @@ fn resolve_point_before_apparent_snap(
     prompt_base: Option<Vec2>,
     dyn_frame: Option<crate::dyninput::Frame>,
 ) -> Option<(Vec2, Vec3)> {
+    // Recomputed from scratch on every cursor resolution.
+    app.canvas.otrack_guide3 = None;
     let is_ucs_cmd = app.session.running.as_ref().is_some_and(|r| r.id.starts_with("ucs"));
     let cam = app.session.camera();
     let raw_world = if is_ucs_cmd {
@@ -3491,6 +3498,10 @@ fn resolve_point_before_apparent_snap(
                             } else {
                                 plane.coordinates(proj)
                             };
+                            // Paint the alignment guide through the acquired point's real 3D
+                            // position: this resolution bypasses the 2D tracker, which would
+                            // otherwise leave the cursor sliding on an invisible line.
+                            app.canvas.otrack_guide3 = Some((a3, dir));
                             app.canvas.active_axis_3d = None;
                             app.canvas.axis_track_z_zero = false;
                             app.canvas.parallel_plane_warning = false;
@@ -4957,6 +4968,13 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // Acquired tracking points and the polar / tracking paths under the cursor.
     if app.canvas.cursor.is_some() {
         draw_tracking(&painter, app, &xf, view.height * 4.0);
+        // 3D OTRACK alignment guide resolved through an acquired point's real position
+        // (Priority 2c bypasses the 2D tracker, so it paints its own guide; BUG-005).
+        if let Some((o3, d3)) = app.canvas.otrack_guide3 {
+            let far = view.height * 4.0;
+            let pts = [xf.to_screen3(o3 - d3 * far), xf.to_screen3(o3 + d3 * far)];
+            painter.extend(Shape::dotted_line(&pts, Tokens::get().snap, 6.0, 1.0));
+        }
     }
     if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
         let marker_pos = if let Some(p3) = hit.point3 { xf.to_screen3(p3) } else { xf.to_screen(hit.point) };

@@ -204,7 +204,7 @@ fn polar_guide_in_plan_view_passes_through_the_elevated_base() {
 /// 3D base point and through the resolved cursor — not through its Z=0 projection.
 /// Currently the dots are painted ~330 px away, on the ground plane.
 #[test]
-#[ignore = "BUG-005 oracle: polar guide is painted at Z=0 (draw_tracking uses Xf::to_screen / project_point2); un-ignore after the fix"]
+// BUG-005 oracle (was ignored before the fix; verified green after it): polar guide is painted at Z=0 (draw_tracking uses Xf::to_screen / project_point2); un-ignore after the fix
 fn polar_guide_passes_through_the_elevated_base() {
     for z in [30.0, -15.0] {
         for dir in [Vec3::X, Vec3::Y] {
@@ -255,7 +255,7 @@ fn polar_track_keeps_the_base_elevation_in_world_ucs() {
 /// Currently it collapses to Z=0 (the world-XY projection of a vertical plane is degenerate and
 /// the 2D result is rebuilt as if it were UCS-local).
 #[test]
-#[ignore = "BUG-005 oracle: under a vertical UCS the tracked point resolves to Z=0 instead of the plane through the base (canvas.rs:3108/3430); un-ignore after the fix"]
+// BUG-005 oracle (was ignored before the fix; verified green after it): under a vertical UCS the tracked point resolves to Z=0 instead of the plane through the base (canvas.rs:3108/3430); un-ignore after the fix
 fn polar_track_resolves_on_the_plane_through_the_base_under_a_vertical_ucs() {
     let mut rig =
         Rig::new(30.0, Some(vertical_ucs()), OrbitCamera { target: Vec3::new(5.0, 0.0, 20.0), azimuth: -0.6, elevation: 0.6, height: 60.0 });
@@ -277,7 +277,7 @@ fn polar_track_resolves_on_the_plane_through_the_base_under_a_vertical_ucs() {
 /// GEOMETRY ORACLE (fails against the current code): same contract under an inclined UCS.
 /// Currently the world-XY tracked point is reinterpreted as UCS-local, landing off the ray.
 #[test]
-#[ignore = "BUG-005 oracle: under an inclined UCS the tracked point is rebuilt with world-XY read as UCS-local (canvas.rs:3430); un-ignore after the fix"]
+// BUG-005 oracle (was ignored before the fix; verified green after it): under an inclined UCS the tracked point is rebuilt with world-XY read as UCS-local (canvas.rs:3430); un-ignore after the fix
 fn polar_track_resolves_on_the_plane_through_the_base_under_an_inclined_ucs() {
     let mut rig =
         Rig::new(30.0, Some(inclined_ucs()), OrbitCamera { target: Vec3::new(5.0, 3.0, 22.0), azimuth: -0.6, elevation: 0.6, height: 60.0 });
@@ -299,7 +299,7 @@ fn polar_track_resolves_on_the_plane_through_the_base_under_an_inclined_ucs() {
 /// GEOMETRY ORACLE (fails against the current code): same contract under a displaced
 /// (world-aligned) UCS; currently the result is offset by the UCS origin's XY.
 #[test]
-#[ignore = "BUG-005 oracle: under a displaced UCS the tracked point is offset by the UCS origin (canvas.rs:3430); un-ignore after the fix"]
+// BUG-005 oracle (was ignored before the fix; verified green after it): under a displaced UCS the tracked point is offset by the UCS origin (canvas.rs:3430); un-ignore after the fix
 fn polar_track_resolves_on_the_plane_through_the_base_under_a_displaced_ucs() {
     let mut rig =
         Rig::new(30.0, Some(displaced_ucs()), OrbitCamera { target: Vec3::new(5.0, 0.0, 25.0), azimuth: -0.6, elevation: 0.6, height: 60.0 });
@@ -358,7 +358,7 @@ fn ortho_z_axis_tracks_from_the_elevated_base() {
 /// never engages, so no axis guide through the 3D base is offered. Expected: like ORTHO, it
 /// constrains the grip edit along the UCS axes through the real base.
 #[test]
-#[ignore = "BUG-005 oracle: AXISTRACK does not engage during grip edits (canvas.rs:3499 line_prompt gate); un-ignore after the fix"]
+// BUG-005 oracle (was ignored before the fix; verified green after it): AXISTRACK does not engage during grip edits (canvas.rs:3499 line_prompt gate); un-ignore after the fix
 fn axistrack_should_constrain_grip_edits_along_the_ucs_axes() {
     let mut rig = Rig::oblique(30.0);
     rig.app.session.settings.polarmode = false;
@@ -404,7 +404,7 @@ fn otrack_alignment_resolves_on_the_spatial_line_through_the_acquired_point() {
 /// position. Currently no guide through P is painted (the 2D tracker's guides go to Z=0 and
 /// the 3D resolution paints none).
 #[test]
-#[ignore = "BUG-005 oracle: no OTRACK alignment guide is painted through the acquired 3D point during a grip edit; un-ignore after the fix"]
+// BUG-005 oracle (was ignored before the fix; verified green after it): no OTRACK alignment guide is painted through the acquired 3D point during a grip edit; un-ignore after the fix
 fn otrack_alignment_guide_passes_through_the_acquired_3d_point() {
     let mut rig = Rig::oblique(30.0);
     let p = Vec3::new(20.0, 10.0, 20.0);
