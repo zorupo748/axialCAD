@@ -666,11 +666,11 @@ fn show_operation_details(ui: &mut egui::Ui, details: &OpDetails) {
         }
         OpDetails::Radius { center, before, after, .. } => {
             row(ui, crate::tl!("Center"), fmt(*center));
-            row(ui, crate::tl!("Radius"), format!("{before:.3} → {after:.3}"));
+            row(ui, crate::tl!("Radius"), format!("{before:.3} -> {after:.3}"));
         }
         OpDetails::Stretch { points } => {
             for p in points.iter().take(8) {
-                row(ui, &format!("#{}", p.handle.0), format!("{} → {}", fmt(p.before), fmt(p.after)));
+                row(ui, &format!("#{}", p.handle.0), format!("{} -> {}", fmt(p.before), fmt(p.after)));
             }
         }
         OpDetails::Delete { entities } => {
