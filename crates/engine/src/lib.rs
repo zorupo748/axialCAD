@@ -1867,6 +1867,12 @@ impl Session {
         }
         match step {
             Ok(Step::Continue) => {
+                // A machine whose identity changes while running (grip editing cycles
+                // STRETCH/MOVE/…) syncs it, so the history records the operation actually
+                // executed rather than the generic session id.
+                if let Some(id) = run.machine.running_id() {
+                    run.id = id.to_string();
+                }
                 self.running = Some(run);
                 Ok(())
             }

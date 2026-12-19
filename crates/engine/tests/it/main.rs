@@ -48,6 +48,7 @@ mod fillet_chamfer;
 mod fix_holds_grips;
 mod followups_626;
 mod grip_dim_input;
+mod grip_history_mode;
 mod grip_options;
 mod grip_selection;
 mod group_selection;

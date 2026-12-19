@@ -143,6 +143,10 @@ pub struct UiState {
     /// closed (the flag clears when the browser is opened again).
     #[serde(default)]
     pub model_browser_hidden_by_user: bool,
+    /// The user closed the operation-history bar in the modeling workspace; entering 3D modeling
+    /// then keeps it closed (the flag clears when the bar is opened again).
+    #[serde(default)]
+    pub history_bar_hidden_by_user: bool,
     pub show_palettes: bool,
     pub show_toolbar: bool,
     pub show_file_tabs: bool,
@@ -288,6 +292,7 @@ impl Default for UiState {
             model_browser: browser::BrowserState::default(),
             model_browser_width: 0.0,
             model_browser_hidden_by_user: false,
+            history_bar_hidden_by_user: false,
             show_palettes: false,
             show_toolbar: true,
             show_file_tabs: true,
@@ -567,18 +572,26 @@ impl CadApp {
             self.ui.ribbon_tab = restore;
         }
         self.ui.workspace_mode = mode;
-        // Entering 3D modeling opens the object browser unless the user closed it before (persisted
-        // `modelBrowserHiddenByUser`); entering 2D drafting closes it: the browser belongs to the
-        // modeling space and must never shrink the drafting area. The hidden flag only clears when
-        // the browser is opened again.
+        // Entering 3D modeling opens the object browser and the operation-history bar unless the
+        // user closed them before (persisted `modelBrowserHiddenByUser` /
+        // `historyBarHiddenByUser`); entering 2D drafting closes both: they belong to the
+        // modeling space and must never shrink the drafting area. Each hidden flag only clears
+        // when its panel is opened again.
         match mode {
             WorkspaceMode::Modeling3D => {
                 self.ui.show_model_browser = !self.ui.model_browser_hidden_by_user;
                 if self.ui.show_model_browser {
                     self.ui.model_browser_hidden_by_user = false;
                 }
+                self.ui.show_history_bar = !self.ui.history_bar_hidden_by_user;
+                if self.ui.show_history_bar {
+                    self.ui.history_bar_hidden_by_user = false;
+                }
             }
-            _ => self.ui.show_model_browser = false,
+            _ => {
+                self.ui.show_model_browser = false;
+                self.ui.show_history_bar = false;
+            }
         }
     }
 
@@ -699,6 +712,12 @@ impl CadApp {
         if self.ui.ribbon_collapsed {
             prefs["ribbonCollapsed"] = json!(true);
         }
+        if self.ui.model_browser_hidden_by_user {
+            prefs["modelBrowserHiddenByUser"] = json!(true);
+        }
+        if self.ui.history_bar_hidden_by_user {
+            prefs["historyBarHiddenByUser"] = json!(true);
+        }
         if self.ui.startup_create_drawing {
             prefs["startupCreateDrawing"] = json!(true);
         }
@@ -762,6 +781,14 @@ impl CadApp {
         }
         if let Some(s) = v.get("startupCreateDrawing").and_then(Value::as_bool) {
             self.ui.startup_create_drawing = s;
+        }
+        // Panel visibility choices, read before the workspace mode is applied below: entering
+        // the modeling workspace derives each panel's visibility from these flags.
+        if let Some(h) = v.get("modelBrowserHiddenByUser").and_then(Value::as_bool) {
+            self.ui.model_browser_hidden_by_user = h;
+        }
+        if let Some(h) = v.get("historyBarHiddenByUser").and_then(Value::as_bool) {
+            self.ui.history_bar_hidden_by_user = h;
         }
         // The reserved Electrical workspace never comes back as the active one: it is not
         // selectable yet, so a stale or hand-edited preference falls back to 2D drafting.
@@ -1319,11 +1346,16 @@ impl CadApp {
         if self.ui.show_file_tabs {
             chrome::file_tabs(self, ui);
         }
-        // The object browser belongs to the 3D modeling workspace; the 2D drafting space keeps
-        // its own layout untouched.
-        if has_doc && self.ui.show_model_browser && self.ui.workspace_mode == WorkspaceMode::Modeling3D {
-            history_bar::show(self, ui);
-            browser::show(self, ui);
+        // The object browser and the operation-history bar belong to the 3D modeling workspace;
+        // the 2D drafting space keeps its own layout untouched. Each panel follows its own
+        // visibility flag, so hiding one never hides the other.
+        if has_doc && self.ui.workspace_mode == WorkspaceMode::Modeling3D {
+            if self.ui.show_history_bar {
+                history_bar::show(self, ui);
+            }
+            if self.ui.show_model_browser {
+                browser::show(self, ui);
+            }
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
             if has_doc {

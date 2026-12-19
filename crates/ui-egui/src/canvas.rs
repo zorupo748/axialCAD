@@ -2571,7 +2571,7 @@ mod grip_projection_tests {
         let visible_center = pos2(xf.rect.center().x + (projected.x * xf.scale) as f32, xf.rect.center().y - (projected.y * xf.scale) as f32);
         assert_eq!(grip_at(&app, &xf, Some(visible_center)), Some((handle, 0)));
         click_grip(&mut app, (handle, 0), false);
-        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("grip"));
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("grip.stretch"));
         let preview = app.session.preview(Vec2::new(3.0, 2.0));
         let moved = preview.iter().find_map(|entity| match &entity.kind {
             cadcraft_doc::EntityKind::Line(line) if line.a.z == 4.0 => Some(line),
@@ -3639,7 +3639,7 @@ fn resolve_point_before_apparent_snap(
 
     // Priority 5: Soft spatial axis tracking, below explicit constraints. LINE continuations
     // and grip editing (STRETCH/MOVE…) both track the spatial axes through the 3D base point.
-    let axis_track_prompt = line_prompt || app.session.running.as_ref().is_some_and(|r| r.id == "grip");
+    let axis_track_prompt = line_prompt || app.session.running.as_ref().is_some_and(|r| r.id.starts_with("grip"));
     let soft_candidate = if axis_track_prompt
         && prompt_base3.is_some()
         && app.session.settings.axistrack
@@ -4452,7 +4452,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     {
         if app.session.prompting() {
             // Ctrl held while picking the point of a grip edit makes copies (the Copy option).
-            if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
+            if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id.starts_with("grip")) {
                 let _ = app.session.input(Input::Keyword("Copy".into()));
             }
             // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
@@ -4750,7 +4750,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         crate::parametric::draw_overlay(app, ui, &p, &xf);
     }
     // Grips on selected objects (when idle or editing grips).
-    let grip_edit = app.session.running.as_ref().is_some_and(|r| r.id == "grip");
+    let grip_edit = app.session.running.as_ref().is_some_and(|r| r.id.starts_with("grip"));
     if (!grip_edit && (app.canvas.grip_editing || app.session.prompting())) || sel.is_empty() {
         app.canvas.hot_grips.clear();
     }

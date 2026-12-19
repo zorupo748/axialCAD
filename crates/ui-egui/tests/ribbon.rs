@@ -7,6 +7,7 @@ use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services, menus, ribbon};
 use egui::vec2;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 fn harness(size: egui::Vec2) -> Harness<'static, CadApp> {
@@ -1031,4 +1032,101 @@ fn modeling_3d_tools_execute_functional_commands() {
     assert!(ok.is_ok(), "solid.box executes with parameters");
     let solid = app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Solid3d(_))).count();
     assert_eq!(solid, 1, "solid.box created the solid");
+}
+
+// ---- Visual refinement: no label bleeds into its neighbours ----
+
+/// In Spanish and English, at several window sizes and DPI scales, no ribbon button overlaps
+/// its neighbours: every button rect is disjoint from every other button rect in the ribbon
+/// area (the Spanish "Prisma rectangular"/"Cilindro" and "Sustracción"/"Intersección"
+/// overlaps came from fixed-width buttons with no-wrap labels).
+#[test]
+fn ribbon_buttons_never_overlap_in_spanish_or_english() {
+    for lang in ["en", "es"] {
+        for size in [vec2(1280.0, 760.0), vec2(900.0, 700.0)] {
+            for pp in [1.0, 1.5, 2.0] {
+                let mut app = CadApp::new(Session::default(), Services::default());
+                app.ui.start_tab = false;
+                app.ui.in_window_menu = false;
+                app.ui.interface_language = cadcraft_ui_egui::i18n::Preference::parse(lang).unwrap();
+                // The 3D modeling workspace carries the solids and booleans panels (Box,
+                // Cylinder, Subtract, Intersect…), the ones that overlapped in Spanish.
+                app.run("ui.workspace.modeling3d", json!({})).unwrap();
+                let mut h = Harness::builder().with_size(size).with_pixels_per_point(pp).build_ui_state(
+                    |ui, app: &mut CadApp| {
+                        app.logic(&ui.ctx().clone());
+                        app.ui(ui);
+                    },
+                    app,
+                );
+                h.run_steps(5);
+
+                // Every button in the ribbon area (above the canvas), pairwise disjoint.
+                let buttons: Vec<egui::Rect> =
+                    h.get_all_by_role(egui::accesskit::Role::Button).map(|n| n.rect()).filter(|r| r.top() < 200.0).collect();
+                assert!(buttons.len() > 10, "{lang} {size:?} pp={pp}: only {} ribbon buttons found", buttons.len());
+                for (i, a) in buttons.iter().enumerate() {
+                    for b in &buttons[i + 1..] {
+                        let overlap = a.intersect(*b);
+                        // Two rects overlap only when the intersection has positive width AND height.
+                        assert!(overlap.width() <= 0.5 || overlap.height() <= 0.5, "{lang} {size:?} pp={pp}: buttons overlap: {a:?} vs {b:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Each large ribbon button is at least as wide as its translated label plus padding: the
+/// label is painted inside the button, never bleeding into the neighbour. Covers the buttons
+/// that overlapped in Spanish ("Prisma rectangular"/"Cilindro", "Sustracción"/"Intersección").
+#[test]
+fn large_buttons_contain_their_translated_labels() {
+    let ctx = egui::Context::default();
+    ctx.begin_pass(egui::RawInput::default());
+    let mut out = ctx.end_pass();
+    out.textures_delta.clear();
+    let painter = egui::Painter::new(ctx, egui::LayerId::background(), egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(10_000.0, 10_000.0)));
+    let font = egui::FontId::proportional(11.0);
+    let width = |s: &str| painter.layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
+
+    // (label, tip): the widget node is labelled by the translated tip.
+    for (label, tip) in [
+        ("Box", "Rectangular box"),
+        ("Cylinder", "Cylinder (CYL)"),
+        ("Sphere", "Sphere (SPH)"),
+        ("Extrude", "Extrude (EXT)"),
+        ("Union", "Union (UNI)"),
+        ("Subtract", "Subtract (SU)"),
+        ("Intersect", "Intersect (IN)"),
+    ] {
+        for lang in ["en", "es"] {
+            let mut app = CadApp::new(Session::default(), Services::default());
+            app.ui.start_tab = false;
+            app.ui.in_window_menu = false;
+            app.ui.interface_language = cadcraft_ui_egui::i18n::Preference::parse(lang).unwrap();
+            app.run("ui.workspace.modeling3d", json!({})).unwrap();
+            let mut h = Harness::builder().with_size(vec2(1280.0, 760.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(5);
+
+            cadcraft_ui_egui::i18n::with_language(lang, || {
+                let node = h.query_by_label(cadcraft_ui_egui::i18n::t(tip));
+                let Some(node) = node else {
+                    panic!("{lang}: button {tip:?} not found in the ribbon");
+                };
+                let label_w = width(cadcraft_ui_egui::i18n::t(label));
+                let btn_w = node.rect().width();
+                assert!(
+                    btn_w >= label_w + 4.0,
+                    "{lang} {label:?}: button is {btn_w:.1} pt but its label needs {label_w:.1} pt — the text would bleed out"
+                );
+            });
+        }
+    }
 }

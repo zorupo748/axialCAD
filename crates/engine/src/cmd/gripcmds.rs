@@ -11,7 +11,7 @@ use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("grip.move", "Grip Stretch", run_grip_move).params(
+        CommandSpec::new("grip.move", "Grip Move", run_grip_move).params(
             "{handle?, handles?, index, to} (stretch the grip) | {handles?, index, baseHandle?, to, mode: \"move\", copy?} (move about the grip)",
         ),
         CommandSpec::new("grip.stretch", "Grip Stretch", run_grip_stretch).params(

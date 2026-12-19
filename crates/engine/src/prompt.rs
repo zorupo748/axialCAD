@@ -286,6 +286,14 @@ pub trait Interactive: Send {
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
+    /// The command id this machine runs as right now, when its identity changes while running
+    /// (grip editing cycles STRETCH/MOVE/ROTATE/… under one interactive session).
+    /// [`Session::feed`] syncs `Running::id` with it on every continued step, so the operation
+    /// history records the operation actually executed. `None` keeps the id the command
+    /// started with.
+    fn running_id(&self) -> Option<&str> {
+        None
+    }
     /// Called once when the command starts (may finish at once, e.g. with a pickfirst selection).
     fn begin(&mut self, _s: &mut Session) -> Result<Step> {
         Ok(Step::Continue)

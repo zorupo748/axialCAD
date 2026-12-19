@@ -101,6 +101,14 @@ fn icon_for(cmd: &str) -> Icon {
         "rotate" => Icon::Rotate,
         "scale" => Icon::Scale,
         "mirror" => Icon::Mirror,
+        // Grip editing records the mode actually executed ("grip move" from the interactive
+        // session, "grip.move" from the JSON command); both spellings map to the mode's icon.
+        "grip move" | "grip.move" => Icon::Move,
+        "grip rotate" | "grip.rotate" => Icon::Rotate,
+        "grip scale" | "grip.scale" => Icon::Scale,
+        "grip mirror" | "grip.mirror" => Icon::Mirror,
+        "grip stretch" | "grip.stretch" | "grip edit" | "grip" => Icon::Stretch,
+        "erase.selection" | "erase selection" | "delete" => Icon::Erase,
         "offset" => Icon::Offset,
         "trim" => Icon::Trim,
         "extend" => Icon::Extend,
@@ -113,7 +121,7 @@ fn icon_for(cmd: &str) -> Icon {
         "join" => Icon::Join,
         "insert" => Icon::Insert,
         "block" => Icon::BlockCreate,
-        "layer" => Icon::Layers,
+        c if c.starts_with("layer") => Icon::Layers,
         "properties" | "properties.set" | "chprop" | "matchprop" => Icon::Properties,
         "zoom" | "zoom.object" | "zoom.extents" => Icon::ZoomExtents,
         "pan" => Icon::Pan,
@@ -144,14 +152,35 @@ fn icon_for(cmd: &str) -> Icon {
     }
 }
 
-/// The chip's brief name: the operation's label in the active interface language, ellipsized to
-/// the compact chip's width. The full name stays in the tooltip, the header summary and the
+/// Ellipsize `translated` to `max_w` points, measured by `width`: only as much as genuinely
+/// needed, never a fixed character count. Pub so tests can exercise the rule directly.
+pub fn ellipsize_to_width(width: impl Fn(&str) -> f32, translated: &str, max_w: f32) -> String {
+    if width(translated) <= max_w {
+        return translated.to_string();
+    }
+    // Trim from the end until the name plus the ellipsis fits; never cut more than needed.
+    let mut chars: Vec<char> = translated.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let candidate: String = chars.iter().collect::<String>() + "…";
+        if width(&candidate) <= max_w {
+            return candidate;
+        }
+    }
+    translated.chars().take(1).collect()
+}
+
+/// The chip's brief name: the operation's label in the active interface language, ellipsized
+/// only when it genuinely exceeds the chip's width (measured in points, so it stays correct at
+/// any DPI scale or font). The full name stays in the tooltip, the header summary and the
 /// details window.
-fn brief_name(entry: &HistoryEntry) -> String {
-    let translated = crate::i18n::t(&entry.summary);
-    let mut chars = translated.chars();
-    let head: String = chars.by_ref().take(history_chips::NAME_MAX_CHARS).collect();
-    if chars.next().is_some() { format!("{head}…") } else { head }
+fn brief_name(painter: &egui::Painter, entry: &HistoryEntry) -> String {
+    let font = egui::FontId::proportional(history_chips::NAME_FONT);
+    ellipsize_to_width(
+        |s| painter.layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE).size().x,
+        crate::i18n::t(&entry.summary),
+        history_chips::CHIP_W - 8.0,
+    )
 }
 
 /// The state text of an entry.
@@ -259,23 +288,34 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             // collapse towards its content height, which is what clipped the chips; an exact
             // child rect cannot.
             let content = ui.max_rect();
-            let label_w = (content.width() * 0.35).clamp(100.0, 300.0);
             let close_w = 24.0_f32.min(content.width() * 0.1);
+            // The header reserves exactly what its content needs: the counter and, only while an
+            // operation is selected, its summary. With no selection there is no reserved space:
+            // the first chip starts right after the counter and the chips grow rightwards.
+            let small = theme::small();
+            let counter_text = format!("{} ({count})", crate::tl!("History"));
+            let text_w = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), small.clone(), t.text).size().x;
+            let counter_w = text_w(&counter_text);
+            let summary_text =
+                app.history_ui.selected_entry().map(|entry| format!("#{} {} — {}", entry.seq, crate::i18n::t(&entry.summary), state_text(entry)));
+            let summary_w = summary_text.as_deref().map_or(0.0, text_w);
+            let desired_w = counter_w + 12.0 + if summary_text.is_some() { 6.0 + summary_w } else { 0.0 };
+            // Never invert the rects on a tiny window, and always leave room for ~one chip.
+            let room = (content.width() - close_w - 60.0).max(counter_w + 12.0);
+            let label_w = desired_w.clamp(counter_w + 12.0, room);
             let label_rect = egui::Rect::from_min_max(content.left_top(), egui::pos2(content.left() + label_w, content.bottom()));
             let close_rect = egui::Rect::from_min_max(egui::pos2(content.right() - close_w, content.top()), content.right_bottom());
             let scroll_rect =
                 egui::Rect::from_min_max(egui::pos2(label_rect.right() + 4.0, content.top()), egui::pos2(close_rect.left() - 4.0, content.bottom()));
 
             let mut label_ui = ui.new_child(egui::UiBuilder::new().max_rect(label_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            label_ui
-                .label(egui::RichText::new(format!("{} ({count})", crate::tl!("History"))).font(theme::small()).color(t.text.gamma_multiply(0.6)));
+            label_ui.label(egui::RichText::new(&counter_text).font(small.clone()).color(t.text.gamma_multiply(0.6)));
             // The selected operation's summary in the header: sequence, full translated name and
             // live state. It truncates visually when space is tight; the tooltip and the details
             // window always carry the full text.
-            if let Some(entry) = app.history_ui.selected_entry() {
+            if let Some(summary) = &summary_text {
                 label_ui.add_space(6.0);
-                let summary = format!("#{} {} — {}", entry.seq, crate::i18n::t(&entry.summary), state_text(entry));
-                label_ui.add(egui::Label::new(egui::RichText::new(summary).font(theme::small()).color(t.text)).truncate());
+                label_ui.add(egui::Label::new(egui::RichText::new(summary).font(small.clone()).color(t.text)).truncate());
             }
             let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
             if close_ui.small_button("×").on_hover_text(crate::tl!("Hide Operation History")).clicked() {
@@ -340,7 +380,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                         icons::paint(p, icon_rect, icon_for(&entry.cmd), style.dim_icon);
                         // The brief name below the icon, clipped to the chip so a long translated
                         // name can never bleed into its neighbours.
-                        let name = brief_name(&entry);
+                        let name = brief_name(ui.painter(), &entry);
                         let font = egui::FontId::proportional(history_chips::NAME_FONT);
                         let name_pos = egui::pos2(rect.center().x, rect.top() + 29.0);
                         let p = p.with_clip_rect(rect);
@@ -376,6 +416,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 
     if hide {
         app.ui.show_history_bar = false;
+        app.ui.history_bar_hidden_by_user = true;
         app.history_ui.clear();
     }
     if let Some(sel) = open_details {

@@ -100,7 +100,7 @@ fn grab_grip_and_track_x(h: &mut Harness<'static, CadApp>, base3: Vec3) {
     click(h, grip_screen);
     assert_eq!(
         h.state().session.running.as_ref().map(|r| r.id.as_str()),
-        Some("grip"),
+        Some("grip.stretch"),
         "clicking a grip of the selected line must start grip editing"
     );
     // Drag along +X, at the base's elevation: the polar ray through the real 3D base point.
@@ -218,7 +218,7 @@ fn bug005_polar_guide_y_axis_passes_through_base() {
     let base3 = Vec3::new(0.0, 0.0, 5.0);
     let xf = h.state().canvas.xf.unwrap();
     click(&mut h, xf.to_screen3(base3));
-    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip"));
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip.stretch"));
     // Drag along +Y (the 90° polar ray) at the base's elevation.
     let xf = h.state().canvas.xf.unwrap();
     move_to(&mut h, xf.to_screen3(base3 + Vec3::new(0.0, 4.0, 0.0)));
@@ -246,7 +246,7 @@ fn bug005_polar_guide_left_view_with_vertical_ucs() {
     let base3 = Vec3::new(0.0, 0.0, 5.0);
     let xf = h.state().canvas.xf.unwrap();
     click(&mut h, xf.to_screen3(base3));
-    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip"));
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip.stretch"));
     // Drag along the UCS +X axis (world +Y), face-on in this view.
     let xf = h.state().canvas.xf.unwrap();
     move_to(&mut h, xf.to_screen3(base3 + Vec3::new(0.0, 4.0, 0.0)));
@@ -282,7 +282,7 @@ fn bug005_move_mode_guide_and_stored_translation() {
     let base3 = Vec3::new(0.0, 0.0, 5.0);
     let xf = h.state().canvas.xf.unwrap();
     click(&mut h, xf.to_screen3(base3));
-    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip"));
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip.stretch"));
     // Cycle to MOVE mode with a real Enter key press.
     h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
@@ -311,7 +311,7 @@ fn bug005_ortho_3d_axis_guide_through_base_x_and_z() {
     let base3 = Vec3::new(0.0, 0.0, 5.0);
     let xf = h.state().canvas.xf.unwrap();
     click(&mut h, xf.to_screen3(base3));
-    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip"));
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip.stretch"));
     // Drag along +X: the X axis guide.
     let xf = h.state().canvas.xf.unwrap();
     move_to(&mut h, xf.to_screen3(base3 + Vec3::new(4.0, 0.0, 0.0)));
@@ -345,7 +345,7 @@ fn bug005_axtrack_soft_axis_guide_during_grip_edit() {
     let base3 = Vec3::new(0.0, 0.0, 5.0);
     let xf = h.state().canvas.xf.unwrap();
     click(&mut h, xf.to_screen3(base3));
-    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip"));
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip.stretch"));
     let xf = h.state().canvas.xf.unwrap();
     move_to(&mut h, xf.to_screen3(base3 + Vec3::new(4.0, 0.0, 0.0)));
     h.run_steps(2);
@@ -395,7 +395,7 @@ fn bug005_otrack_alignment_guide_passes_through_acquired_3d_point() {
     let acquired3 = Vec3::new(10.0, 0.0, 5.0);
     let xf = h.state().canvas.xf.unwrap();
     click(&mut h, xf.to_screen3(base3));
-    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip"));
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip.stretch"));
     // Hold Shift and hover the far endpoint to acquire it at once.
     h.event(Event::ModifiersChanged(Modifiers::SHIFT));
     let xf = h.state().canvas.xf.unwrap();
@@ -462,7 +462,7 @@ fn bug005a_move_preview_and_stored_keep_the_z_delta() {
         let base3 = Vec3::new(0.0, 0.0, z);
         let xf = h.state().canvas.xf.unwrap();
         click(&mut h, xf.to_screen3(base3));
-        assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip"), "z={z}");
+        assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("grip.stretch"), "z={z}");
         // Cycle STRETCH -> MOVE with a real Enter key press.
         h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
         h.run_steps(2);

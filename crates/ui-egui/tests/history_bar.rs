@@ -460,3 +460,102 @@ fn new_operations_keep_following_the_end() {
     assert!(h.query_by_label("32 Line").is_some(), "the newest operation scrolled into view");
     assert!(h.query_by_label("1 Line").is_none(), "the followed view left the oldest operations behind");
 }
+
+// ---- Visual refinement: header alignment, brief names ----
+
+/// The header reserves only what its content needs: with no selection the first chip starts
+/// right after the counter (the old fixed 35% header left a ~240 pt empty stretch), and the
+/// chips grow rightwards at a fixed stride.
+#[test]
+fn the_first_chip_starts_right_after_the_counter() {
+    let h = make_harness(app_3d());
+    let header_r = h.get_by_label("History (2)").rect();
+    let chip1 = h.get_by_label("1 Line").rect();
+    let chip2 = h.get_by_label("2 Circle").rect();
+
+    assert!(chip1.left() >= header_r.right() - 1.0, "the first chip never overlaps the counter");
+    let gap = chip1.left() - header_r.right();
+    assert!(gap < 24.0, "gap of {gap} pt: the first chip must start right after the counter, not after a reserved stretch");
+    assert!(chip1.left() < 200.0, "first chip at {} pt: no wide reserved header space", chip1.left());
+
+    // Chips grow rightwards at the fixed virtualization stride.
+    let stride = cadcraft_ui_egui::history_chips::stride();
+    assert!((chip2.left() - chip1.left() - stride).abs() < 1.5, "chips tile rightwards at the fixed stride");
+}
+
+/// With many operations the chips tile the scroll area rightwards at the fixed stride, the
+/// newest stays in view (auto-follow) and the oldest stay virtualized.
+#[test]
+fn many_operations_tile_rightwards_and_keep_the_end_in_view() {
+    let mut s = Session::new();
+    for i in 0..40 {
+        let x = (i % 12) as f64 * 5.0;
+        s.execute("line", &json!({ "points": [[x, 0.0], [x + 1.0, 1.0]] })).unwrap();
+    }
+    let mut app = CadApp::new(s, Services::default());
+    app.run("ui.workspace.modeling3d", json!({})).unwrap();
+    let h = make_harness(app);
+
+    assert!(h.query_by_label("40 Line").is_some(), "the newest operation is in view");
+    assert!(h.query_by_label("1 Line").is_none(), "the oldest operations stay virtualized");
+
+    // The laid-out chips tile rightwards at the fixed stride without gaps or overlaps.
+    let stride = cadcraft_ui_egui::history_chips::stride();
+    let mut xs: Vec<f32> = (1..=40).filter_map(|n| h.query_by_label(&format!("{n} Line")).map(|nd| nd.rect().left())).collect();
+    xs.sort_by(|a, b| a.total_cmp(b));
+    assert!(xs.len() >= 8, "only {} chips laid out", xs.len());
+    for w in xs.windows(2) {
+        assert!((w[1] - w[0] - stride).abs() < 1.5, "chips at {} and {} do not tile at the stride {stride}", w[0], w[1]);
+    }
+    // No laid-out chip hides under the header (at most one partially scrolled chip at the left edge).
+    let header_r = h.get_by_label("History (40)").rect();
+    let under_header = xs.iter().filter(|x| **x < header_r.right() - 1.0).count();
+    assert!(under_header <= 1, "{under_header} chips hide under the header");
+}
+
+/// Brief names ellipsize only when the translated name genuinely exceeds the chip width:
+/// the standard operations fit in full, in English and in Spanish, measured with real fonts.
+#[test]
+fn brief_names_ellipsize_only_when_they_genuinely_exceed_the_chip() {
+    let ctx = egui::Context::default();
+    ctx.begin_pass(egui::RawInput::default());
+    let mut out = ctx.end_pass();
+    out.textures_delta.clear();
+    let painter = egui::Painter::new(ctx, egui::LayerId::background(), egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(10_000.0, 10_000.0)));
+    let font = egui::FontId::proportional(cadcraft_ui_egui::history_chips::NAME_FONT);
+    let max_w = cadcraft_ui_egui::history_chips::CHIP_W - 8.0;
+    let width = |s: &str| painter.layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
+
+    for lang in ["en", "es"] {
+        cadcraft_ui_egui::i18n::with_language(lang, || {
+            for summary in [
+                "Line",
+                "Circle",
+                "Move",
+                "Copy",
+                "Erase",
+                "Grip Move",
+                "Grip Stretch",
+                "Grip Rotate",
+                "Grip Scale",
+                "Grip Mirror",
+                "Grip Edit",
+                "Delete",
+                "New Layer",
+                "Extrude",
+                "Union",
+                "Subtract",
+                "Intersect",
+                "Box",
+                "Cylinder",
+            ] {
+                let translated = cadcraft_ui_egui::i18n::t(summary);
+                let name = cadcraft_ui_egui::history_bar::ellipsize_to_width(width, translated, max_w);
+                assert!(!name.ends_with('…'), "{lang} {summary:?}: {name:?} is ellipsized at {max_w} pt (full width {:.1} pt)", width(translated));
+            }
+        });
+    }
+    // A genuinely long name still ellipsizes; the tooltip and details carry the full text.
+    let long = cadcraft_ui_egui::history_bar::ellipsize_to_width(width, "Editar con pinzamientos antiguos", max_w);
+    assert!(long.ends_with('…'), "a name that truly exceeds the chip must ellipsize");
+}

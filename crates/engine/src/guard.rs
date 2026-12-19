@@ -47,6 +47,9 @@ impl Interactive for Guarded {
     fn name(&self) -> &'static str {
         self.inner.name()
     }
+    fn running_id(&self) -> Option<&str> {
+        self.inner.running_id()
+    }
     fn prompt(&self, s: &Session) -> Prompt {
         if self.broken.get().is_none() {
             match catch_unwind(AssertUnwindSafe(|| self.inner.prompt(s))) {

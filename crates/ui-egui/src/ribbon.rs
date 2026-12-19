@@ -328,7 +328,7 @@ pub const TABS: &[RibbonTab] = &[
             RibbonPanel {
                 title: "Primitives",
                 items: &[
-                    RibbonItem::Large { icon: Icon::Blocks, id: "solid.box", label: "Box", tip: "Box" },
+                    RibbonItem::Large { icon: Icon::Blocks, id: "solid.box", label: "Box", tip: "Rectangular box" },
                     RibbonItem::Large { icon: Icon::Circle, id: "cylinder", label: "Cylinder", tip: "Cylinder (CYL)" },
                     RibbonItem::Large { icon: Icon::Ellipse, id: "sphere", label: "Sphere", tip: "Sphere (SPH)" },
                 ],
@@ -893,14 +893,14 @@ fn render_panel(ui: &mut egui::Ui, app: &mut CadApp, panel: &RibbonPanel, clicke
             });
         });
 
-        // 2. Panel Title (Height 18px)
-        let panel_width = tools_resp.response.rect.width().max(36.0);
-        let (title_r, resp) = ui.allocate_exact_size(vec2(panel_width, 18.0), Sense::click());
+        // 2. Panel Title (Height 18px). The panel is at least as wide as its translated title,
+        // so a long title (Spanish "Operaciones booleanas") never bleeds into the next panel.
         let title_text = crate::i18n::t(panel.title);
         let galley = ui.painter().layout_no_wrap(title_text.to_string(), egui::FontId::proportional(10.5), t.text_dim);
-
         let has_more = !panel.more.is_empty();
         let total_w = galley.size().x + if has_more { 10.0 } else { 0.0 };
+        let panel_width = tools_resp.response.rect.width().max(total_w + 8.0).max(36.0);
+        let (title_r, resp) = ui.allocate_exact_size(vec2(panel_width, 18.0), Sense::click());
         let title_pos = pos2(title_r.center().x - total_w / 2.0, title_r.center().y - galley.size().y / 2.0);
         ui.painter().galley(title_pos, galley, t.text_dim);
 
@@ -934,9 +934,22 @@ fn render_panel(ui: &mut egui::Ui, app: &mut CadApp, panel: &RibbonPanel, clicke
     ui.painter().vline(sep_x, (sep_r.top() + 8.0)..=(sep_r.bottom() - 8.0), Stroke::new(1.0, t.border));
 }
 
+/// The width a button needs so its no-wrap translated label never bleeds into its neighbours:
+/// the base width, grown to fit the measured label plus padding. Measured in points, so it
+/// holds at any DPI scale and in every language; the ribbon's horizontal scroll absorbs the
+/// growth on narrow windows. Tooltips carry the full command name either way.
+fn fit_label_width(base: f32, label_w: f32, pad: f32) -> f32 {
+    base.max(label_w + pad)
+}
+
 fn render_large_button(ui: &mut egui::Ui, icon: Icon, id: &'static str, label: &'static str, tip: &'static str, enabled: bool) -> bool {
     let t = Tokens::get();
-    let btn_size = vec2(52.0, 64.0);
+    // Measure the translated label first: the button grows to fit it instead of letting the
+    // text overflow into the neighbouring buttons (the Spanish "Prisma rectangular" overlapped
+    // "Cilindro" at the fixed 52 pt width).
+    let translated = crate::i18n::t(label);
+    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+    let btn_size = vec2(fit_label_width(52.0, galley.size().x, 10.0), 64.0);
     let (rect, resp) = ui.allocate_exact_size(btn_size, Sense::click());
 
     if enabled && resp.hovered() {
@@ -950,9 +963,7 @@ fn render_large_button(ui: &mut egui::Ui, icon: Icon, id: &'static str, label: &
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), vec2(24.0, 24.0));
     icons::paint(ui.painter(), icon_rect, icon, !enabled);
 
-    // Paint Label
-    let translated = crate::i18n::t(label);
-    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+    // Paint Label (galley measured above, when the button width was chosen)
     let label_pos = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 42.0);
     ui.painter().galley(label_pos, galley, if enabled { t.text } else { t.text_dim });
 
@@ -985,7 +996,9 @@ fn render_split_button(
     enabled: bool,
 ) -> Option<&'static str> {
     let t = Tokens::get();
-    let btn_size = vec2(52.0, 64.0);
+    let translated = crate::i18n::t(label);
+    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+    let btn_size = vec2(fit_label_width(52.0, galley.size().x, 10.0), 64.0);
     let (rect, _) = ui.allocate_exact_size(btn_size, Sense::hover());
     let mut selected_cmd = None;
 
@@ -1012,9 +1025,7 @@ fn render_split_button(
     let icon_rect = Rect::from_center_size(pos2(top_rect.center().x, top_rect.top() + 17.0), vec2(22.0, 22.0));
     icons::paint(ui.painter(), icon_rect, icon, !enabled);
 
-    // Paint Label
-    let translated = crate::i18n::t(label);
-    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+    // Paint Label (galley measured above, when the button width was chosen)
     let label_pos = pos2(top_rect.center().x - galley.size().x / 2.0, top_rect.top() + 34.0);
     ui.painter().galley(label_pos, galley, if enabled { t.text } else { t.text_dim });
 
@@ -1067,7 +1078,10 @@ fn render_large_dropdown(
     enabled: bool,
 ) -> Option<&'static str> {
     let t = Tokens::get();
-    let btn_size = vec2(52.0, 64.0);
+    let translated = crate::i18n::t(label);
+    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+    let total_w = galley.size().x + 9.0;
+    let btn_size = vec2(fit_label_width(52.0, total_w, 10.0), 64.0);
     let (rect, resp) = ui.allocate_exact_size(btn_size, Sense::click());
     let mut selected_cmd = None;
 
@@ -1079,10 +1093,7 @@ fn render_large_dropdown(
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 19.0), vec2(24.0, 24.0));
     icons::paint(ui.painter(), icon_rect, icon, !enabled);
 
-    // Paint Label + Chevron
-    let translated = crate::i18n::t(label);
-    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
-    let total_w = galley.size().x + 9.0;
+    // Paint Label + Chevron (galley and total_w measured above, when the width was chosen)
     let label_pos = pos2(rect.center().x - total_w / 2.0, rect.top() + 42.0);
     ui.painter().galley(label_pos, galley, if enabled { t.text } else { t.text_dim });
 
@@ -1147,7 +1158,10 @@ fn render_medium_grid(ui: &mut egui::Ui, app: &CadApp, cols: &'static [&'static 
 
 fn render_medium_button(ui: &mut egui::Ui, icon: Icon, id: &'static str, label: &'static str, tip: &'static str, enabled: bool) -> bool {
     let t = Tokens::get();
-    let btn_size = vec2(92.0, 20.0);
+    let translated = crate::i18n::t(label);
+    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+    // Icon at left+10, label from left+20: the button grows so the label never reaches the next column.
+    let btn_size = vec2(fit_label_width(92.0, galley.size().x + 20.0, 6.0), 20.0);
     let (rect, resp) = ui.allocate_exact_size(btn_size, Sense::click());
 
     if enabled && resp.hovered() {
@@ -1161,9 +1175,7 @@ fn render_medium_button(ui: &mut egui::Ui, icon: Icon, id: &'static str, label: 
     let icon_rect = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(15.0, 15.0));
     icons::paint(ui.painter(), icon_rect, icon, !enabled);
 
-    // Label on the right
-    let translated = crate::i18n::t(label);
-    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+    // Label on the right (galley measured above, when the button width was chosen)
     let label_pos = pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(label_pos, galley, if enabled { t.text } else { t.text_dim });
 
@@ -1184,8 +1196,6 @@ fn render_medium_split_button(
     enabled: bool,
 ) -> Option<&'static str> {
     let t = Tokens::get();
-    let btn_size = vec2(92.0, 20.0);
-    let (rect, _) = ui.allocate_exact_size(btn_size, Sense::hover());
     let mut selected_cmd = None;
 
     // Active command tracking: defaults to default_id, switches when a variant is selected from dropdown
@@ -1199,7 +1209,14 @@ fn render_medium_split_button(
         (default_icon, default_label, default_tip)
     };
 
-    // Main action zone on left (78px), arrow zone on right (14px)
+    // Measure the active label first: the button grows to fit it (icon at left+10, label from
+    // left+20, 14 pt arrow zone at the right) instead of overflowing into the next column.
+    let translated = crate::i18n::t(cur_label);
+    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+    let btn_size = vec2(fit_label_width(92.0, galley.size().x + 20.0 + 14.0, 6.0), 20.0);
+    let (rect, _) = ui.allocate_exact_size(btn_size, Sense::hover());
+
+    // Main action zone on left, arrow zone on right (14px)
     let arrow_width = 14.0;
     let main_rect = Rect::from_min_max(rect.min, pos2(rect.max.x - arrow_width, rect.max.y));
     let arrow_rect = Rect::from_min_max(pos2(rect.max.x - arrow_width, rect.min.y), rect.max);
@@ -1226,9 +1243,7 @@ fn render_medium_split_button(
     let icon_rect = Rect::from_center_size(pos2(main_rect.left() + 10.0, main_rect.center().y), vec2(15.0, 15.0));
     icons::paint(ui.painter(), icon_rect, cur_icon, !enabled);
 
-    // Paint main label (within main_rect, never overlaps arrow)
-    let translated = crate::i18n::t(cur_label);
-    let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+    // Paint main label (within main_rect, never overlaps arrow; galley measured above)
     let label_pos = pos2(main_rect.left() + 20.0, main_rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(label_pos, galley, if enabled { t.text } else { t.text_dim });
 
@@ -1388,7 +1403,15 @@ fn render_compact_column(ui: &mut egui::Ui, app: &CadApp, items: &'static [Compa
 
 fn render_compact_button(ui: &mut egui::Ui, icon: Icon, id: &'static str, label: &'static str, tip: &'static str, enabled: bool, width: f32) -> bool {
     let t = Tokens::get();
-    let btn_size = vec2(width, 20.0);
+    // Measure the translated label first (icon at left+11, label from left+22): the button grows
+    // past its nominal width rather than letting the text bleed into the next column.
+    let translated = crate::i18n::t(label);
+    let galley = if label.is_empty() {
+        None
+    } else {
+        Some(ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim }))
+    };
+    let btn_size = vec2(galley.as_ref().map_or(width, |g| fit_label_width(width, g.size().x + 22.0, 6.0)), 20.0);
     let (rect, resp) = ui.allocate_exact_size(btn_size, Sense::click());
 
     if enabled && resp.hovered() {
@@ -1398,20 +1421,18 @@ fn render_compact_button(ui: &mut egui::Ui, icon: Icon, id: &'static str, label:
         ui.painter().rect_filled(rect, 3.0, t.control_hover);
     }
 
-    if label.is_empty() {
-        // Icon only, centered
-        let icon_rect = Rect::from_center_size(rect.center(), vec2(15.0, 15.0));
-        icons::paint(ui.painter(), icon_rect, icon, !enabled);
-    } else {
+    if let Some(galley) = galley {
         // Icon (15x15) on the left
         let icon_rect = Rect::from_center_size(pos2(rect.left() + 11.0, rect.center().y), vec2(15.0, 15.0));
         icons::paint(ui.painter(), icon_rect, icon, !enabled);
 
-        // Label on the right
-        let translated = crate::i18n::t(label);
-        let galley = ui.painter().layout_no_wrap(translated.to_string(), egui::FontId::proportional(11.0), if enabled { t.text } else { t.text_dim });
+        // Label on the right (galley measured above, when the button width was chosen)
         let label_pos = pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley(label_pos, galley, if enabled { t.text } else { t.text_dim });
+    } else {
+        // Icon only, centered
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(15.0, 15.0));
+        icons::paint(ui.painter(), icon_rect, icon, !enabled);
     }
 
     icons::describe_control(ui, &resp, tip, None, false);

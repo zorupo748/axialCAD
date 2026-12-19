@@ -106,7 +106,8 @@
 	Bottom	Inferior
 	Boundary	Contorno
 	Boundary...	Contorno...
-	Box	Prisma rectangular
+	Box	Prisma
+	Rectangular box	Prisma rectangular
 	Break	Partir
 	Break At Point	Partir en un punto
 	Bring Above Objects	Traer por encima de objetos
@@ -428,12 +429,13 @@
 	Locked Dynamic Input has priority over acquired Z=0.	La entrada dinámica bloqueada tiene prioridad sobre el Z=0 adquirido.
 	{snap} snap has priority over acquired Z=0.	La referencia {snap} tiene prioridad sobre el Z=0 adquirido.
 	Grid	Cuadrícula
-	Grip Edit	Editar con pinzamientos
-	Grip Mirror	Simetría con pinzamientos
+	Grip Edit	Pinzamiento
+	Grip Mirror	Simetría
 	Grip Option	Opción de pinzamiento
-	Grip Rotate	Girar con pinzamientos
-	Grip Scale	Escalar con pinzamientos
-	Grip Stretch	Estirar con pinzamientos
+	Grip Rotate	Girar
+	Grip Scale	Escalar
+	Grip Stretch	Estirar
+	Grip Move	Mover
 	Grip size	Tamaño de los pinzamientos
 	Group	Agrupar
 	Group Edit	Editar grupo
@@ -493,7 +495,7 @@
 	Interface Theme	Tema de la interfaz
 	Interface language	Idioma de la interfaz
 	Interface theme	Tema de la interfaz
-	Intersect	Intersección
+	Intersect	Intersectar
 	Intersection	Intersección
 	Isolate	Aislar
 	Isolate Layer	Aislar capa
@@ -1168,7 +1170,7 @@
 	Status Bar	Barra de estado
 	Stretch	Estirar
 	Style: Standard	Estilo: Standard
-	Subtract	Sustracción
+	Subtract	Sustraer
 	Sweep	Barrido
 	Switch Drawing	Cambiar dibujo
 	Switch Layout	Cambiar presentación

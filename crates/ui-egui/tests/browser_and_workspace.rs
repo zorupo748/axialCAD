@@ -128,3 +128,73 @@ fn perf_1200_entities_browser_and_headless_ui() {
     );
     assert!(frame_ms < 250.0, "UI frame with 1200 entities took too long: {frame_ms:.2}ms");
 }
+
+// ---- Visual refinement: panel visibility defaults, persistence and profile separation ----
+
+/// A new profile shows the object browser and the operation-history bar by default when
+/// entering the 3D modeling workspace; the 2D drafting workspace shows neither.
+#[test]
+fn new_profile_shows_both_panels_in_3d_and_neither_in_2d() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    assert_eq!(app.ui.workspace_mode, WorkspaceMode::Drafting2D);
+    assert!(!app.ui.show_model_browser, "2D drafting starts with no browser");
+
+    app.run("ui.workspace.modeling3d", serde_json::json!({})).unwrap();
+    assert!(app.ui.show_model_browser, "entering 3D modeling opens the browser by default");
+    assert!(app.ui.show_history_bar, "entering 3D modeling opens the history bar by default");
+
+    app.run("ui.workspace.drafting", serde_json::json!({})).unwrap();
+    assert!(!app.ui.show_model_browser && !app.ui.show_history_bar, "entering 2D closes both 3D panels; the drafting layout is untouched");
+}
+
+/// Each panel follows its own visibility flag: hiding the browser never hides the history bar.
+#[test]
+fn the_browser_and_the_history_bar_are_independent() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("ui.workspace.modeling3d", serde_json::json!({})).unwrap();
+
+    app.run("ui.toggle.modelbrowser", serde_json::json!({})).unwrap();
+    assert!(!app.ui.show_model_browser);
+    assert!(app.ui.show_history_bar, "hiding the browser leaves the history bar visible");
+
+    app.run("ui.toggle.modelbrowser", serde_json::json!({})).unwrap();
+    app.run("ui.toggle.historybar", serde_json::json!({})).unwrap();
+    assert!(app.ui.show_model_browser, "hiding the history bar leaves the browser visible");
+    assert!(!app.ui.show_history_bar);
+}
+
+/// The user's panel choices persist across restarts (prefs round trip) and survive the
+/// 2D round trip; re-opening a panel clears its hidden flag.
+#[test]
+fn panel_choices_persist_across_restarts_and_workspace_round_trips() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("ui.workspace.modeling3d", serde_json::json!({})).unwrap();
+    app.run("ui.toggle.modelbrowser", serde_json::json!({})).unwrap();
+    app.run("ui.toggle.historybar", serde_json::json!({})).unwrap();
+    assert!(!app.ui.show_model_browser && !app.ui.show_history_bar);
+
+    // Restart: a fresh app loads the saved preferences.
+    let saved = app.prefs_json();
+    assert!(saved.contains("modelBrowserHiddenByUser") && saved.contains("historyBarHiddenByUser"), "the choices are persisted: {saved}");
+    let mut app2 = CadApp::new(Session::new(), Services::default());
+    app2.load_prefs(&saved);
+    assert_eq!(app2.ui.workspace_mode, WorkspaceMode::Modeling3D);
+    assert!(!app2.ui.show_model_browser && !app2.ui.show_history_bar, "hidden panels stay hidden after a restart");
+
+    // The 2D round trip respects the choices too.
+    app2.run("ui.workspace.drafting", serde_json::json!({})).unwrap();
+    app2.run("ui.workspace.modeling3d", serde_json::json!({})).unwrap();
+    assert!(!app2.ui.show_model_browser && !app2.ui.show_history_bar, "the round trip respects the hidden choices");
+
+    // Re-opening a panel clears its hidden flag and persists as visible.
+    app2.run("ui.toggle.modelbrowser", serde_json::json!({})).unwrap();
+    app2.run("ui.toggle.historybar", serde_json::json!({})).unwrap();
+    assert!(app2.ui.show_model_browser && app2.ui.show_history_bar);
+    assert!(!app2.ui.model_browser_hidden_by_user && !app2.ui.history_bar_hidden_by_user);
+    let saved2 = app2.prefs_json();
+    assert!(!saved2.contains("HiddenByUser"), "re-opened panels persist as visible: {saved2}");
+
+    let mut app3 = CadApp::new(Session::new(), Services::default());
+    app3.load_prefs(&saved2);
+    assert!(app3.ui.show_model_browser && app3.ui.show_history_bar, "visible panels come back visible");
+}

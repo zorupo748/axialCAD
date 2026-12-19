@@ -22,8 +22,6 @@ pub const CHIP_GAP: f32 = 4.0;
 pub const CHIP_ICON: f32 = 16.0;
 /// The brief name's font size.
 pub const NAME_FONT: f32 = 10.0;
-/// The brief name's maximum length before it is ellipsized.
-pub const NAME_MAX_CHARS: usize = 10;
 
 /// The fixed horizontal stride of one chip (width + gap): the virtualization unit.
 pub fn stride() -> f32 {
@@ -139,10 +137,9 @@ fn is_view_command(cmd: &str) -> bool {
 
 /// Transformations and edits of existing entities.
 fn is_edit_command(cmd: &str) -> bool {
-    // Interactive grip edits finish through Session::finish, which records the lowercased
-    // command LABEL ("Grip Edit" -> "grip edit"), not the Running id "grip"; the JSON
-    // grip.* commands record their spec id. Cover all three spellings.
-    (cmd == "grip" || cmd == "grip edit" || cmd.starts_with("grip."))
+    // Grip editing records the mode's own id or label ("grip.move", "grip move", the generic
+    // "grip"/"grip edit"): every spelling is an edit of existing entities.
+    cmd.starts_with("grip")
         || cmd.starts_with("array")
         || cmd.starts_with("dimedit")
         || cmd.starts_with("dimtedit")
@@ -171,6 +168,7 @@ fn is_edit_command(cmd: &str) -> bool {
                 | "explode"
                 | "erase"
                 | "erase.selection"
+                | "delete"
                 | "stretch"
                 | "break"
                 | "breakatpoint"
@@ -418,8 +416,14 @@ mod tests {
             "arraypolar",
             "grip",
             "grip edit",
+            "grip move",
+            "grip stretch",
+            "grip rotate",
+            "grip scale",
+            "grip mirror",
             "grip.move",
             "grip.stretch",
+            "delete",
             "pedit",
             "overkill",
             "solid.translate",

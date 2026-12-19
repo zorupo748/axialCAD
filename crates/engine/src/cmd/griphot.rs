@@ -148,6 +148,17 @@ impl GripEdit {
         };
     }
 
+    /// The `grip.*` command id of the current mode (see [`Interactive::running_id`]).
+    fn mode_cmd_id(&self) -> &'static str {
+        match self.mode {
+            GripMode::Stretch => "grip.stretch",
+            GripMode::Move => "grip.move",
+            GripMode::Rotate => "grip.rotate",
+            GripMode::Scale => "grip.scale",
+            GripMode::Mirror => "grip.mirror",
+        }
+    }
+
     /// The transform of the current mode for the point `to` (not STRETCH).
     fn matrix(&self, to: Vec3) -> Option<Mat3> {
         let base = self.base.xy();
@@ -356,6 +367,10 @@ impl Interactive for GripEdit {
         "GRIP"
     }
 
+    fn running_id(&self) -> Option<&str> {
+        Some(self.mode_cmd_id())
+    }
+
     fn begin(&mut self, _s: &mut Session) -> Result<Step> {
         Ok(Step::Continue)
     }
@@ -516,10 +531,13 @@ impl Session {
         }
         let g = GripEdit::new(self, hot.to_vec())?;
         let label = g.label();
+        // The session runs as the mode's own `grip.*` command, so the history records the
+        // operation actually executed (Grip Move, Grip Stretch…) and not a generic "grip".
+        let id = g.mode_cmd_id();
         let machine = crate::guard::Guarded::wrap(Box::new(g));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: "grip".into(), machine, before, selection_before });
+        self.running = Some(Running { id: id.into(), machine, before, selection_before });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);
