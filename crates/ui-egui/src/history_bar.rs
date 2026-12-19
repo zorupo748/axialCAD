@@ -23,7 +23,8 @@ use crate::{
 
 const CHIP_H: f32 = 22.0;
 const CHIP_GAP: f32 = 4.0;
-const BAR_H: f32 = 30.0;
+/// Vertical padding around the chips row (panel inner margin 3+3, frame stroke 1+1, slack 2).
+const BAR_PAD: f32 = 10.0;
 
 /// Which operation's details are open: the document that owns it (stable session `uid`, never a
 /// tab index, path or handle set) and the operation's stable sequence number.
@@ -196,6 +197,14 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     let t = Tokens::get();
 
+    // Root cause of the clipped chips: the bar's content area must hold the chip row AND the
+    // horizontal scroll bar. egui's default scroll style floats the bar (10 pt) over the
+    // content, so a fixed 30 pt panel left only 24 pt for 22 pt chips plus the overlaying bar.
+    // Derive the height from the active style instead of a constant, so it stays correct at any
+    // DPI scale or font size: chips + scroll bar + padding.
+    let scroll = ui.style().spacing.scroll;
+    let bar_h = CHIP_H + scroll.bar_width + BAR_PAD;
+
     // The active document's stable identity. No document: no chips, no details.
     let doc_uid = app.session.docs.get(app.session.active).map(|d| d.uid);
     // P0: the details belong to the document they were opened in; switching or closing the
@@ -212,74 +221,103 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 
     egui::Panel::bottom("cc_history_bar")
         .resizable(false)
-        .exact_size(BAR_H)
+        .exact_size(bar_h)
         .frame(egui::Frame::new().fill(t.panel).stroke(egui::Stroke::new(1.0, t.border)).inner_margin(egui::Margin::symmetric(6, 3)))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{} ({count})", crate::tl!("History"))).font(theme::small()).color(t.text.gamma_multiply(0.6)));
-                ui.separator();
-                if count == 0 {
-                    ui.label(egui::RichText::new(crate::tl!("No operations yet")).font(theme::small()).color(t.text.gamma_multiply(0.6)));
-                } else {
-                    // Fixed-stride chips keep the virtualization arithmetic exact: only the chips
-                    // inside the viewport are laid out and painted, whatever the log's length.
-                    let stride = chip_width() + CHIP_GAP;
-                    egui::ScrollArea::horizontal().id_salt("cc_history_scroll").auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
-                        ui.set_width((count as f32) * stride);
-                        let first = ((viewport.min.x / stride).floor().max(0.0) as usize).min(count);
-                        let last = ((viewport.max.x / stride).ceil().max(0.0) as usize + 1).min(count);
-                        let top = ui.min_rect().top();
-                        let left = ui.min_rect().left();
-                        for idx in first..last {
-                            // One entry at a time: the borrow of the session log ends before any
-                            // mutation below, and only visible entries are ever cloned.
-                            let Some(entry) = app.session.history().and_then(|h| h.entries().get(idx)).cloned() else { continue };
-                            let x = left + (idx as f32) * stride;
-                            let rect = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(chip_width(), CHIP_H));
-                            let resp = ui.interact(rect, ui.id().with(("history_chip", entry.seq)), egui::Sense::click());
-                            // Failed operations are never presented as successful: a distinct
-                            // warm color marks them, undone ones stay dimmed.
-                            let fail_fg = egui::Color32::from_rgb(0xe0, 0x6c, 0x60);
-                            let (bg, fg) = if entry.failed {
-                                (t.control, fail_fg)
-                            } else if entry.undone {
-                                (t.control, t.text.gamma_multiply(0.5))
-                            } else if entry.is_ui_only {
-                                (t.control, t.text)
-                            } else {
-                                (t.tab_active, t.text)
-                            };
-                            ui.painter().rect(rect, 3.0, bg, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-                            let icon_rect = egui::Rect::from_min_size(egui::pos2(rect.left() + 3.0, rect.center().y - 7.0), egui::vec2(14.0, 14.0));
-                            icons::paint(ui.painter(), icon_rect, icon_for(&entry.cmd), entry.undone || entry.failed);
-                            let name = brief_name(&entry);
-                            let text_pos = egui::pos2(icon_rect.right() + 3.0, rect.center().y);
-                            ui.painter().text(text_pos, egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(11.0), fg);
-                            if entry.undone {
-                                // Struck through: this operation has been undone.
-                                let w = ui.painter().layout_no_wrap(name, egui::FontId::proportional(11.0), fg).size().x;
-                                let y = rect.center().y;
-                                ui.painter().hline(text_pos.x..=(text_pos.x + w.min(rect.right() - text_pos.x - 3.0)), y, egui::Stroke::new(1.0, fg));
-                            }
-                            if resp.clicked()
-                                && let Some(uid) = doc_uid
-                            {
-                                open_details = Some(HistorySelection { doc_uid: uid, seq: entry.seq });
-                            }
-                            let origin = origin_text(app, &entry);
-                            resp.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}", entry.seq, entry.summary))
-                            });
-                            resp.on_hover_text(format!("#{} {} — {} — {}", entry.seq, entry.summary, state_text(&entry), origin));
+            // Deterministic geometry: label at the left, hide button at the right, and the chip
+            // scroll area in an exact rect between them. A horizontal layout let the ScrollArea
+            // collapse towards its content height, which is what clipped the chips; an exact
+            // child rect cannot.
+            let content = ui.max_rect();
+            let label_w = 100.0_f32.min(content.width() * 0.3);
+            let close_w = 24.0_f32.min(content.width() * 0.1);
+            let label_rect = egui::Rect::from_min_max(content.left_top(), egui::pos2(content.left() + label_w, content.bottom()));
+            let close_rect = egui::Rect::from_min_max(egui::pos2(content.right() - close_w, content.top()), content.right_bottom());
+            let scroll_rect =
+                egui::Rect::from_min_max(egui::pos2(label_rect.right() + 4.0, content.top()), egui::pos2(close_rect.left() - 4.0, content.bottom()));
+
+            let mut label_ui = ui.new_child(egui::UiBuilder::new().max_rect(label_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            label_ui
+                .label(egui::RichText::new(format!("{} ({count})", crate::tl!("History"))).font(theme::small()).color(t.text.gamma_multiply(0.6)));
+            let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if close_ui.small_button("×").on_hover_text(crate::tl!("Hide Operation History")).clicked() {
+                hide = true;
+            }
+
+            if count == 0 {
+                let mut empty_ui =
+                    ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                empty_ui.label(egui::RichText::new(crate::tl!("No operations yet")).font(theme::small()).color(t.text.gamma_multiply(0.6)));
+                return;
+            }
+
+            // Solid, compact scroll bar: egui's default floating bar overlays the bottom of the
+            // content, which is what clipped the chips. A solid bar reserves its own space inside
+            // the exact rect above, so chips and bar never overlap, at any DPI scale.
+            // stick_to_right: new operations scroll into view automatically while the user is at
+            // the end of the history; once the user scrolls back to consult earlier operations
+            // the view stays where they left it (egui semantics).
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect).layout(egui::Layout::top_down(egui::Align::LEFT)));
+            child.style_mut().spacing.scroll = egui::style::ScrollStyle {
+                floating: false,
+                bar_width: 6.0,
+                bar_inner_margin: 2.0,
+                bar_outer_margin: 0.0,
+                ..egui::style::ScrollStyle::solid()
+            };
+            // Fixed-stride chips keep the virtualization arithmetic exact: only the chips inside
+            // the viewport are laid out and painted, whatever the log's length.
+            let stride = chip_width() + CHIP_GAP;
+            egui::ScrollArea::horizontal().id_salt("cc_history_scroll").auto_shrink([false, false]).stick_to_right(true).show_viewport(
+                &mut child,
+                |ui, viewport| {
+                    ui.set_width((count as f32) * stride);
+                    let first = ((viewport.min.x / stride).floor().max(0.0) as usize).min(count);
+                    let last = ((viewport.max.x / stride).ceil().max(0.0) as usize + 1).min(count);
+                    let top = ui.min_rect().top();
+                    let left = ui.min_rect().left();
+                    for idx in first..last {
+                        // One entry at a time: the borrow of the session log ends before any
+                        // mutation below, and only visible entries are ever cloned.
+                        let Some(entry) = app.session.history().and_then(|h| h.entries().get(idx)).cloned() else { continue };
+                        let x = left + (idx as f32) * stride;
+                        let rect = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(chip_width(), CHIP_H));
+                        let resp = ui.interact(rect, ui.id().with(("history_chip", entry.seq)), egui::Sense::click());
+                        // Failed operations are never presented as successful: a distinct warm
+                        // color marks them, undone ones stay dimmed.
+                        let fail_fg = egui::Color32::from_rgb(0xe0, 0x6c, 0x60);
+                        let (bg, fg) = if entry.failed {
+                            (t.control, fail_fg)
+                        } else if entry.undone {
+                            (t.control, t.text.gamma_multiply(0.5))
+                        } else if entry.is_ui_only {
+                            (t.control, t.text)
+                        } else {
+                            (t.tab_active, t.text)
+                        };
+                        ui.painter().rect(rect, 3.0, bg, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                        let icon_rect = egui::Rect::from_min_size(egui::pos2(rect.left() + 3.0, rect.center().y - 7.0), egui::vec2(14.0, 14.0));
+                        icons::paint(ui.painter(), icon_rect, icon_for(&entry.cmd), entry.undone || entry.failed);
+                        let name = brief_name(&entry);
+                        let text_pos = egui::pos2(icon_rect.right() + 3.0, rect.center().y);
+                        ui.painter().text(text_pos, egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(11.0), fg);
+                        if entry.undone {
+                            // Struck through: this operation has been undone.
+                            let w = ui.painter().layout_no_wrap(name, egui::FontId::proportional(11.0), fg).size().x;
+                            let y = rect.center().y;
+                            ui.painter().hline(text_pos.x..=(text_pos.x + w.min(rect.right() - text_pos.x - 3.0)), y, egui::Stroke::new(1.0, fg));
                         }
-                    });
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("×").on_hover_text(crate::tl!("Hide Operation History")).clicked() {
-                        hide = true;
+                        if resp.clicked()
+                            && let Some(uid) = doc_uid
+                        {
+                            open_details = Some(HistorySelection { doc_uid: uid, seq: entry.seq });
+                        }
+                        let origin = origin_text(app, &entry);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}", entry.seq, entry.summary)));
+                        resp.on_hover_text(format!("#{} {} — {} — {}", entry.seq, entry.summary, state_text(&entry), origin));
                     }
-                });
-            });
+                },
+            );
         });
 
     if hide {

@@ -34,3 +34,25 @@ fn history_bar_visual() {
     h.run_steps(3);
     h.render().unwrap().save("/tmp/history-bar.png").unwrap();
 }
+
+/// Narrow window with many operations: the horizontal scrollbar appears and must not clip the
+/// chips. Saves `/tmp/history-bar-narrow.png`.
+#[test]
+fn history_bar_narrow_visual() {
+    let mut s = Session::new();
+    for i in 0..30 {
+        let x = (i % 10) as f64 * 8.0;
+        s.execute("line", &json!({ "points": [[x, 0.0], [x + 4.0, 4.0]] })).unwrap();
+    }
+    let mut app = CadApp::new(s, Services::default());
+    app.run("ui.workspace.modeling3d", json!({})).unwrap();
+    let mut h = Harness::builder().wgpu().with_size(vec2(760., 500.)).build_ui_state(
+        |ui, a: &mut CadApp| {
+            a.logic(ui.ctx());
+            a.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h.render().unwrap().save("/tmp/history-bar-narrow.png").unwrap();
+}
