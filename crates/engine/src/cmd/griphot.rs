@@ -209,16 +209,20 @@ impl GripEdit {
     }
 
     /// Edit with the dragged point `to` (STRETCH) or the transform `m` (the other modes).
-    fn edit(&mut self, s: &mut Session, to: Vec3, m: Option<Mat3>) -> Result<Step> {
+    /// `spatial` marks a destination given as a full 3D point (a mouse pick or typed
+    /// coordinates with their Z component): a MOVE then keeps all three components of the
+    /// displacement (BUG-005-a) instead of the planar matrix, which silently dropped Z.
+    fn edit(&mut self, s: &mut Session, to: Vec3, m: Option<Mat3>, spatial: bool) -> Result<Step> {
         let before = s.state()?.doc.clone();
-        let delta = if s.input_is_explicit || (s.drawing_plane_offset_is_manual() && !s.input_is_snapped) {
-            (to.xy() - self.base.xy()).to3(0.0)
-        } else {
-            to - self.base
-        };
+        // Explicitly planar: typed coordinates without their Z component, or a manual
+        // drawing-plane offset with an unsnapped input. Typed coordinates WITH Z are spatial.
+        let planar = (s.input_is_explicit && !s.input_has_explicit_z) || (s.drawing_plane_offset_is_manual() && !s.input_is_snapped);
+        let delta = if planar { (to.xy() - self.base.xy()).to3(0.0) } else { to - self.base };
         let changed = match (self.mode, m) {
             (GripMode::Stretch, _) => !stretch_grips(s, &self.hot, &self.targets, delta, self.copy)?.is_empty(),
-            (GripMode::Move, _) if s.input_is_spatial_end_override => !translate_entities_3d(s, &self.targets, to - self.base, self.copy)?.is_empty(),
+            (GripMode::Move, _) if (spatial && !planar) || s.input_is_spatial_end_override => {
+                !translate_entities_3d(s, &self.targets, delta, self.copy)?.is_empty()
+            }
             (_, Some(m)) => !transform_entities(s, &self.targets, &m, self.copy)?.is_empty(),
             (_, None) => return Err(other("Invalid point.")),
         };
@@ -282,25 +286,25 @@ impl GripEdit {
             Input::Point(p) => {
                 let to = p.to3(self.base.z);
                 let m = self.matrix(to);
-                self.edit(s, to, m)
+                self.edit(s, to, m, false)
             }
             Input::Point3(p) => {
                 let m = self.matrix(p);
-                self.edit(s, p, m)
+                self.edit(s, p, m, true)
             }
             Input::Deferred(d) => {
                 let to = d.at.to3(self.base.z);
                 let m = self.matrix(to);
-                self.edit(s, to, m)
+                self.edit(s, to, m, false)
             }
             Input::Text(t) => match self.mode {
                 GripMode::Rotate => {
                     let a = s.angle_settings().rotation(&t).filter(|a| a.is_finite()).ok_or_else(|| other("Requires an angle or point."))?;
-                    self.edit(s, self.base, Some(Mat3::rotate_about(self.base.xy(), a)))
+                    self.edit(s, self.base, Some(Mat3::rotate_about(self.base.xy(), a)), false)
                 }
                 GripMode::Scale => {
                     let f = positive(number(&t))?;
-                    self.edit(s, self.base, Some(Mat3::scale_about(self.base.xy(), f)))
+                    self.edit(s, self.base, Some(Mat3::scale_about(self.base.xy(), f)), false)
                 }
                 _ => Err(other("Requires a point or an option keyword.")),
             },
@@ -333,12 +337,12 @@ impl GripEdit {
             (Ask::RefSecond(a), Input::Point3(p)) => self.ask = Ask::RefNew(between(a.xy(), p.xy())?),
             (Ask::RefNew(_), Input::Point3(p)) => {
                 let m = self.matrix(p).ok_or_else(|| other("Requires a positive length."))?;
-                return self.edit(s, p, Some(m));
+                return self.edit(s, p, Some(m), false);
             }
             (Ask::RefNew(r), Input::Text(t)) => {
                 let v = value(&t)?;
                 let m = if rotate { Mat3::rotate_about(self.base.xy(), v - r) } else { Mat3::scale_about(self.base.xy(), positive(Some(v / r))?) };
-                return self.edit(s, self.base, Some(m));
+                return self.edit(s, self.base, Some(m), false);
             }
             (_, Input::Enter) => self.ask = Ask::Mode,
             _ => {}
@@ -469,7 +473,12 @@ impl Interactive for GripEdit {
             let delta = if s.drawing_plane_offset_is_manual() && !s.cursor3_snapped { (to.xy() - base.xy()).to3(0.0) } else { to - base };
             super::gripcmds::stretched(s, &self.hot, &self.targets, delta).into_iter().take(500).map(|(_, k)| k).collect()
         } else {
-            let spatial_move = if self.mode == GripMode::Move { s.preview_spatial_end_override(c, base).map(|p| p - base) } else { None };
+            // A MOVE previews the full 3D displacement whenever the resolved cursor carries one
+            // (BUG-005-a), unless the operation is explicitly planar (manual drawing-plane
+            // offset with an unsnapped cursor). With no Z component the delta is z = 0 and
+            // translate_3d is exactly the planar matrix, so 2D behaviour is unchanged.
+            let planar = s.drawing_plane_offset_is_manual() && !s.cursor3_snapped;
+            let spatial_move = if self.mode == GripMode::Move && !planar { Some(to - base) } else { None };
             match self.matrix(to).or_else(|| spatial_move.map(|_| Mat3::IDENTITY)) {
                 Some(m) => self
                     .targets
