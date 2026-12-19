@@ -2613,4 +2613,53 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(cfg["listen_port"])), Handler)
         assert!(!map.lock().unwrap().contains_key("axialcad-mcp:academic"), "no cross-channel credential copies");
         assert_eq!(*log.lock().unwrap(), vec!["lookup axialcad-mcp:academic", "lookup /academic/install/config"]);
     }
+
+    /// Real Secret Service migration roundtrip through the panel's credential job
+    /// with the REAL `mcp_credentials::run` runner and FICTITIOUS values under
+    /// unique probe profiles. Ignored by default (it writes to the developer's
+    /// real keyring); run explicitly with
+    /// `cargo test -p cadcraft -- --ignored real_secret_service`.
+    /// Cleans up after itself and never touches real credential profiles.
+    #[test]
+    #[ignore]
+    fn real_secret_service_legacy_migration_roundtrip_with_fictitious_profiles() {
+        if !mcp_credentials::available() {
+            eprintln!("skipping: secret-tool is not available");
+            return;
+        }
+        let pid = std::process::id();
+        let stable_base = format!("axialcad-mcp:fictitious-migration-probe-{pid}");
+        let legacy_base = format!("/tmp/axialcad-fictitious-legacy-probe-{pid}");
+        let stable_full = format!("{stable_base}:oauth-bridge-github");
+        let legacy_full = format!("{legacy_base}:oauth-bridge-github");
+        struct Cleanup(Vec<String>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for profile in &self.0 {
+                    let _ = mcp_credentials::run(Action::Clear, profile);
+                }
+            }
+        }
+        let _cleanup = Cleanup(vec![stable_full.clone(), legacy_full.clone()]);
+        let _ = mcp_credentials::run(Action::Clear, &stable_full);
+        let _ = mcp_credentials::run(Action::Clear, &legacy_full);
+        let value = "fictitious-migration-probe-value-not-a-real-credential";
+        mcp_credentials::run(Action::Store(value.to_string()), &legacy_full).unwrap();
+
+        // The stable namespace is empty: the lookup must miss silently (Ok(None),
+        // not an error), fall back to this instance's legacy profile, find the
+        // credential there and copy it into the stable profile.
+        let storage = Storage(Some(json!({"enabled":true, "autostart":false, "port":0}).to_string()));
+        let (mut panel, _rx, wake_rx) = test_panel_with_profiles(Some(&storage), true, &stable_base, &legacy_base, Arc::new(mcp_credentials::run));
+        assert!(panel.start_credential_job(CredentialJob::LoadOAuthBridge, Action::Lookup));
+        wake_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        panel.poll(None);
+
+        assert_eq!(
+            mcp_credentials::run(Action::Lookup, &stable_full).unwrap(),
+            Some(value.to_string()),
+            "migration must copy the legacy credential into the stable profile"
+        );
+        assert_eq!(mcp_credentials::run(Action::Lookup, &legacy_full).unwrap(), Some(value.to_string()), "the legacy item must be left untouched");
+    }
 }
