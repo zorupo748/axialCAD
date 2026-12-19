@@ -914,6 +914,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                                 if resp.clicked() {
                                     toggle_section = Some(*section);
                                 }
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, crate::i18n::t(label).to_string())
+                                });
                                 resp.on_hover_text(crate::i18n::t(label).to_string());
                             }
                             BrowserRow::StaticItem { label, .. } => {
@@ -941,6 +944,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                                 if resp.clicked() {
                                     toggle_group = Some(key.clone());
                                 }
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, crate::i18n::t(label).to_string())
+                                });
                                 // Folder-mode context menu on Unclassified: move the selection
                                 // here without dragging, or create a folder.
                                 if folder_mode && key == "unclassified" {
@@ -1000,6 +1006,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                                     if resp.clicked() {
                                         toggle_group = Some(format!("folder:{id}"));
                                     }
+                                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, label.clone()));
                                     // Context menu: subfolders, rename, delete, select, and moving
                                     // the current selection here without dragging.
                                     let fid = *id;
