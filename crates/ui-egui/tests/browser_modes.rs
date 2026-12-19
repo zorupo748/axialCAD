@@ -28,7 +28,7 @@ fn make_harness(app: CadApp) -> Harness<'static, CadApp> {
 fn app_modes() -> CadApp {
     let mut d = Drawing::new_metric();
     d.layers.push(Layer { name: "Walls".into(), ..Default::default() });
-    let mut c1 = Common { layer: "Walls".into(), name: Some("Alpha".into()), ..Default::default() };
+    let c1 = Common { layer: "Walls".into(), name: Some("Alpha".into()), ..Default::default() };
     d.add(&Space::Model, c1.clone(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) })).unwrap();
     let c2 = Common { name: Some("Beta".into()), ..Default::default() };
     d.add(&Space::Model, c2, EntityKind::Circle(Circle { center: Vec3::new(5.0, 5.0, 0.0), radius: 2.0 })).unwrap();
@@ -102,7 +102,6 @@ fn folder_entities(h: &Harness<'static, CadApp>, id: u64) -> Vec<Handle> {
 /// (the command line is a text input too, but it sits at the bottom of the window).
 fn search_rect(h: &Harness<'static, CadApp>) -> Rect {
     h.query_all_by_role(Role::TextInput)
-        .into_iter()
         .map(|n| n.rect())
         .filter(|r| r.center().x < 300.0 && r.center().y < 300.0)
         .min_by(|a, b| a.center().y.total_cmp(&b.center().y))

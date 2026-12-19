@@ -44,7 +44,7 @@ fn name_param(p: &Value) -> Result<String> {
     Ok(name)
 }
 
-fn folder<'a>(d: &'a cadcraft_doc::Drawing, id: u64) -> Result<&'a FolderNode> {
+fn folder(d: &cadcraft_doc::Drawing, id: u64) -> Result<&FolderNode> {
     d.folders.iter().find(|f| f.id == id).ok_or_else(|| bad("browser.folder", format!("no folder with id {id}")))
 }
 
