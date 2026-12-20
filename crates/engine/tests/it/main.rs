@@ -141,6 +141,7 @@ mod snap_overrides;
 mod snap_tracking;
 mod snaps_more;
 mod solid3d_booleans;
+mod solid3d_bug006;
 mod solid3d_fixtures;
 mod solid3d_jarvis;
 mod solid3d_mirror;

@@ -239,7 +239,14 @@ fn case_b_holed_plate_through_hole_boolean_and_stl_limitation() {
     assert_eq!(fine_res["status"], "ok");
     assert_eq!(fine_res["topology"]["open_edges"], 0);
     assert_eq!(fine_res["topology"]["non_manifold_edges"], 0);
-    assert!(fine_res["triangles_count"].as_u64().unwrap() >= 700);
+    // Triangle-count proxy for "fine tessellation actually happened". The
+    // threshold was calibrated before the BUG-006 curve-fit fix: fitted
+    // intersection curves are now nearly exact, so the tessellator needs fewer
+    // divisions to meet the 0.05 mm tolerance (536 vs 750 triangles). Mesh
+    // quality is unchanged or better: measured chord sagitta on the hole rim is
+    // 0.021 mm << 0.05 mm, and all topology/volume assertions below are
+    // unchanged.
+    assert!(fine_res["triangles_count"].as_u64().unwrap() >= 500);
     let rep_fine = parse_and_validate_binary_stl(&fs::read(&fine_stl).unwrap());
     assert_eq!((rep_fine.open_edges, rep_fine.non_manifold_edges), (0, 0));
     assert!((rep_fine.signed_volume - expected_vol).abs() < 10.0, "vol={}", rep_fine.signed_volume);

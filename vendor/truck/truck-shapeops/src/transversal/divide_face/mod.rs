@@ -1,5 +1,12 @@
 #![allow(clippy::many_single_char_names)]
 
+// Modified by axialCAD from ricosjp/truck rev 78d699b0792b39e27c2bf073b682986701644e91.
+// Licensed under Apache-2.0; the original license is in vendor/truck/LICENSE.
+// Change: attach negative (hole) wires to the innermost containing pre-face
+// (excluding candidates that only touch the hole wire), so nested holes divide
+// faces correctly, and abort the division with `None` on invalid wires instead
+// of panicking (axialCAD BUG-006, never-crash policy).
+
 use super::faces_classification::FacesClassification;
 use super::loops_store::*;
 use rustc_hash::FxHashMap as HashMap;
@@ -70,13 +77,41 @@ where
     })?;
     negative_wires.into_iter().try_for_each(|chunk| {
         let pt = chunk.poly.front();
-        let op = pre_faces.iter_mut().find(|face| face[0].poly.include(pt))?;
+        // Vertices of the hole wire: a pre-face whose outer wire shares
+        // vertices with the hole wire only touches it (same circle in the
+        // opposite orientation, or a tangent contact); `include` is
+        // ray-casting based and returns an arbitrary answer for points on a
+        // polygon boundary, so such candidates must be excluded explicitly.
+        let hole_vertices: rustc_hash::FxHashSet<VertexID<Point3>> =
+            chunk.wire.vertex_iter().map(|v| v.id()).collect();
+        // Attach the hole wire to the innermost containing pre-face (smallest
+        // area). Attaching to the first containing face is wrong for nested
+        // holes: an inner hole would be attached to the outer region, leaving
+        // a spurious wire inside another hole (axialCAD BUG-006, blind
+        // counterbore on a face that already has a through hole).
+        let op = pre_faces
+            .iter_mut()
+            .filter(|face| {
+                face[0].poly.include(pt)
+                    && face[0]
+                        .wire
+                        .vertex_iter()
+                        .all(|v| !hole_vertices.contains(&v.id()))
+            })
+            .min_by(|a, b| {
+                a[0]
+                    .poly
+                    .area()
+                    .abs()
+                    .partial_cmp(&b[0].poly.area().abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })?;
         op.push(chunk);
         Some(())
     })?;
     let vec: Vec<_> = pre_faces
         .into_iter()
-        .map(|pre_face| {
+        .map(|pre_face| -> Option<_> {
             let surface = face.surface();
             let op = pre_face
                 .iter()
@@ -89,13 +124,16 @@ where
                 .into_iter()
                 .map(|chunk| chunk.wire.deref().clone())
                 .collect();
-            let mut new_face = Face::debug_new(wires, surface);
+            // `try_new` instead of `debug_new`: an invalid wire must abort the
+            // division with `None` instead of panicking (axialCAD never-crash
+            // policy).
+            let mut new_face = Face::try_new(wires, surface).ok()?;
             if !face.orientation() {
                 new_face.invert();
             }
-            (new_face, status)
+            Some((new_face, status))
         })
-        .collect();
+        .collect::<Option<Vec<_>>>()?;
     Some(vec)
 }
 

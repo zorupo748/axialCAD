@@ -1,3 +1,9 @@
+// Modified by axialCAD from ricosjp/truck rev 78d699b0792b39e27c2bf073b682986701644e91.
+// Licensed under Apache-2.0; the original license is in vendor/truck/LICENSE.
+// Change: stitch geometrically coincident vertices/edges of the assembled
+// shells (stitch_shell) so that intersection curves lying on seams shared by
+// adjacent faces still produce closed manifold shells (axialCAD BUG-006).
+
 use crate::alternative::Alternative;
 
 use super::*;
@@ -126,9 +132,160 @@ fn process_one_pair_of_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     and0.append(&mut and1);
     or0.append(&mut or1);
     Some([
-        altshell_to_shell(&and0, tol)?,
-        altshell_to_shell(&or0, tol)?,
+        stitch_shell(&altshell_to_shell(&and0, tol)?, tol)?,
+        stitch_shell(&altshell_to_shell(&or0, tol)?, tol)?,
     ])
+}
+
+/// True when two curves are geometrically coincident within `tol`: every
+/// sample of `a` lies on `b` (and vice versa) up to `tol`.
+fn curves_coincide<C>(a: &C, b: &C, tol: f64) -> bool
+where
+    C: ParametricCurve3D + BoundedCurve + SearchNearestParameter<D1, Point = Point3>,
+{
+    let coincides = |x: &C, y: &C| {
+        let (t0, t1) = x.range_tuple();
+        if !(t1 > t0) {
+            return false;
+        }
+        (0..=4).all(|k| {
+            let t = t0 + (t1 - t0) * (k as f64) / 4.0;
+            let p = x.subs(t);
+            y.search_nearest_parameter(p, None, 10)
+                .is_some_and(|s| y.subs(s).distance(p) <= tol)
+        })
+    };
+    coincides(a, b) && coincides(b, a)
+}
+
+/// Stitches geometrically coincident vertices and edges of an assembled shell.
+///
+/// When an intersection curve lies exactly on a seam shared by two adjacent
+/// faces of one solid, the boolean pipeline can emit geometrically identical
+/// edges (with duplicated endpoint vertices) carrying distinct IDs. Each copy
+/// then appears only once in the assembled shell and the shell fails the
+/// closed-manifold check (axialCAD BUG-006). This pass welds vertices closer
+/// than `TOLERANCE` and unifies edges that share both endpoint vertices and
+/// whose curves coincide within `tol`, so that every geometric edge pairs up
+/// exactly twice with opposite orientations. It is a no-op on shells whose
+/// edges are already consistent.
+fn stitch_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    shell: &Shell<Point3, C, S>,
+    tol: f64,
+) -> Option<Shell<Point3, C, S>> {
+    use std::collections::HashMap;
+    // 1. Weld vertices: map every vertex ID to a canonical representative.
+    let mut reps: Vec<Vertex<Point3>> = Vec::new();
+    let mut vmap: HashMap<VertexID<Point3>, Vertex<Point3>> = HashMap::new();
+    for edge in shell.edge_iter() {
+        for v in [edge.absolute_front(), edge.absolute_back()] {
+            if vmap.contains_key(&v.id()) {
+                continue;
+            }
+            let rep = match reps.iter().find(|r| r.point().near(&v.point())) {
+                Some(r) => r.clone(),
+                None => {
+                    reps.push(v.clone());
+                    v.clone()
+                }
+            };
+            vmap.insert(v.id(), rep);
+        }
+    }
+    // 2. Rebuild edges with welded vertices, cached per original edge ID so
+    // that copies of one edge stay one edge.
+    let mut ecache: HashMap<EdgeID<C>, Edge<Point3, C>> = HashMap::new();
+    let mut rebuilt: HashMap<EdgeID<C>, Edge<Point3, C>> = HashMap::new();
+    for edge in shell.edge_iter() {
+        if rebuilt.contains_key(&edge.id()) {
+            continue;
+        }
+        let f = vmap[&edge.absolute_front().id()].clone();
+        let b = vmap[&edge.absolute_back().id()].clone();
+        let new_edge = if f.id() == edge.absolute_front().id()
+            && b.id() == edge.absolute_back().id()
+            || f.id() == b.id()
+        {
+            edge.clone()
+        } else {
+            ecache
+                .entry(edge.id())
+                .or_insert_with(|| Edge::new(&f, &b, edge.curve()))
+                .clone()
+        };
+        rebuilt.insert(edge.id(), new_edge);
+    }
+    // 3. Group rebuilt edges by their (unordered) endpoint vertex pair and
+    // unify the IDs of curves that coincide within `tol`.
+    let mut groups: HashMap<(VertexID<Point3>, VertexID<Point3>), Vec<Edge<Point3, C>>> =
+        HashMap::new();
+    for edge in rebuilt.values() {
+        let f = edge.absolute_front();
+        let b = edge.absolute_back();
+        // Canonical key: order the endpoint pair by point coordinates.
+        let fp = f.point();
+        let bp = b.point();
+        let ord = (fp.x, fp.y, fp.z)
+            .partial_cmp(&(bp.x, bp.y, bp.z))
+            .unwrap_or(std::cmp::Ordering::Equal);
+        let key = if ord == std::cmp::Ordering::Greater {
+            (b.id(), f.id())
+        } else {
+            (f.id(), b.id())
+        };
+        groups.entry(key).or_default().push(edge.clone());
+    }
+    let mut canon: HashMap<EdgeID<C>, Edge<Point3, C>> = HashMap::new();
+    for edges in groups.values() {
+        let mut clusters: Vec<Edge<Point3, C>> = Vec::new();
+        for edge in edges {
+            if canon.contains_key(&edge.id()) {
+                continue;
+            }
+            match clusters
+                .iter()
+                .find(|rep| curves_coincide(&rep.curve(), &edge.curve(), tol * 2.0))
+            {
+                Some(rep) => {
+                    canon.insert(edge.id(), rep.clone());
+                }
+                None => clusters.push(edge.clone()),
+            }
+        }
+    }
+    if canon.is_empty() && ecache.is_empty() {
+        return Some(shell.clone());
+    }
+    // 4. Rebuild the shell substituting welded/canonical edges, preserving
+    // each occurrence's traversal direction.
+    let substitute = |edge: &Edge<Point3, C>| -> Edge<Point3, C> {
+        let r = rebuilt.get(&edge.id()).cloned().unwrap_or_else(|| edge.clone());
+        let c = canon.get(&r.id()).cloned().unwrap_or(r);
+        let a = vmap[&edge.front().id()].clone();
+        // Preserve the occurrence's traversal direction: the entry must run
+        // from `a` to the other endpoint, whatever flag `c` carries.
+        let want_forward = c.absolute_front().id() == a.id();
+        let mut entry = c;
+        if entry.orientation() != want_forward {
+            entry.invert();
+        }
+        entry
+    };
+    shell
+        .iter()
+        .map(|face| {
+            let wires: Vec<Wire<Point3, C>> = face
+                .absolute_boundaries()
+                .iter()
+                .map(|wire| wire.iter().map(|edge| substitute(edge)).collect::<Vec<_>>().into())
+                .collect();
+            let mut new_face = Face::debug_new(wires, face.surface());
+            if !face.orientation() {
+                new_face.invert();
+            }
+            Some(new_face)
+        })
+        .collect()
 }
 
 /// AND operation between two solids.

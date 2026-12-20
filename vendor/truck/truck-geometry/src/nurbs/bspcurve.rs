@@ -1,6 +1,11 @@
 // Modified by axialCAD from ricosjp/truck rev 78d699b0792b39e27c2bf073b682986701644e91.
 // Licensed under Apache-2.0; the original license is in vendor/truck/LICENSE.
 // Change: retry interpolation on failure and distribute approximation checks across the range.
+// Change: sample interpolation data and verification points uniform in ARC LENGTH
+// (adaptively refined table) instead of uniform in the curve parameter. Intersection
+// curve leaders are indexed by polyline vertex, which is highly non-uniform in arc
+// length; uniform-t interpolation made the fitted spline oscillate between samples
+// with an error floor comparable to tol, so valid booleans failed (axialCAD BUG-006).
 use super::*;
 use crate::errors::Error;
 use std::ops::*;
@@ -390,36 +395,150 @@ where P: ControlPoint<f64> + MetricSpace<Metric = f64> + HashGen<f64>
     where
         C: ParametricCurve<Point = P, Vector = P::Diff>,
     {
+        if !(range.1 > range.0) || !tol.is_finite() || tol <= 0.0 {
+            return None;
+        }
+        let (ts, cum) = arc_length_table(curve, range, tol)?;
+        let total = *cum.last()?;
+        if !(total > 0.0) || !total.is_finite() {
+            return None;
+        }
+        // Parameter at a given arc length, linearly interpolated in the table.
+        let param_at = |s: f64| -> f64 {
+            let s = s.clamp(0.0, total);
+            let i = cum.partition_point(|&c| c < s).saturating_sub(1).min(ts.len() - 2);
+            let (c0, c1) = (cum[i], cum[i + 1]);
+            let rat = if c1 > c0 { (s - c0) / (c1 - c0) } else { 0.0 };
+            ts[i] + (ts[i + 1] - ts[i]) * rat
+        };
+        // The fit is performed in the ARC-LENGTH domain s in [0, total]: the
+        // intersection-curve leaders are parameterized by polyline vertex index,
+        // which is extremely non-uniform in arc length (velocity ratios of
+        // 100:1 between adjacent data intervals). Fitting in the leader's
+        // parameter domain makes the quadratic spline overshoot (Runge
+        // phenomenon) near the clustered samples, leaving the true curve.
+        // In the arc-length domain data and knots are uniform, so the spline
+        // stays on the curve. The resulting spline is finally rescaled
+        // linearly back to the input parameter range so that `range_tuple`
+        // of the output matches the input curve.
         for n in 0..trials {
-            let mut knot_vec = KnotVec::uniform_knot(2, n + 1);
-            knot_vec.transform(range.1 - range.0, range.0);
             let len = n + 2;
-            let parameter_points = (0..=len)
-                .map(|i| {
-                    let rat = i as f64 / len as f64;
-                    let t = range.0 + (range.1 - range.0) * rat;
-                    (t, curve.subs(t))
-                })
-                .collect::<Vec<_>>();
+            // Interpolation data uniform in arc length (endpoints included),
+            // with a clamped knot vector whose interior knots average
+            // consecutive data parameters (knot averaging).
+            let mut data_ss = Vec::with_capacity(len + 1);
+            let mut parameter_points = Vec::with_capacity(len + 1);
+            for i in 0..=len {
+                let s = total * (i as f64) / (len as f64);
+                data_ss.push(s);
+                parameter_points.push((s, curve.subs(param_at(s))));
+            }
+            let mut knots = vec![data_ss[0]; 3];
+            for j in 1..=n {
+                knots.push((data_ss[j] + data_ss[j + 1]) / 2.0);
+            }
+            knots.extend(std::iter::repeat_n(data_ss[len], 3));
+            let knot_vec = KnotVec::from(knots);
             let bsp = match Self::try_interpole(knot_vec, parameter_points) {
                 Ok(b) => b,
                 Err(_) => continue,
             };
+            // Verify geometrically in the same arc-length domain: compare the
+            // curve and the spline at equal arc length s. Comparing positions
+            // at equal leader parameter t would mistake parameterization
+            // differences for geometric error.
             let is_approx = (0..len).all(|i| {
                 let gen = *bsp.control_point(i);
                 let rat = (i as f64 + 0.5 + (0.2 * HashGen::hash1(gen) - 0.1)) / len as f64;
-                let t = range.0 + (range.1 - range.0) * rat;
-                let d2 = curve.subs(t).distance2(bsp.subs(t));
+                let s = (total * rat).clamp(0.0, total);
+                let d2 = curve.subs(param_at(s)).distance2(bsp.subs(s));
                 d2 < tol * tol
             });
-
             if is_approx {
-                return Some(bsp);
+                // Rescale the knots linearly from [0, total] back to the input
+                // parameter range, keeping the output range compatible with
+                // the input curve.
+                let mut out = bsp;
+                out.knot_vec
+                    .transform((range.1 - range.0) / total, range.0);
+                return Some(out);
             }
         }
-
-
         None
+    }
+}
+
+/// Builds a table of curve parameters and cumulative chord lengths, adaptively
+/// refined until the linear arc-length<->parameter mapping inside every
+/// interval is accurate to `tol / 4` (midpoint criterion) and no chord exceeds
+/// `max(total / 32, tol * 4)`. Returns `(parameters, cumulative_lengths)`;
+/// `None` on non-finite input.
+fn arc_length_table<C, P>(curve: &C, range: (f64, f64), tol: f64) -> Option<(Vec<f64>, Vec<f64>)>
+where
+    C: ParametricCurve<Point = P, Vector = P::Diff>,
+    P: ControlPoint<f64> + MetricSpace<Metric = f64>,
+{
+    const INITIAL: usize = 32;
+    const MAX_SAMPLES: usize = 2048;
+    // Bound on the arc-position error of the linear s<->t mapping inside one
+    // table interval, so that sampling at a given arc length is accurate.
+    let map_tol = (tol / 4.0).max(1e-12);
+    let mut ts: Vec<f64> = (0..=INITIAL)
+        .map(|i| range.0 + (range.1 - range.0) * (i as f64) / (INITIAL as f64))
+        .collect();
+    if ts.iter().any(|t| !t.is_finite()) {
+        return None;
+    }
+    let mut pts: Vec<P> = ts.iter().map(|&t| curve.subs(t)).collect();
+    loop {
+        let mut cum = Vec::with_capacity(ts.len());
+        let mut total = 0.0;
+        cum.push(0.0);
+        for w in pts.windows(2) {
+            total += w[0].distance(w[1]);
+            cum.push(total);
+        }
+        if !total.is_finite() {
+            return None;
+        }
+        let max_chord = (total / 32.0).max(tol * 4.0);
+        let mut new_ts = Vec::with_capacity(ts.len() * 2);
+        let mut new_pts = Vec::with_capacity(pts.len() * 2);
+        let mut refined = false;
+        for i in 0..ts.len() - 1 {
+            new_ts.push(ts[i]);
+            new_pts.push(pts[i]);
+            let chord = pts[i].distance(pts[i + 1]);
+            let mut sub = chord > max_chord;
+            if ts.len() < MAX_SAMPLES {
+                let tm = (ts[i] + ts[i + 1]) / 2.0;
+                let pm = curve.subs(tm);
+                if !tm.is_finite() || !pm.index(0).is_finite() {
+                    return None;
+                }
+                // Arc-position error of the linear mapping at the interval
+                // midpoint: refine until the mapping is accurate.
+                let true_mid = cum[i] + pts[i].distance(pm);
+                let linear_mid = (cum[i] + cum[i + 1]) / 2.0;
+                if (true_mid - linear_mid).abs() > map_tol {
+                    sub = true;
+                }
+                if sub {
+                    new_ts.push(tm);
+                    new_pts.push(pm);
+                    refined = true;
+                }
+            } else if sub {
+                refined = true;
+            }
+        }
+        new_ts.push(ts[ts.len() - 1]);
+        new_pts.push(pts[pts.len() - 1]);
+        if !refined || ts.len() >= MAX_SAMPLES {
+            return Some((ts, cum));
+        }
+        ts = new_ts;
+        pts = new_pts;
     }
 }
 

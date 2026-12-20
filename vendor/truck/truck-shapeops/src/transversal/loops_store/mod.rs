@@ -1,5 +1,13 @@
 #![allow(clippy::many_single_char_names)]
 
+// Modified by axialCAD from ricosjp/truck rev 78d699b0792b39e27c2bf073b682986701644e91.
+// Licensed under Apache-2.0; the original license is in vendor/truck/LICENSE.
+// Change: skip intersection segments already present in a face's loops. Adjacent
+// faces of one solid share seam edges; when an intersection curve lies exactly on
+// such a seam, each adjacent face pair generates the same segment, and adding it
+// twice to the same face's loops makes the wire assembler emit non-simple wires
+// (axialCAD BUG-006). The segment belongs once to each face's loops.
+
 use super::*;
 use rustc_hash::FxHashMap as HashMap;
 use truck_base::cgmath64::*;
@@ -338,6 +346,33 @@ impl<P: Copy + Tolerance, C: Clone> LoopsStore<P, C> {
     }
 }
 
+impl LoopsStore<Point3, PolylineCurve> {
+    /// True when the face's loops already contain a segment with the same
+    /// endpoints (in either direction) passing near the same midpoint.
+    ///
+    /// Adjacent faces of one solid share seam edges; when an intersection curve
+    /// lies exactly on such a seam, each adjacent face pair generates the same
+    /// segment. Adding it twice to the same face's loops makes the wire assembler
+    /// emit non-simple wires (axialCAD BUG-006); the segment belongs once to each
+    /// face's loops, so the duplicate is skipped at the call site.
+    fn has_segment(&self, face_index: usize, a: Point3, b: Point3) -> bool {
+        let Some(face_loops) = self.get(face_index) else {
+            return false;
+        };
+        let mid = a.midpoint(b);
+        face_loops.iter().flat_map(|wire| wire.iter()).any(|edge| {
+            let curve = edge.curve();
+            let (t0, t1) = curve.range_tuple();
+            let (p0, p1) = (curve.subs(t0), curve.subs(t1));
+            let endpoints_match = (p0.near(&a) && p1.near(&b)) || (p0.near(&b) && p1.near(&a));
+            endpoints_match
+                && curve
+                    .search_nearest_parameter(mid, None, 10)
+                    .is_some_and(|t| curve.subs(t).near(&mid))
+        })
+    }
+}
+
 impl<C> LoopsStore<Point3, C> {
     fn add_geom_vertex<S>(
         &mut self,
@@ -558,10 +593,18 @@ where
                     }
                     let pedge = Edge::new(&pv0, &pv1, polyline);
                     let gedge = Edge::new(&gv0, &gv1, intersection_curve.into());
-                    poly_loops_store0[face_index0].add_edge(pedge.clone(), status0);
-                    geom_loops_store0[face_index0].add_edge(gedge.clone(), status0);
-                    poly_loops_store1[face_index1].add_edge(pedge, status1);
-                    geom_loops_store1[face_index1].add_edge(gedge, status1);
+                    // Skip segments already present in a face's loops: when the
+                    // intersection curve lies on a seam shared by two faces of one
+                    // solid, each adjacent face pair generates the same segment and
+                    // adding it twice makes the wire assembler emit non-simple wires.
+                    if !poly_loops_store0.has_segment(face_index0, pv0.point(), pv1.point()) {
+                        poly_loops_store0[face_index0].add_edge(pedge.clone(), status0);
+                        geom_loops_store0[face_index0].add_edge(gedge.clone(), status0);
+                    }
+                    if !poly_loops_store1.has_segment(face_index1, pv0.point(), pv1.point()) {
+                        poly_loops_store1[face_index1].add_edge(pedge, status1);
+                        geom_loops_store1[face_index1].add_edge(gedge, status1);
+                    }
                 }
                 Some(())
             })
