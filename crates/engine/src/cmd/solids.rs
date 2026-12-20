@@ -7,7 +7,7 @@
 //! - `query.solid`, `query.metrics`
 //! - `stlout`, `export.stl` (validated binary STL in millimeters)
 
-use cadcraft_brep::{BrepSolid, MIN_SAFE_MESH_TOLERANCE, TriangleMesh};
+use cadcraft_brep::{MIN_SAFE_MESH_TOLERANCE, TriangleMesh, kernel};
 use cadcraft_doc::{BooleanKind, Bounds3, Drawing, EntityKind, FeatureOp, Handle, Recipe, Solid3d, Solid3dStatus};
 use cadcraft_geom::{Mat4, Polyline, Vec2, Vec3};
 use serde_json::{Value, json};
@@ -60,6 +60,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64], delete_operands?: bool}"),
         CommandSpec::new("query.solid", "Query Solid", run_query_solid).params("{handle: string|u64}").noundo(),
         CommandSpec::new("query.metrics", "Query Metrics", run_query_metrics).params("{handle: string|u64}").noundo(),
+        CommandSpec::new("query.kernel", "Query Kernel", run_query_kernel).params("{}").noundo(),
         CommandSpec::new("stlout", "Export STL...", run_stlout)
             .menu(&["File", "Export STL..."])
             .params("{handles?: [string|u64], handle?: string|u64, path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64}")
@@ -126,9 +127,9 @@ fn run_box(s: &mut Session, p: &Value) -> Result<Value> {
     let mut recipe = Recipe::new();
     recipe.add_feature(1, FeatureOp::Box { origin, size });
 
-    let evaluated = BrepSolid::evaluate_recipe(&recipe).map_err(|e| bad("solid.box", format!("evaluation failed: {e}")))?;
-    let bbox = evaluated.bounding_box();
-    let faces = evaluated.to_face3d_mesh(0.05).unwrap_or_default();
+    let evaluated = kernel::evaluate(&recipe).map_err(|e| bad("solid.box", format!("evaluation failed: {e}")))?;
+    let bbox = evaluated.bbox;
+    let faces = evaluated.faces(0.05);
 
     let solid = Solid3d::with_faces(recipe, bbox, faces);
     let handle = s.add_entity(EntityKind::Solid3d(solid))?;
@@ -221,9 +222,12 @@ fn create_and_add_cylinder(s: &mut Session, center: Vec3, radius: f64, height: f
     let mut recipe = Recipe::new();
     recipe.add_feature(1, FeatureOp::Cylinder { center, radius, height, axis });
 
-    let evaluated = BrepSolid::evaluate_recipe(&recipe).map_err(|e| bad("cylinder", format!("evaluation failed: {e}")))?;
-    let bbox = evaluated.bounding_box();
-    let faces = cadcraft_doc::solid3d::cylinder_faces(center, radius, height, axis, 32);
+    let evaluated = kernel::evaluate(&recipe).map_err(|e| bad("cylinder", format!("evaluation failed: {e}")))?;
+    let bbox = evaluated.bbox;
+    // Visualization comes from the active backend: OCCT tessellates its own
+    // B-rep; the Truck path keeps the historical analytical faces untouched.
+    let faces =
+        if evaluated.backend == "occt" { evaluated.faces(0.05) } else { cadcraft_doc::solid3d::cylinder_faces(center, radius, height, axis, 32) };
 
     let solid = Solid3d::with_faces(recipe, bbox, faces);
     s.add_entity(EntityKind::Solid3d(solid))
@@ -231,12 +235,18 @@ fn create_and_add_cylinder(s: &mut Session, center: Vec3, radius: f64, height: f
 
 fn create_and_add_sphere(s: &mut Session, center: Vec3, radius: f64) -> Result<Handle> {
     let mut recipe = Recipe::new();
-    BrepSolid::sphere(center, radius).map_err(|e| bad("sphere", format!("evaluation failed: {e}")))?;
     recipe.add_feature(1, FeatureOp::Sphere { center, radius });
+    let evaluated = kernel::evaluate(&recipe).map_err(|e| bad("sphere", format!("evaluation failed: {e}")))?;
 
-    let r_vec = Vec3::new(radius, radius, radius);
-    let bbox = Bounds3::new(center - r_vec, center + r_vec);
-    let faces = cadcraft_doc::solid3d::sphere_faces(center, radius, 16, 32);
+    // Visualization and bounds come from the active backend: OCCT tessellates
+    // its own B-rep and reports exact bounds; the Truck path keeps the
+    // historical analytical sphere untouched.
+    let (bbox, faces) = if evaluated.backend == "occt" {
+        (evaluated.bbox, evaluated.faces(0.05))
+    } else {
+        let r_vec = Vec3::new(radius, radius, radius);
+        (Bounds3::new(center - r_vec, center + r_vec), cadcraft_doc::solid3d::sphere_faces(center, radius, 16, 32))
+    };
 
     let solid = Solid3d::with_faces(recipe, bbox, faces);
     s.add_entity(EntityKind::Solid3d(solid))
@@ -489,9 +499,9 @@ fn extrude_profile_to_solid(s: &mut Session, profile: ExtrudeProfile, spec: Dire
         }
     }
 
-    let evaluated = BrepSolid::evaluate_recipe(&recipe).map_err(|e| bad(cmd, format!("evaluation failed: {e}")))?;
-    let bbox = evaluated.bounding_box();
-    let faces = evaluated.to_face3d_mesh(0.05).unwrap_or_default();
+    let evaluated = kernel::evaluate(&recipe).map_err(|e| bad(cmd, format!("evaluation failed: {e}")))?;
+    let bbox = evaluated.bbox;
+    let faces = evaluated.faces(0.05);
 
     let solid = Solid3d::with_faces(recipe, bbox, faces);
     let handle = s.add_entity(EntityKind::Solid3d(solid))?;
@@ -648,13 +658,13 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
     }
 
     if candidate.uses_brep_evaluation() {
-        let eval = BrepSolid::evaluate_recipe(&candidate.recipe).map_err(|e| bad(cmd, format!("re-evaluation failed after transform: {e}")))?;
-        let eval_bbox = eval.bounding_box();
+        let eval = kernel::evaluate(&candidate.recipe).map_err(|e| bad(cmd, format!("re-evaluation failed after transform: {e}")))?;
+        let eval_bbox = eval.bbox;
         let eval_span = eval_bbox.size();
         if !eval_bbox.is_finite() || !eval_span.is_finite() || eval_span.x <= 0.0 || eval_span.y <= 0.0 || eval_span.z <= 0.0 {
             return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
         }
-        let mesh = eval.triangulate(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
+        let mesh = eval.mesh(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
         mesh.validate_closed_manifold().map_err(|e| bad(cmd, format!("transformed solid failed closedness validation: {e}")))?;
         let faces = mesh.to_face3d_mesh();
         if faces.is_empty() {
@@ -673,7 +683,11 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
         if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 0.0 || face_span.y <= 0.0 || face_span.z <= 0.0 {
             return Err(bad(cmd, "transformed solid mesh has invalid or degenerate bounds"));
         }
-        candidate.bbox = face_bbox;
+        // The OCCT path keeps the kernel's exact bounds: tessellation
+        // vertices lie on the surface, so the mesh bbox underestimates the
+        // true extents by the chord error. Truck keeps its historical
+        // mesh-derived bbox untouched.
+        candidate.bbox = if eval.backend == "occt" { eval_bbox } else { face_bbox };
         candidate.faces = faces;
         candidate.status = Solid3dStatus::Evaluated;
         return Ok(());
@@ -1004,6 +1018,13 @@ fn run_mirror_solid(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+fn run_query_kernel(_s: &mut Session, _p: &Value) -> Result<Value> {
+    Ok(json!({
+        "status": "ok",
+        "kernel": kernel::backend_status(),
+    }))
+}
+
 fn run_query_solid(s: &mut Session, p: &Value) -> Result<Value> {
     let handle = p.get("handle").and_then(parse_handle).ok_or_else(|| bad("query.solid", "`handle` is required"))?;
 
@@ -1046,6 +1067,9 @@ pub(crate) struct SolidMetrics {
 enum MetricsMethod {
     Analytical,
     Mesh,
+    /// Exact values reported by the active kernel backend (OCCT B-rep
+    /// properties), not derived from a tessellation.
+    Kernel,
 }
 
 impl MetricsMethod {
@@ -1053,20 +1077,38 @@ impl MetricsMethod {
         match self {
             Self::Analytical => "analytical",
             Self::Mesh => "mesh",
+            Self::Kernel => "kernel",
         }
     }
 }
 
 impl SolidMetrics {
-    fn new(solid: &BrepSolid, mesh: &TriangleMesh) -> Self {
+    fn from_parts(mesh: &TriangleMesh, boundaries: u64) -> Self {
         Self {
             volume: mesh.signed_volume().abs(),
             surface_area: Some(mesh.surface_area()),
             bbox: mesh.bounding_box(),
-            boundaries: solid.boundaries_count(),
+            boundaries: boundaries as usize,
             volume_method: MetricsMethod::Mesh,
             surface_area_method: MetricsMethod::Mesh,
         }
+    }
+
+    /// Exact B-rep properties from the active backend. Returns `None` when the
+    /// backend is not OCCT or did not report a finite volume (falls back to
+    /// mesh metrics, preserving the historical Truck behaviour).
+    fn from_kernel(evaluated: &kernel::EvaluatedSolid) -> Option<Self> {
+        if evaluated.backend != "occt" || !evaluated.volume.is_finite() {
+            return None;
+        }
+        Some(Self {
+            volume: evaluated.volume,
+            surface_area: evaluated.surface_area.is_finite().then_some(evaluated.surface_area),
+            bbox: evaluated.bbox,
+            boundaries: evaluated.boundaries as usize,
+            volume_method: MetricsMethod::Kernel,
+            surface_area_method: MetricsMethod::Kernel,
+        })
     }
 
     fn reply(self, handle: Handle) -> Value {
@@ -1082,10 +1124,6 @@ impl SolidMetrics {
             "surfaceAreaMethod": self.surface_area_method.as_str(),
         })
     }
-}
-
-fn metrics_mesh(solid: &BrepSolid) -> std::result::Result<TriangleMesh, cadcraft_brep::BrepError> {
-    solid.triangulate(0.02).or_else(|_| solid.triangulate(0.1)).or_else(|_| solid.triangulate(0.25))
 }
 
 fn metrics_input<'a>(s: &'a Session, p: &Value) -> Result<(Handle, &'a Recipe)> {
@@ -1151,9 +1189,18 @@ fn primitive_metrics(recipe: &Recipe) -> Option<SolidMetrics> {
 }
 
 fn calculate_metrics(recipe: &Recipe) -> Result<SolidMetrics> {
-    let solid = BrepSolid::evaluate_recipe(recipe).map_err(|e| bad("query.metrics", format!("failed to evaluate solid: {e}")))?;
-    let mesh = metrics_mesh(&solid).map_err(|e| bad("query.metrics", format!("failed volume calculation: {e}")))?;
-    Ok(SolidMetrics::new(&solid, &mesh))
+    let evaluated = kernel::evaluate(recipe).map_err(|e| bad("query.metrics", format!("failed to evaluate solid: {e}")))?;
+    // Prefer the kernel's exact B-rep properties (OCCT path) over
+    // tessellation-derived values.
+    if let Some(metrics) = SolidMetrics::from_kernel(&evaluated) {
+        return Ok(metrics);
+    }
+    let mesh = evaluated
+        .mesh(0.02)
+        .or_else(|_| evaluated.mesh(0.1))
+        .or_else(|_| evaluated.mesh(0.25))
+        .map_err(|e| bad("query.metrics", format!("failed volume calculation: {e}")))?;
+    Ok(SolidMetrics::from_parts(&mesh, evaluated.boundaries))
 }
 
 fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1304,8 +1351,8 @@ fn build_validated_stl_bytes(doc: &Drawing, handles: &[Handle], unit: InsUnitInf
             return Err(bad(cmd, format!("entity {h:?} is not a 3D Solid")));
         };
 
-        let evaluated = BrepSolid::evaluate_recipe(&solid.recipe).map_err(|e| bad(cmd, format!("solid {} evaluation failed: {e}", h.hex())))?;
-        let raw_mesh = evaluated.triangulate(model_tol).map_err(|e| bad(cmd, format!("solid {} triangulation failed: {e}", h.hex())))?;
+        let evaluated = kernel::evaluate(&solid.recipe).map_err(|e| bad(cmd, format!("solid {} evaluation failed: {e}", h.hex())))?;
+        let raw_mesh = evaluated.mesh(model_tol).map_err(|e| bad(cmd, format!("solid {} triangulation failed: {e}", h.hex())))?;
         let mm_mesh = raw_mesh.scaled(unit.mm_per_unit).map_err(|e| bad(cmd, format!("solid {} scaling failed: {e}", h.hex())))?;
         mm_mesh.validate_for_stl(STL_TOPOLOGY_MERGE_TOL_MM).map_err(|e| bad(cmd, format!("solid {} STL mesh invalid: {e}", h.hex())))?;
 
@@ -1652,17 +1699,18 @@ fn boolean_recipe(s: &Session, params: &BooleanParams, cmd: &'static str, kind: 
 }
 
 fn evaluate_boolean(cmd: &'static str, recipe: Recipe) -> Result<(Solid3d, Option<SolidMetrics>)> {
-    let evaluated = BrepSolid::evaluate_recipe(&recipe).map_err(|e| bad(cmd, format!("boolean evaluation failed: {e}")))?;
+    let evaluated = kernel::evaluate(&recipe).map_err(|e| bad(cmd, format!("boolean evaluation failed: {e}")))?;
     if evaluated.is_empty() {
         return Err(bad(cmd, "boolean operation produced an empty solid (no common volume)"));
     }
-    if let Ok(mesh) = evaluated.triangulate(0.02) {
-        let metrics = SolidMetrics::new(&evaluated, &mesh);
+    let kernel_metrics = SolidMetrics::from_kernel(&evaluated);
+    if let Ok(mesh) = evaluated.mesh(0.02) {
+        let metrics = kernel_metrics.unwrap_or_else(|| SolidMetrics::from_parts(&mesh, evaluated.boundaries));
         return Ok((Solid3d::with_faces(recipe, metrics.bbox, mesh.to_face3d_mesh()), Some(metrics)));
     }
-    let bbox = evaluated.bounding_box();
-    let faces = evaluated.to_face3d_mesh(0.05).unwrap_or_default();
-    Ok((Solid3d::with_faces(recipe, bbox, faces), None))
+    let bbox = evaluated.bbox;
+    let faces = evaluated.faces(0.05);
+    Ok((Solid3d::with_faces(recipe, bbox, faces), kernel_metrics))
 }
 
 fn run_boolean_op(s: &mut Session, p: &Value, cmd: &'static str, kind: BooleanKind) -> Result<Value> {

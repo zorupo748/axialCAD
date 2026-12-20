@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn contains_the_reviewed_eight_pack_catalog() {
         let rules = command_rules().unwrap();
-        assert_eq!(rules.len(), 416);
+        assert_eq!(rules.len(), 417);
         for (_, pack) in PACKS {
             assert!(rules.iter().any(|rule| rule.pack == *pack));
         }

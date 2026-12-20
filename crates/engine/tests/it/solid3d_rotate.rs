@@ -733,6 +733,23 @@ fn small_valid_sphere_rotates_cleanly_while_far_pivot_collapses() {
     let sph_h = super::solid3d_fixtures::legacy_tiny_sphere(&mut s);
     let sph_hex = sph_h.hex();
 
+    if super::solid3d_fixtures::occt_active() {
+        // Under OCCT the tiny sphere is a real (sub-precision) B-rep: the
+        // rotation may succeed or fail cleanly at this scale, but it must
+        // never panic or leave a partially mutated entity.
+        let before = get_solid(&s, sph_h);
+        match s.execute("solid.rotate", &json!({ "handle": sph_hex, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 90.0 })) {
+            Ok(_) => {
+                let rotated = get_solid(&s, sph_h);
+                assert!(rotated.bbox.is_finite(), "rotated tiny sphere bbox must be finite");
+            }
+            Err(_) => {
+                assert_eq!(get_solid(&s, sph_h), before, "failed tiny rotation must leave the entity intact");
+            }
+        }
+        return;
+    }
+
     // Valid 90 deg rotation around origin Z axis must succeed and preserve radius 1e-10 at (0, 1e-9, 0).
     s.execute("solid.rotate", &json!({ "handle": sph_hex, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 90.0 }))
         .expect("small valid sphere rotation must succeed");

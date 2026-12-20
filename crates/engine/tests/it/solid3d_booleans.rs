@@ -294,6 +294,27 @@ fn test_solid_boolean_geometric_failure_atomicity() {
         .expect("create cylinder");
     let h_cyl = cyl_res["handle"].as_str().expect("handle").to_string();
 
+    if super::solid3d_fixtures::occt_active() {
+        // OCCT resolves the coplanar blind cut natively (Truck rejected it as
+        // non-transversal, the K57 defect): the subtraction must succeed with
+        // the exact kernel volume, replace the operands and stay undoable.
+        let res = session
+            .execute("solid.subtract", &json!({"target": h_box.clone(), "tool": h_cyl.clone(), "delete_operands": true}))
+            .expect("OCCT coplanar subtraction succeeds");
+        let result_hex = res["handle"].as_str().expect("result handle").to_string();
+        let m = session.execute("query.metrics", &json!({"handle": result_hex})).expect("metrics");
+        let expected = 100.0 * 100.0 * 50.0 - std::f64::consts::PI * 10.0 * 10.0 * 25.0;
+        let volume = m["volume"].as_f64().expect("volume");
+        assert!((volume - expected).abs() <= 1e-9 * expected, "kernel volume {volume} vs expected {expected}");
+        assert_eq!(m["volumeMethod"], "kernel", "OCCT metrics come from the B-rep, not a tessellation");
+        assert_eq!(session.doc().expect("doc").entity_count(), 1, "operands replaced by the result");
+        session.execute("undo", &json!({})).expect("undo");
+        assert_eq!(session.doc().expect("doc").entity_count(), 2, "undo restores both operands");
+        session.execute("redo", &json!({})).expect("redo");
+        assert_eq!(session.doc().expect("doc").entity_count(), 1, "redo re-applies the subtraction");
+        return;
+    }
+
     let saved = session.state().unwrap().doc.clone();
     session.state_mut().unwrap().saved = saved;
     let redo_box =

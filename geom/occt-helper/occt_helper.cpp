@@ -375,7 +375,10 @@ static std::string handle_request(const json::Value& req) {
       int h;
       if (!handle_of("handle", h)) return err("bad handle");
       Bnd_Box box;
-      BRepBndLib::Add(*get(h), box);
+      box.SetGap(0.0);
+      // AddOptimal computes tight bounds; plain Add enlarges the box by the
+      // shape tolerance (~1e-7), which broke exact bbox assertions.
+      BRepBndLib::AddOptimal(*get(h), box);
       if (box.IsVoid()) return err("empty bounds");
       Standard_Real x0, y0, z0, x1, y1, z1;
       box.Get(x0, y0, z0, x1, y1, z1);
@@ -441,20 +444,16 @@ static std::string handle_request(const json::Value& req) {
       return respond + ",\"handle\":" + std::to_string(nh) + "}";
     }
     if (op == "extrude") {
-      // profile: [[x,y],...] closed polygon in plane z = base_z; direction [dx,dy,dz]
+      // profile: [[x,y,z],...] closed coplanar polygon; direction [dx,dy,dz]
       const json::Value* prof = req.get("profile");
-      double bz = 0;
-      const json::Value* bzv = req.get("base_z");
-      if (bzv && bzv->type == json::Value::NUM) bz = bzv->num;
       double dx, dy, dz;
       if (!vec3const(req.get("direction"), dx, dy, dz)) return err("extrude needs direction[3]");
-      if (!prof || prof->type != json::Value::ARR || prof->arr.size() < 3) return err("extrude needs profile[[x,y],...]");
+      if (!prof || prof->type != json::Value::ARR || prof->arr.size() < 3) return err("extrude needs profile[[x,y,z],...]");
       BRepBuilderAPI_MakePolygon poly;
       for (auto& pt : prof->arr) {
-        if (pt.type != json::Value::ARR || pt.arr.size() != 2 ||
-            pt.arr[0].type != json::Value::NUM || pt.arr[1].type != json::Value::NUM)
-          return err("bad profile point");
-        poly.Add(gp_Pnt(pt.arr[0].num, pt.arr[1].num, bz));
+        double px, py, pz;
+        if (!vec3const(&pt, px, py, pz)) return err("bad profile point (need [x,y,z])");
+        poly.Add(gp_Pnt(px, py, pz));
       }
       poly.Close();
       if (!poly.IsDone()) return err("polygon not done");

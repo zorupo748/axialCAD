@@ -29,6 +29,7 @@ pub struct OcctProcessBackend {
     next_request_id: u64,
     next_handle: u64,
     handles: HashMap<KernelHandle, i64>,
+    dead: bool,
 }
 
 impl OcctProcessBackend {
@@ -55,6 +56,7 @@ impl OcctProcessBackend {
             next_request_id: 0,
             next_handle: 1,
             handles: HashMap::new(),
+            dead: false,
         };
         let pong = backend.request("ping", json!({}))?;
         if pong.get("pong").and_then(Value::as_bool) != Some(true) {
@@ -73,10 +75,14 @@ impl OcctProcessBackend {
         let mut line = serde_json::to_string(&req).map_err(|e| BrepError::SerializationError(format!("ipc request: {e}")))?;
         line.push('\n');
         let stdin = self.stdin.as_mut().ok_or_else(|| BrepError::IoError("occt helper stdin closed".into()))?;
-        stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).map_err(|e| BrepError::IoError(format!("occt helper write: {e}")))?;
+        if let Err(e) = stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()) {
+            self.dead = true;
+            return Err(BrepError::IoError(format!("occt helper write: {e}")));
+        }
         let mut response = String::new();
         let read = self.stdout.read_line(&mut response).map_err(|e| BrepError::IoError(format!("occt helper read: {e}")))?;
         if read == 0 {
+            self.dead = true;
             return Err(BrepError::IoError("occt helper terminated unexpectedly (crash or exit); the application is still alive".into()));
         }
         if response.len() > MAX_RESPONSE_BYTES {
@@ -85,7 +91,8 @@ impl OcctProcessBackend {
         let value: Value =
             serde_json::from_str(response.trim_end()).map_err(|e| BrepError::SerializationError(format!("ipc response parse: {e}")))?;
         if value.get("id").and_then(Value::as_u64) != Some(id) {
-            return Err(BrepError::Backend("occt helper response id mismatch".into()));
+            self.dead = true;
+            return Err(BrepError::Backend("occt helper response id mismatch (protocol corruption)".into()));
         }
         if let Some(err) = value.get("error").and_then(Value::as_str) {
             // Surface the kernel failure to the caller — never fall back
@@ -122,6 +129,24 @@ impl OcctProcessBackend {
     /// (the next request must return an error, never panic).
     #[doc(hidden)]
     pub fn testing_kill_helper(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.dead = true;
+    }
+
+    /// Whether the helper process is known to be dead (transport failure or
+    /// killed). The kernel registry respawns it on the next operation.
+    pub fn is_dead(&self) -> bool {
+        self.dead
+    }
+
+    /// Terminate the helper process (test hook: simulates a kernel crash).
+    /// The next operation fails with a transport error and the registry
+    /// respawns a fresh helper afterwards.
+    #[doc(hidden)]
+    pub fn kill(&mut self) {
+        self.dead = true;
+        self.stdin = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -170,20 +195,15 @@ impl KernelBackend for OcctProcessBackend {
         self.new_handle_from(&r)
     }
 
-    fn extrude(&mut self, profile: &[[f64; 2]], base_z: f64, direction: [f64; 3]) -> Result<KernelHandle, BrepError> {
+    fn extrude(&mut self, profile: &[[f64; 3]], direction: [f64; 3]) -> Result<KernelHandle, BrepError> {
         if profile.len() < 3 {
             return Err(BrepError::InvalidGeometry("extrude profile needs >= 3 points".into()));
         }
-        if !base_z.is_finite() {
-            return Err(BrepError::InvalidGeometry("extrude base_z must be finite".into()));
-        }
         let direction = finite3(direction)?;
         for p in profile {
-            if !p[0].is_finite() || !p[1].is_finite() {
-                return Err(BrepError::InvalidGeometry("extrude profile point non-finite".into()));
-            }
+            finite3(*p)?;
         }
-        let r = self.request("extrude", json!({"profile": profile, "base_z": base_z, "direction": direction}))?;
+        let r = self.request("extrude", json!({"profile": profile, "direction": direction}))?;
         self.new_handle_from(&r)
     }
 
@@ -265,12 +285,12 @@ impl KernelBackend for OcctProcessBackend {
         for t in 0..tri_count {
             let base = t * 36;
             let mut idx = [0u32; 3];
-            for k in 0..3 {
+            for (k, slot) in idx.iter_mut().enumerate() {
                 let off = base + k * 12;
                 let x = f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
                 let y = f32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]);
                 let z = f32::from_le_bytes([bytes[off + 8], bytes[off + 9], bytes[off + 10], bytes[off + 11]]);
-                idx[k] = positions.len() as u32;
+                *slot = positions.len() as u32;
                 positions.push([x, y, z]);
             }
             indices.push(idx);
@@ -343,16 +363,15 @@ fn b64_decode(input: &str) -> Result<Vec<u8>, BrepError> {
 /// Standard base64 encode (with padding), no external dependency.
 fn b64_encode(data: &[u8]) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
-    let mut chunks = data.chunks_exact(3);
-    for c in &mut chunks {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    let (chunks, rem) = data.as_chunks::<3>();
+    for c in chunks {
         let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32;
         out.push(TBL[(n >> 18) as usize & 63] as char);
         out.push(TBL[(n >> 12) as usize & 63] as char);
         out.push(TBL[(n >> 6) as usize & 63] as char);
         out.push(TBL[n as usize & 63] as char);
     }
-    let rem = chunks.remainder();
     if rem.len() == 1 {
         let n = (rem[0] as u32) << 16;
         out.push(TBL[(n >> 18) as usize & 63] as char);

@@ -309,6 +309,46 @@ fn sphere_ordinary_and_tiny_scale_preserve_evaluated_geometry() {
     let res = s.execute("solid.sphere", &json!({ "center": [2.0, 4.0, 6.0], "radius": 3.0 })).expect("sphere");
     let hex = res["handle"].as_str().unwrap().to_string();
     let h = Handle::parse_hex(&hex).unwrap();
+
+    if super::solid3d_fixtures::occt_active() {
+        // Under OCCT the sphere is a real B-rep: the scale command re-evaluates
+        // through the OCCT kernel (it would fail loudly otherwise) and keeps
+        // exact kernel bounds; verify the scale ratios through query.metrics
+        // (analytical fast path for simple primitives) instead of the Truck
+        // mesh-proxy representation assertions below.
+        let m_before = s.execute("query.metrics", &json!({ "handle": hex })).expect("metrics before");
+        let v0 = m_before["volume"].as_f64().unwrap();
+        let a0 = m_before["surfaceArea"].as_f64().unwrap();
+        s.execute("solid.scale", &json!({ "handle": hex, "origin": [4.0, 2.0, 10.0], "factor": 2.0 })).expect("scale sphere");
+        let scaled = get_solid(&s, h);
+        assert_eq!(scaled.status, Solid3dStatus::Evaluated);
+        assert!(!scaled.faces.is_empty());
+        assert_bbox_near(scaled.bbox, [-6.0, 0.0, -4.0], [6.0, 12.0, 8.0], 1e-6);
+        let m_after = s.execute("query.metrics", &json!({ "handle": hex })).expect("metrics after");
+        let v1 = m_after["volume"].as_f64().unwrap();
+        let a1 = m_after["surfaceArea"].as_f64().unwrap();
+        assert!((v1 / v0 - 8.0).abs() <= 1e-9 * 8.0, "kernel volume ratio must be 8, got {}", v1 / v0);
+        assert!((a1 / a0 - 4.0).abs() <= 1e-9 * 4.0, "kernel area ratio must be 4, got {}", a1 / a0);
+
+        // C12 under OCCT: sub-precision geometry (r=1e-10, below OCCT's own
+        // confusion tolerance) may succeed or fail cleanly; either way the
+        // document must stay consistent (no panic, no partial mutation).
+        let tiny_h = super::solid3d_fixtures::legacy_tiny_sphere(&mut s);
+        let tiny_hex = tiny_h.hex();
+        let before = get_solid(&s, tiny_h);
+        match s.execute("solid.scale", &json!({ "handle": tiny_hex, "origin": [0.0, 0.0, 0.0], "factor": 0.4 })) {
+            Ok(_) => {
+                let tiny = get_solid(&s, tiny_h);
+                assert!(tiny.bbox.is_finite(), "scaled tiny sphere bbox must be finite");
+                assert!(!tiny.faces.is_empty() || tiny.status != Solid3dStatus::Evaluated);
+            }
+            Err(_) => {
+                assert_eq!(get_solid(&s, tiny_h), before, "failed tiny scale must leave the entity intact");
+            }
+        }
+        return;
+    }
+
     let area_before = faces_surface_area(&get_solid(&s, h));
 
     s.execute("solid.scale", &json!({ "handle": hex, "origin": [4.0, 2.0, 10.0], "factor": 2.0 })).expect("scale sphere");
@@ -501,6 +541,19 @@ fn boolean_subtract_coplanar_scaled_tool_preserves_operands() {
         .unwrap()
         .to_string();
     s.execute("solid.scale", &json!({ "handle": tool4, "origin": [0.0, 0.0, 0.0], "factor": 2.0 })).expect("scale coplanar tool");
+    if super::solid3d_fixtures::occt_active() {
+        // OCCT resolves the exact coplanar through-cut (Truck failed it
+        // cleanly): success with the exact kernel volume, operands replaced.
+        let res = s
+            .execute("solid.subtract", &json!({ "target": stock4, "tool": tool4, "delete_operands": true }))
+            .expect("OCCT coplanar subtraction succeeds");
+        let m = s.execute("query.metrics", &json!({ "handle": res["handle"].as_str().unwrap() })).expect("metrics");
+        let expected = 100.0 * 100.0 * 50.0 - std::f64::consts::PI * 10.0 * 10.0 * 50.0;
+        let volume = m["volume"].as_f64().expect("volume");
+        assert!((volume - expected).abs() <= 1e-9 * expected, "kernel volume {volume} vs expected {expected}");
+        assert_eq!(s.doc().unwrap().model.len(), 1, "B04 operands replaced by the result under OCCT");
+        return;
+    }
     let err4 = s.execute("solid.subtract", &json!({ "target": stock4, "tool": tool4, "delete_operands": true }));
     assert!(err4.is_err(), "B04 exact coplanar boolean must fail cleanly");
     assert_eq!(s.doc().unwrap().model.len(), 2, "B04 must keep both operands intact on failure");

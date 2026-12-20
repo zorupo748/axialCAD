@@ -100,8 +100,8 @@ pub trait KernelBackend {
     /// Sphere at `center` with `radius`.
     fn make_sphere(&mut self, center: [f64; 3], radius: f64) -> Result<KernelHandle, BrepError>;
 
-    /// Extrude a closed planar polygon `profile` (XY at `base_z`) along `direction`.
-    fn extrude(&mut self, profile: &[[f64; 2]], base_z: f64, direction: [f64; 3]) -> Result<KernelHandle, BrepError>;
+    /// Extrude a closed planar polygon `profile` (3D points, coplanar) along `direction`.
+    fn extrude(&mut self, profile: &[[f64; 3]], direction: [f64; 3]) -> Result<KernelHandle, BrepError>;
 
     /// Boolean operation: `op` ∈ {union, difference (a − b), intersection}.
     fn boolean(&mut self, op: crate::BooleanKind, a: KernelHandle, b: KernelHandle) -> Result<KernelHandle, BrepError>;

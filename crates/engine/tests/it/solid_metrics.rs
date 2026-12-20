@@ -58,6 +58,14 @@ fn boolean_metrics_use_tessellated_mesh_values() {
 
     let expected_volume = 6000.0 - 80.0 * std::f64::consts::PI;
     let expected_area = 3100.0 + 8.0 * std::f64::consts::PI;
+    if super::solid3d_fixtures::occt_active() {
+        // Under OCCT the metrics come from the exact B-rep, not a tessellation.
+        assert!((metrics["volume"].as_f64().unwrap() - expected_volume).abs() < 1e-6 * expected_volume);
+        assert!((metrics["surfaceArea"].as_f64().unwrap() - expected_area).abs() < 1e-6 * expected_area);
+        assert_eq!(metrics["volumeMethod"], "kernel");
+        assert_eq!(metrics["surfaceAreaMethod"], "kernel");
+        return;
+    }
     assert!((metrics["volume"].as_f64().unwrap() - expected_volume).abs() < 5.0);
     assert!((metrics["surfaceArea"].as_f64().unwrap() - expected_area).abs() / expected_area < 0.01);
     assert_eq!(metrics["volumeMethod"], "mesh");

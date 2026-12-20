@@ -1264,8 +1264,8 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
             // reconstructs the Solid3d on read without duplicate geometry.
             let faces: Vec<Face3d> = if !s.faces.is_empty() {
                 s.faces.clone()
-            } else if let Ok(solid_eval) = cadcraft_brep::BrepSolid::evaluate_solid(s) {
-                solid_eval.to_face3d_mesh(0.05).unwrap_or_default()
+            } else if let Ok(solid_eval) = cadcraft_brep::kernel::evaluate(&s.recipe) {
+                solid_eval.faces(0.05)
             } else {
                 Vec::new()
             };
@@ -1315,6 +1315,18 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
                     let mut xdata_tags = vec![Tag::s(1001, dxf_ext::APP), Tag::s(1000, "SOLID3D_BEGIN"), Tag::i(1070, i64::from(s.schema_version))];
                     for chunk in &recipe_chunks {
                         xdata_tags.push(Tag::s(1000, chunk.as_str()));
+                    }
+                    // Exact solid bbox (kernel bounds when the OCCT backend is
+                    // active). Without it a roundtrip degrades the bbox to the
+                    // tessellation chord error of the stored faces. Readers
+                    // that don't know these 1040 tags ignore them.
+                    if s.bbox.is_finite() {
+                        xdata_tags.push(Tag::f(1040, s.bbox.min.x));
+                        xdata_tags.push(Tag::f(1040, s.bbox.min.y));
+                        xdata_tags.push(Tag::f(1040, s.bbox.min.z));
+                        xdata_tags.push(Tag::f(1040, s.bbox.max.x));
+                        xdata_tags.push(Tag::f(1040, s.bbox.max.y));
+                        xdata_tags.push(Tag::f(1040, s.bbox.max.z));
                     }
                     w.xdata(xdata_tags);
                 } else if !recipe_chunks.is_empty() {

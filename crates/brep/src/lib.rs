@@ -11,6 +11,7 @@ pub mod backend;
 pub mod bounds;
 mod box_boolean;
 pub mod error;
+pub mod kernel;
 pub mod mesh;
 pub mod recipe;
 pub mod snapshot;

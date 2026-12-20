@@ -67,20 +67,15 @@ impl KernelBackend for TruckBackend {
         Ok(self.put(solid))
     }
 
-    fn extrude(&mut self, profile: &[[f64; 2]], base_z: f64, direction: [f64; 3]) -> Result<KernelHandle, BrepError> {
+    fn extrude(&mut self, profile: &[[f64; 3]], direction: [f64; 3]) -> Result<KernelHandle, BrepError> {
         if profile.len() < 3 {
             return Err(BrepError::InvalidGeometry("extrude profile needs >= 3 points".into()));
-        }
-        if !base_z.is_finite() {
-            return Err(BrepError::InvalidGeometry("extrude base_z must be finite".into()));
         }
         let direction = finite3(direction)?;
         let mut points = Vec::with_capacity(profile.len());
         for p in profile {
-            if !p[0].is_finite() || !p[1].is_finite() {
-                return Err(BrepError::InvalidGeometry("extrude profile point non-finite".into()));
-            }
-            points.push(Vec3::new(p[0], p[1], base_z));
+            let p = finite3(*p)?;
+            points.push(Vec3::new(p[0], p[1], p[2]));
         }
         let solid = BrepSolid::extrude(&points, Self::vec3(direction))?;
         Ok(self.put(solid))

@@ -26,10 +26,10 @@ const PI: f64 = std::f64::consts::PI;
 /// Locate the OCCT helper binary, if built.
 #[cfg(not(target_arch = "wasm32"))]
 fn find_helper() -> Option<String> {
-    if let Ok(path) = std::env::var("AXIALCAD_OCCT_HELPER") {
-        if std::path::Path::new(&path).is_file() {
-            return Some(path);
-        }
+    if let Ok(path) = std::env::var("AXIALCAD_OCCT_HELPER")
+        && std::path::Path::new(&path).is_file()
+    {
+        return Some(path);
     }
     let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let candidate = workspace.join("geom/occt-helper/occt-helper");
@@ -240,7 +240,7 @@ fn occt_backend_transforms_metrics_and_roundtrip() {
     assert!((area - 600.0).abs() < 1e-6, "area {area}");
 
     // extrude: 10x10 square, height 5 -> 500
-    let e = b.extrude(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 0.0, [0.0, 0.0, 5.0]).expect("extrude");
+    let e = b.extrude(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]], [0.0, 0.0, 5.0]).expect("extrude");
     let ev = b.volume(e).expect("extrude volume");
     assert!((ev - 500.0).abs() < 1e-6, "extrude volume {ev}");
 

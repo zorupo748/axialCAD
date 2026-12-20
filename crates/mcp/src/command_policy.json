@@ -2583,6 +2583,13 @@
     "access": "read"
   },
   {
+    "command": "query.kernel",
+    "pack": "inspect",
+    "params": [],
+    "required": [],
+    "access": "read"
+  },
+  {
     "command": "plan",
     "pack": "view",
     "params": [

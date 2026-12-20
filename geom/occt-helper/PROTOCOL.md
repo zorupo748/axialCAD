@@ -21,12 +21,12 @@ exit. The Rust client maps them to its own `KernelHandle`s.
 | `box` | `origin:[x,y,z]`, `size:[dx,dy,dz]` | `handle` |
 | `cylinder` | `center:[x,y,z]`, `axis:[x,y,z]`, `radius`, `height` | `handle` |
 | `sphere` | `center:[x,y,z]`, `radius` | `handle` |
-| `extrude` | `profile:[[x,y],...]` (closed, planar at `base_z`), `base_z`, `direction:[dx,dy,dz]` | `handle` |
+| `extrude` | `profile:[[x,y,z],...]` (closed, coplanar 3D polygon), `direction:[dx,dy,dz]` | `handle` |
 | `fuse` / `cut` / `common` | `a`, `b` (handles) | `handle` |
 | `transform` | `handle`, `kind`, plus kind fields | `handle` |
 | `volume` | `handle` | `value` |
 | `area` | `handle` | `value` (surface area) |
-| `bounds` | `handle` | `min:[x,y,z]`, `max:[x,y,z]` |
+| `bounds` | `handle` | `min:[x,y,z]`, `max:[x,y,z]` (tight bounds via `BRepBndLib::AddOptimal`, gap 0; `empty bounds` error on a void shape) |
 | `valid` | `handle` | `valid: bool` (BRepCheck_Analyzer) |
 | `counts` | `handle` | `faces`, `shells`, `solids` |
 | `unify` | `handle` | `handle` (ShapeUpgrade_UnifySameDomain) |

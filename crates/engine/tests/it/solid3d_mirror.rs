@@ -397,6 +397,48 @@ fn mirror_sphere_ordinary_tiny_and_face3d_hidden_edges() {
     init_io_hooks();
     let mut s = Session::new();
 
+    if super::solid3d_fixtures::occt_active() {
+        // G06a under OCCT: the sphere is a real B-rep; mirroring re-evaluates
+        // through the OCCT kernel and keeps exact bounds. Volume/area are
+        // compared through query.metrics instead of the Truck mesh-proxy face
+        // integrals. G06b (sub-precision sphere) and the legacy inward-winding
+        // mesh repair below are Truck-era representation concerns.
+        let sph_res = s.execute("solid.sphere", &json!({ "center": [2.0, 4.0, 6.0], "radius": 3.0 })).expect("ordinary sphere");
+        let sph_hex = sph_res["handle"].as_str().unwrap().to_string();
+        let sph_h = Handle::parse_hex(&sph_hex).unwrap();
+        let m0 = s.execute("query.metrics", &json!({ "handle": sph_hex })).expect("metrics before");
+        s.execute("solid.mirror", &json!({ "handle": sph_hex, "origin": [12.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0] })).expect("mirror sphere");
+        let mir_sph = get_solid(&s, sph_h);
+        assert_eq!(mir_sph.status, Solid3dStatus::Evaluated);
+        assert!(!mir_sph.faces.is_empty());
+        assert_bbox_near(mir_sph.bbox, [19.0, 1.0, 3.0], [25.0, 7.0, 9.0], 1e-6);
+        let new_center = Vec3::new(22.0, 4.0, 6.0);
+        for (idx, f) in mir_sph.faces.iter().enumerate() {
+            let [p0, p1, p2, p3] = f.corners;
+            let cross1 = (p1 - p0).cross(p2 - p0);
+            assert!(cross1.len() > 1e-9, "sphere face {idx} must have strictly positive area");
+            let c1 = (p0 + p1 + p2) * (1.0 / 3.0);
+            assert!(cross1.dot(c1 - new_center) > 0.0, "sphere face {idx} tri1 normal points inward");
+            if (p3 - p2).len() > 1e-12 {
+                let cross2 = (p2 - p0).cross(p3 - p0);
+                let c2 = (p0 + p2 + p3) * (1.0 / 3.0);
+                assert!(cross2.dot(c2 - new_center) > 0.0, "sphere face {idx} tri2 normal points inward");
+            }
+        }
+        let m1 = s.execute("query.metrics", &json!({ "handle": sph_hex })).expect("metrics after");
+        let v0 = m0["volume"].as_f64().unwrap();
+        let v1 = m1["volume"].as_f64().unwrap();
+        let a0 = m0["surfaceArea"].as_f64().unwrap();
+        let a1 = m1["surfaceArea"].as_f64().unwrap();
+        assert!((v1 - v0).abs() <= 1e-9 * v0, "mirror must preserve volume: {v0} -> {v1}");
+        assert!((a1 - a0).abs() <= 1e-9 * a0, "mirror must preserve area: {a0} -> {a1}");
+        // Involution restores (2,4,6).
+        s.execute("solid.mirror", &json!({ "handle": sph_hex, "origin": [12.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0] }))
+            .expect("double mirror sphere");
+        assert_bbox_near(get_solid(&s, sph_h).bbox, [-1.0, 1.0, 3.0], [5.0, 7.0, 9.0], 1e-6);
+        return;
+    }
+
     // G06a: ordinary sphere center (2,4,6), r=3 across x=12 -> center (22,4,6), outward faces, positive signed volume.
     let sph_res = s.execute("solid.sphere", &json!({ "center": [2.0, 4.0, 6.0], "radius": 3.0 })).expect("ordinary sphere");
     let sph_hex = sph_res["handle"].as_str().unwrap().to_string();

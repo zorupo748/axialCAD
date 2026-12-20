@@ -1279,13 +1279,30 @@ fn parse_entities(
                     }
 
                     let bbox = {
-                        let mut b = cadcraft_doc::solid3d::Bounds3::EMPTY;
-                        for f in &faces {
-                            for p in &f.corners {
-                                b.add_point(*p);
+                        // Exact bbox stored by the writer as six 1040 xdata reals
+                        // (min xyz, max xyz). Falls back to the face-derived
+                        // bbox for files that don't carry it.
+                        let reals: Vec<f64> = x.iter().filter(|tg| tg.code == 1040).map(Tag::f64).collect();
+                        let stored = (reals.len() >= 6
+                            && reals[..6].iter().all(|v| v.is_finite())
+                            && reals[0] <= reals[3]
+                            && reals[1] <= reals[4]
+                            && reals[2] <= reals[5])
+                            .then(|| {
+                                cadcraft_doc::solid3d::Bounds3::new(
+                                    cadcraft_geom::Vec3::new(reals[0], reals[1], reals[2]),
+                                    cadcraft_geom::Vec3::new(reals[3], reals[4], reals[5]),
+                                )
+                            });
+                        stored.unwrap_or_else(|| {
+                            let mut b = cadcraft_doc::solid3d::Bounds3::EMPTY;
+                            for f in &faces {
+                                for p in &f.corners {
+                                    b.add_point(*p);
+                                }
                             }
-                        }
-                        b
+                            b
+                        })
                     };
 
                     kindent = Some((
