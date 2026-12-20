@@ -1,0 +1,57 @@
+# OCCT helper protocol (version 1)
+
+Transport: the helper reads **one JSON object per line** from stdin and
+writes **one JSON object per line** to stdout. Every request has `op`
+(string) and `id` (number). Every response echoes `id` and carries either
+result fields or `"error": "<message>"`. The helper never exits on a bad
+request; it exits when stdin closes. If the helper dies, the pipe closes
+and the Rust client returns an I/O error — the application survives.
+
+Handles: creation and boolean/transform operations return `"handle": <int>`.
+Handles are helper-local integers, valid until `free`/`reset` or helper
+exit. The Rust client maps them to its own `KernelHandle`s.
+
+## Operations (phase 1)
+
+| op | request fields | response fields |
+|---|---|---|
+| `ping` | — | `pong: true` |
+| `reset` | — | `ok: true` (clears all handles) |
+| `free` | `handle` | `ok: true` |
+| `box` | `origin:[x,y,z]`, `size:[dx,dy,dz]` | `handle` |
+| `cylinder` | `center:[x,y,z]`, `axis:[x,y,z]`, `radius`, `height` | `handle` |
+| `sphere` | `center:[x,y,z]`, `radius` | `handle` |
+| `extrude` | `profile:[[x,y],...]` (closed, planar at `base_z`), `base_z`, `direction:[dx,dy,dz]` | `handle` |
+| `fuse` / `cut` / `common` | `a`, `b` (handles) | `handle` |
+| `transform` | `handle`, `kind`, plus kind fields | `handle` |
+| `volume` | `handle` | `value` |
+| `area` | `handle` | `value` (surface area) |
+| `bounds` | `handle` | `min:[x,y,z]`, `max:[x,y,z]` |
+| `valid` | `handle` | `valid: bool` (BRepCheck_Analyzer) |
+| `counts` | `handle` | `faces`, `shells`, `solids` |
+| `unify` | `handle` | `handle` (ShapeUpgrade_UnifySameDomain) |
+| `mesh` | `handle`, `deflection` | `count`, `base64` (f32le triangle soup, 9 floats/tri) |
+| `stl` | `handle`, `deflection` | `count`, `base64` (binary STL bytes) |
+| `brep` | `handle` | `base64` (OCCT BREP ASCII serialization) |
+| `brep_load` | `base64` | `handle` |
+
+`transform` kinds:
+- `translate`: `delta:[dx,dy,dz]`
+- `rotate`: `origin:[x,y,z]`, `axis:[x,y,z]`, `angle_deg`
+- `scale`: `origin:[x,y,z]`, `factor` (positive)
+- `mirror`: `origin:[x,y,z]`, `normal:[nx,ny,nz]`
+
+## Errors
+
+Any failure (bad input, OCCT `Standard_Failure`, boolean not done, null
+result) returns `{"id": <id>, "error": "<message>"}`. The helper keeps
+running. Mesh/STL/BREP payloads are base64 of raw bytes; `mesh` payloads
+are little-endian f32 triples (x,y,z per vertex, 3 vertices per triangle,
+wound consistently outward).
+
+## Limits
+
+- Single-threaded, one request at a time (request/response).
+- Response lines are capped client-side at 512 MiB.
+- No authentication: the helper must only be spawned by the application
+  itself (stdin/stdout pipes, never a network socket).

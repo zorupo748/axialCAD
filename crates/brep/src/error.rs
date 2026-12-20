@@ -46,4 +46,10 @@ pub enum BrepError {
     /// STEP AP203/214 export failed.
     #[error("STEP export error: {0}")]
     StepExportError(String),
+
+    /// A geometric backend (kernel) failed or is unavailable. Used by the
+    /// backend-independent interface (`backend` module), e.g. when the OCCT
+    /// helper process reports an error or cannot be reached.
+    #[error("kernel backend error: {0}")]
+    Backend(String),
 }

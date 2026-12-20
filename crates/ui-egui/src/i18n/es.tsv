@@ -1660,3 +1660,4 @@
 	Mixed geometry	Cambios geométricos mixtos
 	Model Browser	Navegador
 	Two fingers: pan · Shift + two fingers: orbit · Ctrl + two fingers or pinch: zoom	Dos dedos: desplazar · Shift + dos dedos: orbitar · Ctrl + dos dedos o pinza: zoom
+	Optional 3D solid kernel component: Open CASCADE Technology 7.9.3, LGPL-2.1 with exception, running as an isolated helper process (geom/occt-helper/LICENSE-OCCT.txt). The built-in Truck kernel remains the default during the migration.	Componente opcional de kernel de sólidos 3D: Open CASCADE Technology 7.9.3, LGPL-2.1 con excepción, ejecutándose como proceso ayudante aislado (geom/occt-helper/LICENSE-OCCT.txt). El kernel Truck integrado sigue siendo el predeterminado durante la migración.
