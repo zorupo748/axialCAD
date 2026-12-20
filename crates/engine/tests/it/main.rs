@@ -146,6 +146,7 @@ mod solid3d_fixtures;
 mod solid3d_jarvis;
 mod solid3d_mirror;
 mod solid3d_occt_engine;
+mod solid3d_occt_phase2;
 mod solid3d_persistence;
 mod solid3d_rotate;
 mod solid3d_scale;
