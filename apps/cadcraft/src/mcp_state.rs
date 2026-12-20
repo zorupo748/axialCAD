@@ -107,6 +107,122 @@ pub(crate) fn legacy_store_present() -> bool {
     legacy_store_present_from(xdg_data_home().as_deref())
 }
 
+/// eframe persistence file for channel-scoped instances (experimental
+/// launcher, test profiles). Channel-scoped instances keep their whole UI and
+/// panel state in this file so it survives worktree, version and kernel
+/// backend changes and stays isolated between instances (academic /
+/// experimental / tests) — keyed by the stable channel name, never by the
+/// config directory or the XDG data home of the launching process.
+///
+/// The academic install (default channel) returns `None` and keeps eframe's
+/// default per-app-id storage untouched. Tests override the state dir with
+/// `AXIALCAD_MCP_STATE_DIR`, which also makes this file ephemeral.
+pub(crate) fn eframe_storage_path() -> Option<PathBuf> {
+    eframe_storage_path_from(state_dir().as_deref(), &channel())
+}
+
+fn eframe_storage_path_from(state_dir: Option<&Path>, channel: &str) -> Option<PathBuf> {
+    if channel == DEFAULT_CHANNEL {
+        return None;
+    }
+    state_dir.map(|dir| dir.join("eframe.app.ron"))
+}
+
+/// One-time migration source: the eframe storage of the *default* app id,
+/// shared by every instance before channel-scoped storage existed. Returns
+/// the parsed MCP panel settings JSON when that legacy RON file holds them.
+/// Read-only: the legacy file is never modified or deleted.
+pub(crate) fn legacy_panel_settings(settings_key: &str, app_id: &str) -> Option<serde_json::Value> {
+    let dir = eframe::storage_dir(app_id)?;
+    let raw = std::fs::read_to_string(dir.join("app.ron")).ok()?;
+    let inner = extract_ron_map_string(&raw, settings_key)?;
+    serde_json::from_str(&inner).ok()
+}
+
+/// Extracts the string value of `key` from an eframe `FileStorage` RON map
+/// (`{ "key": "value", ... }`, trailing commas allowed). Tolerant scanner:
+/// locates the unescaped quoted key, then decodes the RON string literal that
+/// follows (handles `\"` `\\` `\/` `\n` `\r` `\t` `\b` `\f`, `\u{...}` and
+/// `\uXXXX` escapes). Returns `None` on any malformed input — migration is
+/// best-effort and never fatal.
+fn extract_ron_map_string(raw: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let mut search_from = 0usize;
+    while let Some(pos) = raw.get(search_from..)?.find(&needle) {
+        let key_start = search_from + pos;
+        // A key preceded by a backslash is inside another string value.
+        if key_start > 0 && raw.as_bytes()[key_start - 1] == b'\\' {
+            search_from = key_start + needle.len();
+            continue;
+        }
+        let bytes = raw.as_bytes();
+        let mut i = key_start + needle.len();
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b':' {
+            search_from = key_start + needle.len();
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'"' {
+            search_from = key_start + needle.len();
+            continue;
+        }
+        // Decode the string literal that starts at i + 1.
+        let mut out = String::new();
+        let mut chars = raw.get(i + 1..)?.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return Some(out),
+                '\\' => match chars.next()? {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'b' => out.push('\u{8}'),
+                    'f' => out.push('\u{c}'),
+                    'u' => {
+                        let hex: String = if chars.peek() == Some(&'{') {
+                            chars.next();
+                            let mut h = String::new();
+                            loop {
+                                match chars.next()? {
+                                    '}' => break,
+                                    c if c.is_ascii_hexdigit() => h.push(c),
+                                    _ => return None,
+                                }
+                            }
+                            h
+                        } else {
+                            let mut h = String::new();
+                            for _ in 0..4 {
+                                let c = chars.next()?;
+                                if !c.is_ascii_hexdigit() {
+                                    return None;
+                                }
+                                h.push(c);
+                            }
+                            h
+                        };
+                        let code = u32::from_str_radix(&hex, 16).ok()?;
+                        out.push(char::from_u32(code)?);
+                    }
+                    other => out.push(other),
+                },
+                _ => out.push(c),
+            }
+        }
+        return None;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +294,46 @@ mod tests {
         assert!(!legacy_store_present_from(Some(&root)));
         assert!(!legacy_store_present_from(None));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn eframe_storage_is_channel_scoped_and_academic_keeps_the_default() {
+        let dir = Path::new("/xdg/data/axialcad-mcp/experimental");
+        assert_eq!(eframe_storage_path_from(Some(dir), "experimental"), Some(dir.join("eframe.app.ron")));
+        assert_eq!(eframe_storage_path_from(Some(dir), "experimental-test"), Some(dir.join("eframe.app.ron")));
+        // The academic install keeps eframe's default per-app-id storage.
+        assert_eq!(eframe_storage_path_from(Some(dir), "academic"), None);
+        assert_eq!(eframe_storage_path_from(None, "experimental"), None);
+    }
+
+    #[test]
+    fn ron_map_string_extraction_handles_eframe_file_storage_format() {
+        // Mirrors eframe FileStorage output: RON map, trailing commas, and the
+        // panel settings as an escaped JSON string inside a RON string.
+        let inner = "{\"oauth_client_id\":\"abc123\",\"remember_oauth_secret\":true}";
+        let escaped = inner.replace('\\', "\\\\").replace('"', "\\\"");
+        let raw = format!(
+            "{{\n    \"cadcraft.profile\": \"plain-profile\",\n    \"axialcad-native-mcp\": \"{escaped}\",\n    \"cadcraft.prefs\": \"theme-dark\",\n}}"
+        );
+        let extracted = extract_ron_map_string(&raw, "axialcad-native-mcp").expect("extract");
+        let cfg: serde_json::Value = serde_json::from_str(&extracted).expect("inner JSON");
+        assert_eq!(cfg["oauth_client_id"], "abc123");
+        assert_eq!(cfg["remember_oauth_secret"], true);
+        // Other keys are not confused with the target key.
+        assert_eq!(extract_ron_map_string(&raw, "cadcraft.prefs").as_deref(), Some("theme-dark"));
+        assert_eq!(extract_ron_map_string(&raw, "missing-key"), None);
+    }
+
+    #[test]
+    fn ron_map_string_extraction_rejects_malformed_input() {
+        assert_eq!(extract_ron_map_string("", "k"), None);
+        assert_eq!(extract_ron_map_string("{\"k\": 42}", "k"), None);
+        assert_eq!(extract_ron_map_string("{\"k\": \"unterminated}", "k"), None);
+        assert_eq!(extract_ron_map_string("{\"k\": \"bad \\uZZZ escape\"}", "k"), None);
+        // An escaped occurrence inside another value is not a key.
+        assert_eq!(extract_ron_map_string("{\"a\": \"say \\\"k\\\" loudly\"}", "k"), None);
+        // Unicode escapes in both RON and JSON forms.
+        assert_eq!(extract_ron_map_string("{\"k\": \"a\\u{62}c\"}", "k").as_deref(), Some("abc"));
+        assert_eq!(extract_ron_map_string("{\"k\": \"a\\u0062c\"}", "k").as_deref(), Some("abc"));
     }
 }

@@ -3,33 +3,44 @@
 # docs/adr/0002-occt-kernel.md). Runs the experimental binary with the OCCT
 # backend (isolated helper process) selected automatically.
 #
-# Three strictly separate profiles:
-#   1. Academic install   — the installed academic version; this script never touches it.
-#   2. Experimental user  — $HERE/.profile-experimental (persistent: your preferences,
-#                           recent files and panel choices survive restarts and reboots).
-#   3. Automated tests    — ephemeral; launch with AXIALCAD_EXP_PROFILE=/tmp/axialcad-test-profile
-#                           (or any throwaway dir) so tests never reuse or modify your
-#                           experimental preferences.
+# Three strictly separate instances, keyed by the MCP channel name — the
+# stable identity that keys ALL persistent per-instance state:
+#   1. Academic install   — no channel override; the app keeps eframe's default
+#                           storage and the "academic" channel. Never touched here.
+#   2. Experimental user  — channel "experimental" (default profile
+#                           $HERE/.profile-experimental). UI/panel preferences
+#                           (eframe storage), Secret Service profile and
+#                           OAuth/MCP state all live under this channel, so they
+#                           survive restarts, worktree changes, version updates
+#                           and kernel backend switches — including the existing
+#                           ChatGPT client registration.
+#   3. Automated tests    — launch with AXIALCAD_EXP_PROFILE=/tmp/... (any
+#                           throwaway dir). The channel defaults to
+#                           "experimental-test", so tests get their own eframe
+#                           storage, Secret Service profile and state dir and
+#                           never read or modify your experimental credentials
+#                           or preferences. Override AXIALCAD_MCP_CHANNEL (and
+#                           optionally AXIALCAD_MCP_STATE_DIR) to opt in to
+#                           sharing or to fully ephemeral state.
 #
-# Profile isolation:
-#   - AXIALCAD_CONFIG_DIR  → $PROFILE/config (settings, logs, recent files, autosave).
-#   - XDG_DATA_HOME        → $PROFILE/data (eframe preference storage; without this,
-#                            prefs leak into the shared ~/.local/share/axialcad and
-#                            profiles contaminate each other).
+# What this script sets:
+#   - AXIALCAD_CONFIG_DIR  → $PROFILE/config (logs, recent files, autosave).
+#   - AXIALCAD_MCP_CHANNEL → instance identity (see above). The app derives its
+#                           eframe persistence file from the channel state dir;
+#                           on first run of a channel it migrates the OAuth
+#                           panel configuration from the legacy shared storage.
+#   - AXIALCAD_KERNEL=occt and AXIALCAD_OCCT_HELPER (no silent fallback: if the
+#                           helper fails, operations error loudly and
+#                           query.kernel reports it).
 #
-# OAuth/MCP credentials are NOT tied to the profile dir: the channel state is pinned
-# to the persistent per-user location ($HOME/.local/share/axialcad-mcp/<channel>,
-# override with AXIALCAD_MCP_STATE_DIR) and the Secret Service profile
-# "axialcad-mcp:<channel>", so the existing ChatGPT client registration survives
-# binary updates, worktree changes and profile wipes. Automated tests must override
-# AXIALCAD_MCP_STATE_DIR with an ephemeral absolute dir so they never reuse or
-# modify your experimental credentials.
-#
-# Kernel selection:
-#   - AXIALCAD_KERNEL=occt (default here; override with AXIALCAD_KERNEL=truck to
-#     run the reference backend) and AXIALCAD_OCCT_HELPER points at the helper
-#     binary. There is NO silent fallback: if the helper fails, operations error
-#     loudly and query.kernel reports it.
+# What this script deliberately does NOT set:
+#   - XDG_DATA_HOME. Overriding it moved eframe storage AND the OAuth bridge
+#     sidecar's FastMCP client store AND the legacy-store detection to the
+#     profile dir (regression fixed in 43574bb follow-up). The app isolates
+#     storage via the channel instead.
+#   - AXIALCAD_MCP_STATE_DIR. Default resolution ($XDG_DATA_HOME or
+#     ~/.local/share, then axialcad-mcp/<channel>) is where the signing key and
+#     the FastMCP client store already live; tests override it themselves.
 #
 # Usage: ./launch-experimental.sh [extra app args...]
 # Env overrides: AXIALCAD_EXP_BIN, AXIALCAD_EXP_PROFILE, AXIALCAD_EXP_PORT,
@@ -39,14 +50,21 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN="${AXIALCAD_EXP_BIN:-$HERE/bin/cadcraft-experimental}"
-PROFILE="${AXIALCAD_EXP_PROFILE:-$HERE/.profile-experimental}"
 PORT="${AXIALCAD_EXP_PORT:-7789}"
-CHANNEL="${AXIALCAD_MCP_CHANNEL:-experimental}"
 KERNEL="${AXIALCAD_KERNEL:-occt}"
 OCCT_ROOT="${AXIALCAD_OCCT_ROOT:-/home/zorupo/Documentos/occt-sandbox/root/usr}"
 HELPER="${AXIALCAD_OCCT_HELPER:-$HERE/geom/occt-helper/occt-helper}"
-# Persistent OAuth/MCP channel state (NOT inside the profile, NOT inside XDG_DATA_HOME).
-MCP_STATE="${AXIALCAD_MCP_STATE_DIR:-$HOME/.local/share/axialcad-mcp/$CHANNEL}"
+
+if [[ -n "${AXIALCAD_EXP_PROFILE+x}" ]]; then
+    # Explicit profile (automated tests / throwaway): isolated channel so eframe
+    # storage, Secret Service profile and channel state never mix with the
+    # user's experimental instance.
+    PROFILE="$AXIALCAD_EXP_PROFILE"
+    CHANNEL="${AXIALCAD_MCP_CHANNEL:-experimental-test}"
+else
+    PROFILE="$HERE/.profile-experimental"
+    CHANNEL="${AXIALCAD_MCP_CHANNEL:-experimental}"
+fi
 
 if [[ ! -x "$BIN" ]]; then
     echo "experimental binary not found at $BIN" >&2
@@ -59,18 +77,15 @@ if [[ "$KERNEL" == "occt" && ! -x "$HELPER" ]]; then
     exit 1
 fi
 
-mkdir -p "$PROFILE/config" "$PROFILE/data"
+mkdir -p "$PROFILE/config"
 export AXIALCAD_CONFIG_DIR="$PROFILE/config"
-export XDG_DATA_HOME="$PROFILE/data"
 export AXIALCAD_MCP_CHANNEL="$CHANNEL"
-export AXIALCAD_MCP_STATE_DIR="$MCP_STATE"
 export AXIALCAD_KERNEL="$KERNEL"
 export AXIALCAD_OCCT_HELPER="$HELPER"
 # Fallback library path for the helper (its RPATH already points at OCCT_ROOT/lib).
 export LD_LIBRARY_PATH="$OCCT_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-echo "axialCAD experimental (kernel: $KERNEL) — isolated profile: $PROFILE"
+echo "axialCAD experimental (kernel: $KERNEL, channel: $CHANNEL) — profile: $PROFILE"
 echo "OCCT helper: $HELPER"
-echo "MCP/OAuth channel: $CHANNEL (state: $MCP_STATE)"
 echo "control channel: 127.0.0.1:$PORT (JSON lines; see docs/control-protocol.md)"
 exec "$BIN" --sample --control "$PORT" "$@"

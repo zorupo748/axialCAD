@@ -177,6 +177,7 @@ fn run_credential_job(runner: &CredentialRunner, action: Action, profiles: &[Str
 impl Panel {
     pub(crate) fn load(storage: Option<&dyn eframe::Storage>, tx: SyncSender<ControlRequest>, wake: ControlWake) -> Self {
         Self::load_with(
+            Self::migrated_panel_config(storage),
             storage,
             tx,
             wake,
@@ -189,7 +190,44 @@ impl Panel {
         )
     }
 
+    /// One-time migration of the MCP panel configuration (OAuth client id,
+    /// bridge flags, ports, allowed user) from the legacy shared eframe
+    /// storage.
+    ///
+    /// Channel-scoped instances keep their eframe storage in the channel state
+    /// dir; on the first run that file does not exist yet, while the
+    /// registration created by earlier versions lives in the default app-id
+    /// storage that all instances used to share. Migration runs only while the
+    /// instance storage file does not exist and only when the legacy config
+    /// holds an OAuth client id that the current config lacks. After the first
+    /// save the instance file exists and the legacy storage is never consulted
+    /// again, so deliberately cleared credentials stay cleared. Best-effort
+    /// and read-only: any failure falls back to the current config unchanged,
+    /// and the legacy file is never modified.
+    fn migrated_panel_config(storage: Option<&dyn eframe::Storage>) -> Option<Value> {
+        let instance_file_missing = crate::mcp_state::eframe_storage_path().is_some_and(|path| !path.exists());
+        if !instance_file_missing {
+            return None;
+        }
+        let current = storage.and_then(|s| s.get_string(SETTINGS)).and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+        let current_has_client =
+            current.as_ref().and_then(|cfg| cfg.get("oauth_client_id")).and_then(Value::as_str).is_some_and(|id| !id.trim().is_empty());
+        Self::migration_candidate(current_has_client, crate::mcp_state::legacy_panel_settings(SETTINGS, crate::APP_ID))
+    }
+
+    /// Pure decision core of [`migrated_panel_config`]: migrate only when the
+    /// current config has no OAuth client id and the legacy config has one.
+    /// Once the instance storage exists, `migrated_panel_config` never runs,
+    /// so credentials the user deliberately cleared are never resurrected.
+    fn migration_candidate(current_has_client_id: bool, legacy: Option<Value>) -> Option<Value> {
+        if current_has_client_id {
+            return None;
+        }
+        legacy.filter(|cfg| cfg.get("oauth_client_id").and_then(Value::as_str).is_some_and(|id| !id.trim().is_empty()))
+    }
+
     fn load_with(
+        config_override: Option<Value>,
         storage: Option<&dyn eframe::Storage>,
         tx: SyncSender<ControlRequest>,
         wake: ControlWake,
@@ -200,7 +238,8 @@ impl Panel {
         oauth_adopt_legacy_key: bool,
         credential_runner: CredentialRunner,
     ) -> Self {
-        let config: Value = storage.and_then(|s| s.get_string(SETTINGS)).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+        let config: Value = config_override
+            .unwrap_or_else(|| storage.and_then(|s| s.get_string(SETTINGS)).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default());
         let flag = |name| config.get(name).and_then(Value::as_bool).unwrap_or(false);
         let permission = Arc::new(AtomicBool::new(false));
         let export_directory = config.get("export_directory").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -1630,6 +1669,22 @@ fn probe(port: u16, token: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn oauth_migration_candidate_only_when_current_lacks_client_id() {
+        let with_id = || json!({"oauth_client_id": "abc123", "remember_oauth_secret": true});
+        let without_id = || json!({"oauth_client_id": "", "enabled": true});
+        // Current config already has a client id: never migrate over it.
+        assert!(Panel::migration_candidate(true, Some(with_id())).is_none());
+        // No legacy config: nothing to migrate.
+        assert!(Panel::migration_candidate(false, None).is_none());
+        // Legacy config without a client id: nothing valuable to migrate.
+        assert!(Panel::migration_candidate(false, Some(without_id())).is_none());
+        // Legacy with a client id and current without one: migrate.
+        let migrated = Panel::migration_candidate(false, Some(with_id())).expect("migrate");
+        assert_eq!(migrated["oauth_client_id"], "abc123");
+        assert_eq!(migrated["remember_oauth_secret"], true);
+    }
+
     fn execute(command: &str, params: Value) -> Value {
         json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
             "name":"execute","arguments":{"command":command,"params":params,"operationId":"unique-operation-1"}
@@ -1789,7 +1844,7 @@ mod tests {
                 let _ = guard.send(());
             }
         });
-        let panel = Panel::load_with(storage, tx, wake, secret_service, profile.into(), legacy_profile.into(), None, false, runner);
+        let panel = Panel::load_with(None, storage, tx, wake, secret_service, profile.into(), legacy_profile.into(), None, false, runner);
         (panel, rx, wake_rx)
     }
 

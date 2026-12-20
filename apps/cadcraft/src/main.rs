@@ -527,6 +527,15 @@ fn main() -> eframe::Result {
             .with_titlebar_shown(false)
             .with_title_shown(false)
             .with_app_id(APP_ID),
+        // Channel-scoped instances (experimental launcher, test profiles) keep
+        // their eframe storage in the channel state dir: stable across
+        // worktree, version and kernel backend changes, and isolated between
+        // instances. The academic install (default channel) gets `None` and
+        // keeps eframe's default per-app-id storage untouched. Never override
+        // XDG_DATA_HOME for this: the OAuth bridge sidecar and the FastMCP
+        // client store inherit the process environment and must keep seeing
+        // the user's real data home.
+        persistence_path: mcp_state::eframe_storage_path(),
         persist_window: false,
         // A stencil buffer clips the contents of clipped layout viewports on the GPU;
         // a 24-bit depth buffer enables hardware depth testing for 3D geometry.
