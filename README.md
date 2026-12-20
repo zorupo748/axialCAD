@@ -57,6 +57,19 @@
   </tr>
 </table>
 
+### Workspaces
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/workspace-2d-drafting.png" alt="axialCAD in the 2D Drafting workspace: the apartment plan with hatched walls, dimensions and a room schedule table, the 2D ribbon with Draw, Modify, Annotation, Layers, Block, Properties and Utilities panels, and the 2D Drafting badge in the top-right corner"></td>
+    <td width="50%"><img src="docs/images/workspace-3d-modeling.png" alt="axialCAD in the 3D Modeling workspace: a unioned base, pedestal and horizontal cylinder rendered Shaded with Edges in SW Isometric view, the 3D ribbon with Primitives, Solid, Boolean, Modify and Navigate panels, the Model Browser listing the 3D solids, and the compact colour-coded operation history bar at the bottom"></td>
+  </tr>
+  <tr>
+    <td><sub><b>2D Drafting</b>: the classic drafting ribbon (Draw, Modify, Annotation, Layers, Block, Properties, Utilities) with the full 2D command set.</sub></td>
+    <td><sub><b>3D Modeling</b>: solids ribbon (primitives, extrude, booleans), the Model Browser and the interactive operation history; per-workspace visual styles (2D Wireframe, Shaded, Shaded with Edges) are remembered per workspace.</sub></td>
+  </tr>
+</table>
+
 ## Why axialCAD
 
 - **The workflow you know.** Type `L`, click two points, type `@5<45`, press Enter. The command
@@ -91,9 +104,27 @@ numbers):
 | Files | DXF read (R12–2018, ASCII and binary) and write (R2000), including dimension styles, associativity, tables and constraints; DWG read (via the acadrust library) and write (R2000); PDF plotting, SVG and PNG export. Entities axialCAD doesn't model yet are not kept on save: see [file-format parity](docs/file-format-parity.md) |
 | Layouts & plotting | Paper-space layouts, viewports (scale, lock, per-viewport layer freeze), MSPACE/PSPACE through viewports, page setups, PLOT and EXPORTPDF |
 | Parametric | Geometric and dimensional constraints, AUTOCONSTRAIN, PARAMETERS with expressions, conflict detection; constraints re-solve after every edit |
-| Grips | Hot grips with Space to cycle Stretch, Move, Rotate, Scale and Mirror |
+| Grips | Hot grips with Space to cycle Stretch, Move, Rotate, Scale and Mirror; grip MOVE keeps the full 3D delta and tracking guides are built from the real 3D base point at any elevation, under any UCS |
+| Workspaces | 2D Drafting and 3D Modeling workspaces, each with its own ribbon; panel visibility and visual style (2D Wireframe, Shaded, Shaded with Edges) are remembered per workspace, and the 2D space stays free of 3D panels |
+| 3D solids | Box, cylinder, sphere and extruded profiles; UNION, SUBTRACT and INTERSECT booleans robust on curved, tangent and coincident faces; solid translate/rotate/scale/mirror; analytical volume and bounding-box queries; STL export |
+| Model Browser | Collapsible, virtualized object browser grouped by type, by layer or by custom folders, with locate and select; object names and folder organization persist in DXF/DWG (CADCRAFT xdata) |
+| Operation history | Compact, family-colour-coded history chips (drawing, edit, solids, booleans, organization; failed and undone states stay distinct); clicking a chip opens a dropdown anchored to it with the operation's real geometric parameters and Previous/Next state actions driven by the engine's real undo/redo, with redo-branch loss warnings |
 | Interface languages | English, Ukrainian (Українська), Brazilian Portuguese (Português (Brasil)), German (Deutsch), Spanish (Español), Czech (Čeština), Russian (Русский), French (Français), Simplified Chinese (简体中文, with an installed CJK font), Italian (Italiano), Korean (한국어, with an installed Hangul font), Swedish (Svenska), Arabic (العربية, with an installed Arabic font), Hungarian (Magyar) and Turkish (Türkçe), live switching and a remembered Auto/system-language choice; [details](docs/localization.md) |
 | Automation | MCP server, JSON control channel, `cadcraft-cli` (info, convert, run, commands, mcp) |
+
+## What's new since v0.12.0-preview.2
+
+The last published pre-release was [v0.12.0-preview.2](https://github.com/zorupo748/axialCAD/releases/tag/v0.12.0-preview.2). The consolidated candidate adds, on top of it:
+
+- **2D/3D workspaces.** Separate 2D Drafting and 3D Modeling workspaces with per-workspace ribbons, panel layouts and visual styles; the workspace selector lives in the status bar and switches with `ui.workspace.switch`.
+- **3D solid modeling.** A B-Rep kernel with box/cylinder/sphere primitives, profile extrusion, UNION/SUBTRACT/INTERSECT booleans, solid rotate/scale/mirror/translate, analytical metrics (volume, bounding box) and STL export — including robust booleans on curved, tangent and seam-coincident faces (BUG-006: a base+pedestal+horizontal-cylinder union that previously failed with «non-transversal intersection» now returns the correct volume, 160831 vs 160838.37 theoretical, 0.005% error).
+- **Model Browser.** A hybrid object browser (by type, by layer, custom folders) with rename, visibility, locate and select; object names and folders persist in DXF/DWG through CADCRAFT xdata.
+- **Interactive operation history.** A virtualized, compact, family-colour-coded history bar; each chip opens a dropdown anchored to it with real geometric parameters (endpoints, radii, displacement vectors, angles…) and Previous/Next state navigation backed by the engine's real undo/redo, including redo-branch preservation and loss warnings. Grip edits are classified by the geometric action actually performed (rigid translation → «Move», radius edit → «Change radius», vertex edits → «Stretch»).
+- **Spatial drafting fixes (BUG-005).** Tracking guides (OTRACK, PAR, EXT, POLAR) are built from the real 3D base point and follow it at any elevation — positive, negative, under world or custom/vertical/tilted UCS — instead of being projected onto Z=0; grip MOVE keeps the full 3D displacement delta. Cursor, guide, preview, dynamic input and stored coordinates stay coherent.
+- **3D/UCS drafting breadth.** Point3 input and elevation preservation across LINE, PLINE, CIRCLE, ARC, ELLIPSE, SPLINE, POLYGON, POINT, RAY, XLINE and the modify commands (MOVE, COPY, ROTATE, SCALE, MIRROR, STRETCH, OFFSET, FILLET, CHAMFER, TRIM, EXTEND…), analytical 3D OSNAP intersections for circles/arcs/ellipses/lines (BUG-004), and spatial TRIM/EXTEND projection.
+- **OAuth/MCP credential persistence.** OAuth client registrations, secrets and signing keys now live in per-channel persistent storage (Secret Service profile `axialcad-mcp:<channel>` plus `$XDG_DATA_HOME/axialcad-mcp/<channel>/oauth/`, directory 0700, files 0600, atomic writes) instead of per-version profile directories: register the client once and keep the connection across restarts, updates and worktree changes. A silent `secret-tool` exit 1 is treated as a credential miss, not an error (14e7399).
+- **Start page catalog.** Persistent drawing catalog with virtual folders, favorites, search and drag-and-drop, plus the optional 7-step MCP connection tutorial.
+- **Robustness.** Native file dialogs run asynchronously off the UI thread (BUG-001), previews use effective layer/entity colours (BUG-003), and the corrections from `development/next` are integrated.
 
 ## Quick start
 
@@ -261,20 +292,33 @@ A change to the system setting is picked up while axialCAD runs, within a few se
 
 Drafting feedback is not an animation effect and stays as it is: rubber bands and previews, snap markers, the pause that acquires an object snap tracking point, the text cursor's blink, the spinner shown while a drawing opens, and pan and zoom, which follow the pointer and the wheel directly.
 
+## Known limitations
+
+Honest inventory of the defects and limits known at this consolidation (see also [docs/gaps.md](docs/gaps.md) for the full parity work list):
+
+- **Profile isolation is partial.** `CADCRAFT_CONFIG_DIR` redirects the log and `workspace.json`, but eframe's own storage (interface preferences, recent-files list, start-page catalog) lives in the XDG data directory (`~/.local/share/ai.storyteller.cadcraft/`) and is **not** redirected by it. Launchers that promise full profile isolation must also set `XDG_DATA_HOME`. The OAuth/MCP channel state *is* fully isolated per `AXIALCAD_MCP_CHANNEL`.
+- **Two pre-existing boolean limits** (fail on the base too, kept as `#[ignore]` regression tests): subtracting a tool fully contained inside the target returns an empty solid, and a bore whose axis crosses the axis of a previously curved face can still report «non-transversal». Neither is caused by the BUG-006 fixes.
+- **Boolean performance.** Input solids fragmented into many coplanar facets make booleans O(faces₀×faces₁): a counterbore subtract takes ~3 s. Merging coplanar facets in the box fast-path is pending.
+- **History chips ellipsize long labels** (e.g. «Union Soli…») at the fixed compact width; the full name and all details are in the chip tooltip and dropdown.
+- **Two interface strings fall back to English** in non-Spanish catalogs (Model Browser title, touch hint) until community translations are added; `cargo xtask i18n` lists all gaps.
+- **3D scope limits:** `INT` 3D covers segment-segment intersections (curve-curve 3D intersections and deferred PER/TAN remain 2D); `Spline` is planar in `cadcraft_geom`; the orbit camera is orthographic (no perspective).
+- **External OAuth tunnel** is an unverified opt-in prototype, not a production ChatGPT connection; the local MCP path is the validated one.
+- **Windows and macOS** builds exist in the architecture but packaging, runtime validation and signing are pending; only Linux (x86_64) is validated.
+
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md) for the stage, measured parity and the estimate of remaining work, and [docs/gaps.md](docs/gaps.md) for everything still missing.
 
 ## Downloads and Distribution
 
-axialCAD is currently in active development. The first preliminary pre-release for Linux (x86_64) is available at [v0.12.0-preview.1](https://github.com/zorupo748/axialCAD/releases/tag/v0.12.0-preview.1) (`axialcad-0.12.0-preview.1-linux-x86_64.tar.gz`). `preview.1` is the public release identifier, while packaged executables retain their internal `0.12.0` version metadata.
+axialCAD is currently in active development. The latest published pre-release for Linux (x86_64) is [v0.12.0-preview.2](https://github.com/zorupo748/axialCAD/releases/tag/v0.12.0-preview.2); the first was [v0.12.0-preview.1](https://github.com/zorupo748/axialCAD/releases/tag/v0.12.0-preview.1) (`axialcad-0.12.0-preview.1-linux-x86_64.tar.gz`). `preview.N` is the public release identifier, while packaged executables retain their internal `0.12.0` version metadata. A consolidated candidate with the features listed in [What's new](#whats-new-since-v0120-preview2) is in preparation; packaging (tar.gz, AppImage, SHA-256 sums, install/verify scripts) lives in [packaging/linux](packaging/linux/) and is documented in [docs/packaging-linux.md](docs/packaging-linux.md). Public packages never contain credentials, personal profiles, tokens or user data, and updating never deletes configurations, drawings or OAuth credentials.
 
 ### MCP (Local, OAuth Bridge, OpenAI Tunnel, and Connection Tutorial)
 
 Open **Tools ▸ MCP…** to configure Model Context Protocol access for AI clients:
 
 - **Local MCP:** listens only on local loopback (`http://127.0.0.1:<port>/mcp`, Streamable HTTP) with an explicit `Authorization: Bearer <pairing-key>` token. Read-only inspection is the default; drawing edits and destructive operations remain opt-in.
-- **OAuth bridge (opt-in):** supervises a local OAuth bridge process that forwards authenticated external OAuth requests to the active local MCP endpoint using a fresh session pairing key. It stays off by default and keeps secrets out of public settings and diagnostics. Live external OAuth client validation is pending.
+- **OAuth bridge (opt-in):** supervises a local OAuth bridge process that forwards authenticated external OAuth requests to the active local MCP endpoint using a fresh session pairing key. It stays off by default and keeps secrets out of public settings and diagnostics. Live external OAuth client validation is pending. **Credentials persist across updates:** client registrations, secrets and JWT signing keys are stored per channel in the system Secret Service (profile `axialcad-mcp:<channel>`) and in `$XDG_DATA_HOME/axialcad-mcp/<channel>/oauth/` (directory 0700, files 0600, atomic writes), independent of the binary, worktree or profile directory — so an authorized client keeps working after restarting or updating axialCAD. Set `AXIALCAD_MCP_CHANNEL` to isolate channels (e.g. `experimental` vs `academic`); credentials are never copied across channels automatically.
 - **OpenAI tunnel (experimental):** manages a tunnel client profile referencing Secret Service credentials without storing secrets in plain config files.
 - **Connection tutorial:** an optional 7-step guided setup inside **Tools ▸ MCP…** (reopenable via **Connection tutorial**). Only `tutorial_welcome_seen` and `tutorial_completed` are persisted; the pairing key remains hidden until explicitly revealed or copied.
 

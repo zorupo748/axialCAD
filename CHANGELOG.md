@@ -1,31 +1,44 @@
 # Changelog axialCAD
 
-## [Unreleased]
+## [Unreleased] — candidata consolidada `candidate/next-release`
+
+Rama que reúne todo lo desarrollado desde la última publicación (`v0.12.0-preview.2`): separación de workspaces 2D/3D, modelado de sólidos, navegador de objetos, historial interactivo, correcciones BUG-001/003/004/005/006, persistencia OAuth/MCP y las correcciones de `development/next`.
 
 ### Añadido
 
-- Transformaciones de sólidos 3D: rotación, escalado uniforme positivo y espejado plano.
-- Métricas para sólidos transformados, mejoras de visualización 3D con sombreado y profundidad, orificios pasantes coplanares y mayor seguridad transaccional en operaciones booleanas.
-- Supervisión de un proceso local de puente OAuth para MCP y panel MCP unificado.
-- Tutorial MCP opcional de siete pasos, con clave de emparejamiento oculta por defecto y preferencias persistentes.
-- Catálogo persistente de dibujos con carpetas virtuales, vistas de favoritos y sin carpeta, búsqueda, selección múltiple y arrastrar y soltar.
-- Captura y seguimiento 3D ampliados para objetos con coordenada Z distinta de cero, conservando XYZ en las capturas NOD y los comandos ID/DIST.
-- Pestaña «Modelado 3D» en la cinta para las primitivas, extrusiones, barridos y operaciones booleanas; se retira «Conjuntos de herramientas» y sus controles laterales.
+- **Workspaces 2D/3D**: workspaces «2D Drafting» y «3D Modeling» con cinta propia por workspace, selector en la barra de estado (`ui.workspace.switch/cycle`) y estilos visuales por workspace (2D Wireframe, Shaded, Shaded with Edges) persistidos por workspace; el espacio 2D queda libre de paneles 3D.
+- **Modelado de sólidos 3D**: kernel B-Rep con primitivas (caja, cilindro, esfera), extrusión de perfiles, booleanas UNION/SUSTRAER/INTERSECAR, transformaciones de sólidos (trasladar, rotar, escalar uniforme positivo, espejar plano), métricas analíticas (volumen, caja envolvente) y exportación STL.
+- **Navegador de objetos (Model Browser)**: panel plegable y virtualizado con organización híbrida por tipo, por capa y carpetas personalizadas; renombrado, visibilidad, localizar y seleccionar; nombres y carpetas persistidos en DXF/DWG mediante xdata CADCRAFT.
+- **Historial de operaciones interactivo**: barra inferior virtualizada con chips compactos coloreados por familia (dibujo, edición, sólidos, booleanas, organización; fallidas y deshechas distinguibles); desplegable anclado al chip con parámetros geométricos reales y acciones Estado anterior/Estado posterior/Localizar/Seleccionar sobre el Undo/Redo real del motor, con preservación y aviso de pérdida de la rama de redo; clasificación semántica de ediciones por pinzamiento según la acción geométrica ejecutada (traslación rígida → Desplazar, edición de radio → Cambiar radio, vértices → Estirar).
+- **Persistencia de credenciales OAuth/MCP** entre versiones, worktrees y reinicios: registro de cliente, secretos y claves de firma en almacenamiento persistente por canal (perfil Secret Service `axialcad-mcp:<canal>` y `$XDG_DATA_HOME/axialcad-mcp/<canal>/oauth/`, directorio 0700, archivos 0600, escritura atómica); migración desde el namespace legacy sin destruirlo; aislamiento por `AXIALCAD_MCP_CHANNEL`.
+- **Catálogo persistente de dibujos** en la página de inicio con carpetas virtuales, favoritos, búsqueda, selección múltiple y arrastrar y soltar; tutorial MCP opcional de siete pasos.
+- **Captura y seguimiento 3D ampliados**: coordenadas XYZ conservadas en capturas y comandos ID/DIST/POINT con Z distinta de cero, bajo UCS mundo o personalizado.
+- Supervisión de un proceso local de puente OAuth para MCP y panel MCP unificado; packs de comandos revisados del MCP nativo.
 
 ### Cambiado
 
-- Mejoras en la validación de sólidos, transformaciones, mallas y el arranque/pruebas del puente MCP.
 - La escala uniforme 3D se aplica en X, Y y Z respecto al punto base, también durante la vista previa interactiva.
-- Se conserva el acceso a las herramientas de modelado desde la cinta sin depender del panel heredado.
+- Las herramientas de modelado se acceden desde la cinta del workspace sin depender del panel heredado; se retira «Conjuntos de herramientas».
+- Diálogos nativos de archivos/carpetas asíncronos, fuera del hilo de UI (BUG-001).
 
 ### Corregido
 
-- El símbolo de Point mantiene su centro en la proyección de su XYZ; el círculo y la cruz conservan la orientación visual especificada en la representación 3D.
-- El comando `SCALE` aplica la escala en Z; la corrección también se refleja en la vista previa.
-- Eliminado un auxiliar de pruebas sin uso que bloqueaba Clippy.
+- **BUG-006**: booleanas con superficies curvas robustas — uniones con costuras coincidentes, ajuste de curvas por longitud de arco, huecos anidados y costura de shells. La unión base+pedestal+cilindro horizontal que fallaba con «non-transversal intersection» ahora devuelve volumen 160831 (teórico 160838,37; error 0,005 %); el alojamiento ciego (counterbore) 131196,76 (teórico 131195,58).
+- **BUG-005**: las guías de seguimiento (OTRACK, PAR, EXT, POLAR) se construyen desde el punto base 3D real a cualquier altura (positiva, negativa, UCS vertical/inclinado/desplazado) en lugar de proyectarse sobre Z=0; el MOVE por pinzamiento conserva las tres componentes del desplazamiento (BUG-005-a); cursor, guía, vista previa, entrada dinámica y coordenadas almacenadas coherentes.
+- **BUG-004**: intersecciones OSNAP 3D analíticas para círculos, arcos, elipses y líneas.
+- **BUG-003**: las vistas previas usan el color efectivo de capa/entidad y el tinte de ejes UCS.
+- Preservación de elevación Z en LINE, PLINE, CIRCLE, ARC, ELLIPSE, SPLINE, POLYGON, POINT, RAY, XLINE y en MOVE, COPY, ROTATE, SCALE, MIRROR, STRETCH, OFFSET, FILLET, CHAMFER, JOIN, EXPLODE, TRIM y EXTEND; TRIM/EXTEND espacial con PROJMODE.
+- El comando `SCALE` aplica la escala en Z; el símbolo de Point mantiene su centro en la proyección de su XYZ.
+- i18n: el título del panel «Model Browser» y la ayuda táctil del canvas usan claves fuente en inglés (antes se mostraban en español en todos los idiomas); el texto español original se conserva en el catálogo `es`.
+- Correcciones de `development/next` integradas (plantillas sin fallback silencioso, `pack_workspace`, umbral ORTHO en cenit con histéresis, elipses especulares DXF/DWG, entre otras).
 
 ### Verificación y límites conocidos
 
-- Según los registros guardados de la candidata previa, `fmt`, Clippy, `layers`, `assets` y `wasm` terminaron correctamente; las pruebas integrales registraron fallos pendientes en consultas geométricas y proyección de puntos. Se volverán a ejecutar para esta consolidación y se informará su resultado por separado.
-- La aceptación visual del Point y la sesión OAuth externa requieren verificación interactiva; no se consideran demostradas por estas pruebas automatizadas.
-- `INT` 3D cubre intersecciones segmento-segmento; las intersecciones 3D curva-curva siguen limitadas. `Spline` sigue siendo planar en `cadcraft_geom`.
+- CI completa ejecutada sobre el SHA consolidado (resultado en el informe de preparación de release).
+- Limitaciones preexistentes de booleanas (fallan también en la base, cubiertas por tests `#[ignore]` documentados): sustraer una herramienta totalmente contenida devuelve vacío; un taladro cuyo eje corta el eje de una cara curva previa puede seguir dando «non-transversal».
+- Rendimiento de booleanas: sólidos de entrada fragmentados en muchas facetas coplanares → coste O(caras₀×caras₁); un counterbore tarda ~3 s. Pendiente fusionar facetas coplanares en el fast-path de caja.
+- El aislamiento de perfil vía `CADCRAFT_CONFIG_DIR` es parcial: el almacenamiento de eframe (preferencias, archivos recientes, catálogo) vive en el directorio de datos XDG y no se redirige con esa variable.
+- Los chips del historial elipsan etiquetas largas («Union Soli…»); el nombre completo está en el tooltip y el desplegable.
+- `INT` 3D cubre intersecciones segmento-segmento; las intersecciones 3D curva-curva siguen limitadas. `Spline` sigue siendo planar en `cadcraft_geom`. La cámara de órbita es ortográfica.
+- El túnel OAuth externo es un prototipo opt-in no verificado; el MCP local es la vía validada. La sesión OAuth externa real requiere verificación interactiva.
+- Windows y macOS: arquitectura implementada, empaquetado y validación de ejecución pendientes; solo Linux (x86_64) está validado.
