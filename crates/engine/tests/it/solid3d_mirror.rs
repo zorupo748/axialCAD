@@ -1011,13 +1011,13 @@ fn mirror_hostile_inputs_atomicity_and_b2_h04_control() {
     // while positive uniform similarity still works.
     let mut sol_kind = EntityKind::Solid3d(get_solid(&s, box_h));
     let sol_kind_orig = sol_kind.clone();
-    sol_kind.transform(&Mat3::mirror(Vec2::new(12.0, 0.0), Vec2::new(12.0, 10.0)));
+    sol_kind.transform(&Mat3::mirror(Vec2::new(12.0, 0.0), Vec2::new(12.0, 10.0)), cadcraft_geom::Vec3::Z);
     assert_eq!(sol_kind, sol_kind_orig, "EntityKind::transform must NOT silently reflect Solid3d (H04 policy)");
-    sol_kind.transform(&Mat3 { a: 1.0, b: 0.0, c: 0.5, d: 1.0, e: 0.0, f: 0.0 }); // shear
+    sol_kind.transform(&Mat3 { a: 1.0, b: 0.0, c: 0.5, d: 1.0, e: 0.0, f: 0.0 }, cadcraft_geom::Vec3::Z); // shear
     assert_eq!(sol_kind, sol_kind_orig, "EntityKind::transform must reject shear on Solid3d");
-    sol_kind.transform(&Mat3 { a: 2.0, b: 0.0, c: 0.0, d: 3.0, e: 0.0, f: 0.0 }); // non-uniform scale
+    sol_kind.transform(&Mat3 { a: 2.0, b: 0.0, c: 0.0, d: 3.0, e: 0.0, f: 0.0 }, cadcraft_geom::Vec3::Z); // non-uniform scale
     assert_eq!(sol_kind, sol_kind_orig, "EntityKind::transform must reject non-uniform scale on Solid3d");
-    sol_kind.transform(&Mat3::translate(Vec2::new(5.0, 0.0)));
+    sol_kind.transform(&Mat3::translate(Vec2::new(5.0, 0.0)), cadcraft_geom::Vec3::Z);
     assert_ne!(sol_kind, sol_kind_orig, "positive similarity translation still works on EntityKind::transform");
 
     // Regression (Codex review finding 1): short mirror line p1=(0,0) -> p2=(0, 1e-10) and long line

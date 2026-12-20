@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::spline::{basis, find_span, solve};
-use crate::{Mat3, Spline, Vec2};
+use crate::{Mat3, Spline, Vec3};
 
 /// How fit points are spaced in parameter space (the SPLINE `Knots` option).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,10 +69,10 @@ pub struct FitOptions {
     pub knots: KnotParam,
     /// Unit tangent direction at the first fit point; `None` lets the end follow the points.
     #[serde(default)]
-    pub start_tangent: Option<Vec2>,
+    pub start_tangent: Option<Vec3>,
     /// Unit tangent direction at the last fit point.
     #[serde(default)]
-    pub end_tangent: Option<Vec2>,
+    pub end_tangent: Option<Vec3>,
     /// Largest allowed distance between the curve and a fit point; 0 passes through them.
     #[serde(default)]
     pub tolerance: f64,
@@ -82,7 +82,7 @@ impl FitOptions {
     /// Normalised tangents (zero or non-finite directions dropped) and a finite, non-negative
     /// tolerance: what a spline stores.
     pub fn sanitized(self) -> FitOptions {
-        let dir = |t: Option<Vec2>| t.filter(|v| v.x.is_finite() && v.y.is_finite() && v.len() > 1e-12).map(Vec2::normalized);
+        let dir = |t: Option<Vec3>| t.filter(|v| v.x.is_finite() && v.y.is_finite() && v.len() > 1e-12).map(Vec3::normalized);
         FitOptions {
             knots: self.knots,
             start_tangent: dir(self.start_tangent),
@@ -107,7 +107,9 @@ impl Spline {
     /// control points. A fit point given twice in a row is a kink (SPLINEDIT Fit data Kink): the
     /// curve passes through it with a corner (a knot of full multiplicity) and the pieces on
     /// either side are fitted on their own.
-    pub fn fit_with(fit: &[Vec2], closed: bool, opts: FitOptions) -> Spline {
+    pub fn fit_with<P: Into<Vec3> + Copy>(fit: &[P], closed: bool, opts: FitOptions) -> Spline {
+        let fit: Vec<Vec3> = fit.iter().map(|p| (*p).into()).collect();
+        let fit = fit.as_slice();
         let opts = opts.sanitized();
         let kinked = if fit.len() <= MAX_KINK_POINTS { kinked_fit(fit, closed, opts) } else { None };
         let mut s = match kinked {
@@ -127,7 +129,7 @@ impl Spline {
     }
 
     /// Rebuild from new fit points with this spline's knot parametrisation, tangents and tolerance.
-    pub fn refit(&self, fit: &[Vec2], closed: bool) -> Spline {
+    pub fn refit<P: Into<Vec3> + Copy>(&self, fit: &[P], closed: bool) -> Spline {
         Spline::fit_with(fit, closed, self.fit_opts)
     }
 
@@ -191,12 +193,14 @@ impl Spline {
             .unwrap_or(KnotParam::Chord)
     }
 
-    /// Apply an affine map to the control and fit points and turn the end tangents with it.
+    /// Apply a planar affine map to the control and fit points (x/y transformed, z kept) and turn
+    /// the end tangents with it. A spatial spline moved by a planar transform keeps its
+    /// elevations; a full 3D transform is the entity layer's job.
     pub fn transform(&mut self, m: &Mat3) {
         for c in self.control.iter_mut().chain(self.fit.iter_mut()) {
-            *c = m.apply(*c);
+            *c = m.apply(c.xy()).to3(c.z);
         }
-        let turn = |t: Option<Vec2>| t.map(|v| m.apply_vec(v).normalized()).filter(|v| v.len() > 0.5);
+        let turn = |t: Option<Vec3>| t.map(|v| m.apply_vec(v.xy()).to3(v.z).normalized()).filter(|v| v.len() > 0.5);
         self.fit_opts.start_tangent = turn(self.fit_opts.start_tangent);
         self.fit_opts.end_tangent = turn(self.fit_opts.end_tangent);
     }
@@ -204,7 +208,7 @@ impl Spline {
 
 /// Normalised parameters of the fit points: `n` values for an open curve, `n + 1` for a closed
 /// one (the last is the return to the first point).
-pub(crate) fn params(pts: &[Vec2], kind: KnotParam, closed: bool) -> Vec<f64> {
+pub(crate) fn params(pts: &[Vec3], kind: KnotParam, closed: bool) -> Vec<f64> {
     let n = pts.len();
     let count = if closed { n + 1 } else { n };
     let mut u = vec![0.0; count];
@@ -221,11 +225,11 @@ pub(crate) fn params(pts: &[Vec2], kind: KnotParam, closed: bool) -> Vec<f64> {
     u
 }
 
-fn chord_length(pts: &[Vec2]) -> f64 {
+fn chord_length(pts: &[Vec3]) -> f64 {
     pts.windows(2).map(|w| w.first().zip(w.get(1)).map(|(a, b)| a.dist(*b)).unwrap_or(0.0)).sum()
 }
 
-fn open_fit(fit: &[Vec2], opts: FitOptions) -> Spline {
+fn open_fit(fit: &[Vec3], opts: FitOptions) -> Spline {
     let n = fit.len();
     let tangents = opts.start_tangent.is_some() || opts.end_tangent.is_some();
     if n < 2 || (n == 2 && !tangents) {
@@ -262,13 +266,13 @@ fn open_fit(fit: &[Vec2], opts: FitOptions) -> Spline {
 /// Global interpolation: one control point per fit point plus one per end-derivative
 /// constraint, knots by averaging the parameters (an end with a derivative counts its
 /// parameter twice).
-fn interpolate(fit: &[Vec2], u: &[f64], d0: Option<Vec2>, d1: Option<Vec2>) -> Option<Spline> {
+fn interpolate(fit: &[Vec3], u: &[f64], d0: Option<Vec3>, d1: Option<Vec3>) -> Option<Spline> {
     let (p, knots) = interp_knots(u, d0.is_some(), d1.is_some());
     let m = knots.len().checked_sub(p + 1)?;
     let mut a = vec![vec![0.0; m]; m];
-    let (mut xs, mut ys) = (vec![0.0; m], vec![0.0; m]);
+    let (mut xs, mut ys, mut zs) = (vec![0.0; m], vec![0.0; m], vec![0.0; m]);
     let mut row = 0;
-    let mut put = |coeffs: &[(usize, f64)], rhs: Vec2, a: &mut Vec<Vec<f64>>| {
+    let mut put = |coeffs: &[(usize, f64)], rhs: Vec3, a: &mut Vec<Vec<f64>>| {
         if let Some(r) = a.get_mut(row) {
             for (j, v) in coeffs {
                 if let Some(c) = r.get_mut(*j) {
@@ -276,8 +280,8 @@ fn interpolate(fit: &[Vec2], u: &[f64], d0: Option<Vec2>, d1: Option<Vec2>) -> O
                 }
             }
         }
-        if let (Some(x), Some(y)) = (xs.get_mut(row), ys.get_mut(row)) {
-            (*x, *y) = (rhs.x, rhs.y);
+        if let (Some(x), Some(y), Some(z)) = (xs.get_mut(row), ys.get_mut(row), zs.get_mut(row)) {
+            (*x, *y, *z) = (rhs.x, rhs.y, rhs.z);
         }
         row += 1;
     };
@@ -295,9 +299,9 @@ fn interpolate(fit: &[Vec2], u: &[f64], d0: Option<Vec2>, d1: Option<Vec2>) -> O
         let c = p as f64 / (1.0 - knots.get(m - 1).copied().unwrap_or(0.0)).max(1e-12);
         put(&[(m - 2, -c), (m - 1, c)], d, &mut a);
     }
-    let (cx, cy) = (solve(a.clone(), xs)?, solve(a, ys)?);
-    let control: Vec<Vec2> = cx.into_iter().zip(cy).map(|(x, y)| Vec2::new(x, y)).collect();
-    if control.iter().any(|c| !c.x.is_finite() || !c.y.is_finite()) {
+    let (cx, cy, cz) = (solve(a.clone(), xs)?, solve(a.clone(), ys)?, solve(a, zs)?);
+    let control: Vec<Vec3> = cx.into_iter().zip(cy).zip(cz).map(|((x, y), z)| Vec3::new(x, y, z)).collect();
+    if control.iter().any(|c| !c.is_finite()) {
         return None;
     }
     Some(Spline { degree: p, knots, control, fit: fit.to_vec(), ..Spline::default() })
@@ -350,7 +354,7 @@ fn periodic_knots(t: &[f64], n: usize, p: usize) -> Vec<f64> {
 /// Least-squares approximation within `tol`: the fewest control points (searched by bisection)
 /// whose curve passes within `tol` of every fit point, the end points (and end tangents) kept
 /// exact. `None` when only interpolation meets the tolerance.
-fn approximate(fit: &[Vec2], u: &[f64], d0: Option<Vec2>, d1: Option<Vec2>, tol: f64) -> Option<Spline> {
+fn approximate(fit: &[Vec3], u: &[f64], d0: Option<Vec3>, d1: Option<Vec3>, tol: f64) -> Option<Spline> {
     let n = fit.len();
     let p = 3;
     // Fewer control points than fit points, or it is not an approximation.
@@ -369,19 +373,19 @@ fn approximate(fit: &[Vec2], u: &[f64], d0: Option<Vec2>, d1: Option<Vec2>, tol:
     best
 }
 
-fn max_deviation(s: &Spline, fit: &[Vec2], u: &[f64]) -> f64 {
-    fit.iter().zip(u).map(|(q, t)| s.eval(*t).dist(*q)).fold(0.0, f64::max)
+fn max_deviation(s: &Spline, fit: &[Vec3], u: &[f64]) -> f64 {
+    fit.iter().zip(u).map(|(q, t)| s.eval3(*t).dist(*q)).fold(0.0, f64::max)
 }
 
-fn least_squares(fit: &[Vec2], u: &[f64], m: usize, p: usize, d0: Option<Vec2>, d1: Option<Vec2>) -> Option<Spline> {
+fn least_squares(fit: &[Vec3], u: &[f64], m: usize, p: usize, d0: Option<Vec3>, d1: Option<Vec3>) -> Option<Spline> {
     let n = fit.len();
     if m <= p || m >= n {
         return None;
     }
     let knots = lsq_knots(u, m, p);
     let (first, last) = (*fit.first()?, *fit.last()?);
-    let mut fixed: Vec<Option<Vec2>> = vec![None; m];
-    let mut fix = |j: usize, q: Vec2| {
+    let mut fixed: Vec<Option<Vec3>> = vec![None; m];
+    let mut fix = |j: usize, q: Vec3| {
         if let Some(f) = fixed.get_mut(j) {
             *f = Some(q);
         }
@@ -398,7 +402,7 @@ fn least_squares(fit: &[Vec2], u: &[f64], m: usize, p: usize, d0: Option<Vec2>, 
     let free: Vec<usize> = (0..m).filter(|j| fixed.get(*j).is_some_and(Option::is_none)).collect();
     let k = free.len();
     let mut a = vec![vec![0.0; k]; k];
-    let (mut bx, mut by) = (vec![0.0; k], vec![0.0; k]);
+    let (mut bx, mut by, mut bz) = (vec![0.0; k], vec![0.0; k], vec![0.0; k]);
     for (t, q) in u.iter().zip(fit).skip(1).take(n.saturating_sub(2)) {
         let span = find_span(m - 1, p, *t, &knots);
         let mut row = vec![0.0; m];
@@ -418,9 +422,10 @@ fn least_squares(fit: &[Vec2], u: &[f64], m: usize, p: usize, d0: Option<Vec2>, 
             if ni == 0.0 {
                 continue;
             }
-            if let (Some(x), Some(y)) = (bx.get_mut(ri), by.get_mut(ri)) {
+            if let (Some(x), Some(y), Some(z)) = (bx.get_mut(ri), by.get_mut(ri), bz.get_mut(ri)) {
                 *x += ni * r.x;
                 *y += ni * r.y;
+                *z += ni * r.z;
             }
             for (ci, &fj) in free.iter().enumerate() {
                 if let Some(cell) = a.get_mut(ri).and_then(|rr| rr.get_mut(ci)) {
@@ -429,10 +434,11 @@ fn least_squares(fit: &[Vec2], u: &[f64], m: usize, p: usize, d0: Option<Vec2>, 
             }
         }
     }
-    let (cx, cy) = if k == 0 { (Vec::new(), Vec::new()) } else { (solve(a.clone(), bx)?, solve(a, by)?) };
-    let mut solved = free.iter().zip(cx.into_iter().zip(cy));
-    let control: Vec<Vec2> = fixed.into_iter().map(|f| f.or_else(|| solved.next().map(|(_, (x, y))| Vec2::new(x, y)))).collect::<Option<_>>()?;
-    if control.iter().any(|c| !c.x.is_finite() || !c.y.is_finite()) {
+    let (cx, cy, cz) = if k == 0 { (Vec::new(), Vec::new(), Vec::new()) } else { (solve(a.clone(), bx)?, solve(a.clone(), by)?, solve(a, bz)?) };
+    let mut solved = free.iter().zip(cx.into_iter().zip(cy).zip(cz));
+    let control: Vec<Vec3> =
+        fixed.into_iter().map(|f| f.or_else(|| solved.next().map(|(_, ((x, y), z))| Vec3::new(x, y, z)))).collect::<Option<_>>()?;
+    if control.iter().any(|c| !c.is_finite()) {
         return None;
     }
     Some(Spline { degree: p, knots, control, fit: fit.to_vec(), ..Spline::default() })
@@ -443,8 +449,8 @@ const MAX_KINK_POINTS: usize = 20_000;
 
 /// Kink positions: `fit` with consecutive repeats removed and, per kept point, whether it was
 /// repeated (a kink). A closed list's repeated closing point is not a kink.
-fn kinks(fit: &[Vec2], closed: bool) -> (Vec<Vec2>, Vec<bool>) {
-    let mut pts: Vec<Vec2> = Vec::with_capacity(fit.len());
+fn kinks(fit: &[Vec3], closed: bool) -> (Vec<Vec3>, Vec<bool>) {
+    let mut pts: Vec<Vec3> = Vec::with_capacity(fit.len());
     let mut kink: Vec<bool> = Vec::with_capacity(fit.len());
     for q in fit {
         if pts.last().is_some_and(|l| l.near(*q, 1e-12)) {
@@ -469,7 +475,7 @@ fn kinks(fit: &[Vec2], closed: bool) -> (Vec<Vec2>, Vec<bool>) {
 /// A curve with corners at repeated fit points: each run between kinks is fitted open (the
 /// outer ends keep the end tangents) and the cubic pieces are joined end to end. A closed curve
 /// starts and ends at its first kink. `None` without kinks.
-fn kinked_fit(fit: &[Vec2], closed: bool, opts: FitOptions) -> Option<Spline> {
+fn kinked_fit(fit: &[Vec3], closed: bool, opts: FitOptions) -> Option<Spline> {
     let (mut pts, mut kink) = kinks(fit, closed);
     let n = pts.len();
     if n < 2 {
@@ -504,7 +510,7 @@ fn kinked_fit(fit: &[Vec2], closed: bool, opts: FitOptions) -> Option<Spline> {
     let total: f64 = lens.iter().sum();
     let p = 3;
     let mut knots: Vec<f64> = Vec::new();
-    let mut control: Vec<Vec2> = Vec::new();
+    let mut control: Vec<Vec3> = Vec::new();
     let mut at = 0.0;
     let count = pieces.len();
     for (j, (piece, len)) in pieces.iter().zip(&lens).enumerate() {
@@ -550,14 +556,14 @@ fn cubic(mut s: Spline) -> Option<Spline> {
 /// Least-squares approximation of a closed curve within `tol`: the fewest periodic control
 /// points (searched by bisection) whose curve passes within `tol` of every fit point. `None`
 /// when only interpolation meets the tolerance.
-fn approximate_closed(pts: &[Vec2], t: &[f64], p: usize, tol: f64) -> Option<Spline> {
+fn approximate_closed(pts: &[Vec3], t: &[f64], p: usize, tol: f64) -> Option<Spline> {
     let n = pts.len();
     let (mut lo, mut hi) = (p + 1, n.checked_sub(1)?);
     let mut best = None;
     while lo <= hi {
         let mid = (lo + hi) / 2;
         match periodic_least_squares(pts, t, mid, p) {
-            Some(s) if pts.iter().zip(t).all(|(q, u)| s.eval(*u).dist(*q) <= tol) => {
+            Some(s) if pts.iter().zip(t).all(|(q, u)| s.eval3(*u).dist(*q) <= tol) => {
                 best = Some(s);
                 hi = mid - 1;
             }
@@ -570,7 +576,7 @@ fn approximate_closed(pts: &[Vec2], t: &[f64], p: usize, tol: f64) -> Option<Spl
 /// A periodic spline with `m` distinct control points (`p < m < pts.len()`) closest in the
 /// least-squares sense to `pts` at closed parameters `t`. The period's breakpoints spread over
 /// the parameters so every span holds some (the closed counterpart of `lsq_knots`).
-fn periodic_least_squares(pts: &[Vec2], t: &[f64], m: usize, p: usize) -> Option<Spline> {
+fn periodic_least_squares(pts: &[Vec3], t: &[f64], m: usize, p: usize) -> Option<Spline> {
     let n = pts.len();
     if m <= p || m >= n || t.len() != n + 1 {
         return None;
@@ -587,7 +593,7 @@ fn periodic_least_squares(pts: &[Vec2], t: &[f64], m: usize, p: usize) -> Option
     }
     let knots = periodic_knots(&b, m, p);
     let mut a = vec![vec![0.0; m]; m];
-    let (mut bx, mut by) = (vec![0.0; m], vec![0.0; m]);
+    let (mut bx, mut by, mut bz) = (vec![0.0; m], vec![0.0; m], vec![0.0; m]);
     for (q, u) in pts.iter().zip(t) {
         let span = find_span(m + p - 1, p, *u, &knots);
         let mut row = vec![0.0; m];
@@ -600,9 +606,10 @@ fn periodic_least_squares(pts: &[Vec2], t: &[f64], m: usize, p: usize) -> Option
             if *ri == 0.0 {
                 continue;
             }
-            if let (Some(x), Some(y)) = (bx.get_mut(i), by.get_mut(i)) {
+            if let (Some(x), Some(y), Some(z)) = (bx.get_mut(i), by.get_mut(i), bz.get_mut(i)) {
                 *x += ri * q.x;
                 *y += ri * q.y;
+                *z += ri * q.z;
             }
             if let Some(ar) = a.get_mut(i) {
                 for (cell, rj) in ar.iter_mut().zip(&row) {
@@ -611,22 +618,22 @@ fn periodic_least_squares(pts: &[Vec2], t: &[f64], m: usize, p: usize) -> Option
             }
         }
     }
-    let (cx, cy) = (solve(a.clone(), bx)?, solve(a, by)?);
-    let mut control: Vec<Vec2> = cx.into_iter().zip(cy).map(|(x, y)| Vec2::new(x, y)).collect();
-    if control.iter().any(|c| !c.x.is_finite() || !c.y.is_finite()) {
+    let (cx, cy, cz) = (solve(a.clone(), bx)?, solve(a.clone(), by)?, solve(a, bz)?);
+    let mut control: Vec<Vec3> = cx.into_iter().zip(cy).zip(cz).map(|((x, y), z)| Vec3::new(x, y, z)).collect();
+    if control.iter().any(|c| !c.is_finite()) {
         return None;
     }
     control.extend_from_within(..p);
     Some(Spline { degree: p, knots, control, fit: pts.to_vec(), closed: true, ..Spline::default() })
 }
 
-fn closed_fit(fit: &[Vec2], kind: KnotParam, tol: f64) -> Spline {
+fn closed_fit(fit: &[Vec3], kind: KnotParam, tol: f64) -> Spline {
     let mut pts = fit.to_vec();
     if pts.len() > 3 && pts.first().zip(pts.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
         pts.pop();
     }
     let n = pts.len();
-    let fallback = |pts: &[Vec2]| {
+    let fallback = |pts: &[Vec3]| {
         let mut f = pts.to_vec();
         f.extend(pts.first().copied());
         let mut s = open_fit(&f, FitOptions { knots: kind, ..FitOptions::default() });
@@ -662,9 +669,10 @@ fn closed_fit(fit: &[Vec2], kind: KnotParam, tol: f64) -> Spline {
     }
     let xs: Vec<f64> = pts.iter().map(|q| q.x).collect();
     let ys: Vec<f64> = pts.iter().map(|q| q.y).collect();
-    let (Some(cx), Some(cy)) = (solve(a.clone(), xs), solve(a, ys)) else { return fallback(&pts) };
-    let mut control: Vec<Vec2> = cx.into_iter().zip(cy).map(|(x, y)| Vec2::new(x, y)).collect();
-    if control.iter().any(|c| !c.x.is_finite() || !c.y.is_finite()) {
+    let zs: Vec<f64> = pts.iter().map(|q| q.z).collect();
+    let (Some(cx), Some(cy), Some(cz)) = (solve(a.clone(), xs), solve(a.clone(), ys), solve(a, zs)) else { return fallback(&pts) };
+    let mut control: Vec<Vec3> = cx.into_iter().zip(cy).zip(cz).map(|((x, y), z)| Vec3::new(x, y, z)).collect();
+    if control.iter().any(|c| !c.is_finite()) {
         return fallback(&pts);
     }
     control.extend_from_within(..p);
@@ -674,14 +682,15 @@ fn closed_fit(fit: &[Vec2], kind: KnotParam, tol: f64) -> Spline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Vec2;
 
-    fn pts() -> Vec<Vec2> {
-        vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.2), Vec2::new(5.0, 3.0), Vec2::new(6.0, 3.1), Vec2::new(9.0, 0.0)]
+    fn pts() -> Vec<Vec3> {
+        vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.2, 0.0), Vec3::new(5.0, 3.0, 0.0), Vec3::new(6.0, 3.1, 0.0), Vec3::new(9.0, 0.0, 0.0)]
     }
 
-    fn passes_through(s: &Spline, fit: &[Vec2], tol: f64) -> bool {
+    fn passes_through(s: &Spline, fit: &[Vec3], tol: f64) -> bool {
         let u = params(fit, s.fit_opts.knots, s.closed);
-        fit.iter().zip(&u).all(|(f, t)| s.eval(*t).dist(*f) < tol)
+        fit.iter().zip(&u).all(|(f, t)| s.eval3(*t).dist(*f) < tol)
     }
 
     #[test]
@@ -717,11 +726,12 @@ mod tests {
     #[test]
     fn end_tangents_set_the_end_directions() {
         let fit = pts();
-        let opts = FitOptions { start_tangent: Some(Vec2::new(0.0, 2.0)), end_tangent: Some(Vec2::new(1.0, -1.0)), ..FitOptions::default() };
+        let opts =
+            FitOptions { start_tangent: Some(Vec3::new(0.0, 2.0, 0.0)), end_tangent: Some(Vec3::new(1.0, -1.0, 0.0)), ..FitOptions::default() };
         let s = Spline::fit_with(&fit, false, opts);
         assert!(s.is_valid() && passes_through(&s, &fit, 1e-3));
         assert_eq!(s.control.len(), fit.len() + 2);
-        assert_eq!(s.fit_opts.start_tangent, Some(Vec2::new(0.0, 1.0)), "stored as a unit vector");
+        assert_eq!(s.fit_opts.start_tangent, Some(Vec3::new(0.0, 1.0, 0.0)), "stored as a unit vector");
         let (lo, hi) = s.domain();
         let h = 1e-7;
         let start = (s.eval(lo + h) - s.eval(lo)).normalized();
@@ -729,13 +739,13 @@ mod tests {
         assert!(start.near(Vec2::new(0.0, 1.0), 1e-4), "{start:?}");
         assert!(end.near(Vec2::new(1.0, -1.0).normalized(), 1e-4), "{end:?}");
         // One tangent only, and two fit points with tangents (a cubic Bezier).
-        let one = Spline::fit_with(&fit, false, FitOptions { start_tangent: Some(Vec2::Y), ..FitOptions::default() });
+        let one = Spline::fit_with(&fit, false, FitOptions { start_tangent: Some(Vec3::Y), ..FitOptions::default() });
         assert!(one.is_valid() && one.control.len() == fit.len() + 1 && passes_through(&one, &fit, 1e-3));
-        let two = [Vec2::ZERO, Vec2::new(4.0, 0.0)];
+        let two = [Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0)];
         let b = Spline::fit_with(
             &two,
             false,
-            FitOptions { start_tangent: Some(Vec2::Y), end_tangent: Some(Vec2::new(0.0, -1.0)), ..FitOptions::default() },
+            FitOptions { start_tangent: Some(Vec3::Y), end_tangent: Some(Vec3::new(0.0, -1.0, 0.0)), ..FitOptions::default() },
         );
         assert!(b.is_valid() && b.degree == 3 && b.control.len() == 4);
         assert!(b.eval(0.5).y > 0.5, "the tangents bow the curve up");
@@ -746,10 +756,10 @@ mod tests {
     #[test]
     fn tolerance_approximates_with_fewer_control_points() {
         // Thirty noisy points along a gentle arc.
-        let fit: Vec<Vec2> = (0..30)
+        let fit: Vec<Vec3> = (0..30)
             .map(|i| {
                 let t = i as f64 / 29.0;
-                Vec2::new(t * 10.0, (t * 3.0).sin() * 2.0 + if i % 2 == 0 { 0.01 } else { -0.01 })
+                Vec3::new(t * 10.0, (t * 3.0).sin() * 2.0 + if i % 2 == 0 { 0.01 } else { -0.01 }, 0.0)
             })
             .collect();
         let exact = Spline::fit_with(&fit, false, FitOptions::default());
@@ -759,14 +769,14 @@ mod tests {
         assert!(s.control.len() < exact.control.len(), "{} control points", s.control.len());
         let u = params(&fit, KnotParam::Chord, false);
         assert!(max_deviation(&s, &fit, &u) <= tol + 1e-9);
-        assert!(s.eval(0.0).near(fit[0], 1e-9) && s.eval(1.0).near(fit[29], 1e-9), "ends stay exact");
+        assert!(s.eval3(0.0).near(fit[0], 1e-9) && s.eval3(1.0).near(fit[29], 1e-9), "ends stay exact");
         assert_eq!(s.fit, fit, "the fit points are kept");
         assert_eq!(s.fit_opts.tolerance, tol);
         // With tangents too.
         let t = Spline::fit_with(
             &fit,
             false,
-            FitOptions { tolerance: tol, start_tangent: Some(Vec2::X), end_tangent: Some(Vec2::X), ..FitOptions::default() },
+            FitOptions { tolerance: tol, start_tangent: Some(Vec3::X), end_tangent: Some(Vec3::X), ..FitOptions::default() },
         );
         assert!(t.is_valid() && max_deviation(&t, &fit, &u) <= tol + 1e-9);
         let h = 1e-7;
@@ -779,11 +789,11 @@ mod tests {
     #[test]
     fn tolerance_approximates_closed_curves() {
         // Forty slightly noisy points round a circle.
-        let fit: Vec<Vec2> = (0..40)
+        let fit: Vec<Vec3> = (0..40)
             .map(|i| {
                 let a = i as f64 / 40.0 * std::f64::consts::TAU;
                 let r = 5.0 + if i % 2 == 0 { 0.01 } else { -0.01 };
-                Vec2::new(a.cos() * r, a.sin() * r)
+                Vec3::new(a.cos() * r, a.sin() * r, 0.0)
             })
             .collect();
         let exact = Spline::fit_with(&fit, true, FitOptions::default());
@@ -792,7 +802,7 @@ mod tests {
         assert!(s.is_valid() && s.is_periodic() && s.closed);
         assert!(s.control.len() < exact.control.len(), "{} control points", s.control.len());
         let u = params(&fit, KnotParam::Chord, true);
-        assert!(fit.iter().zip(&u).all(|(q, t)| s.eval(*t).dist(*q) <= tol + 1e-9));
+        assert!(fit.iter().zip(&u).all(|(q, t)| s.eval3(*t).dist(*q) <= tol + 1e-9));
         let (lo, hi) = s.domain();
         assert!(s.eval(lo).near(s.eval(hi), 1e-9), "still closed");
         assert_eq!(s.fit, fit);
@@ -807,14 +817,21 @@ mod tests {
         }
     }
 
-    fn on_curve(s: &Spline, q: Vec2) -> bool {
+    fn on_curve(s: &Spline, q: Vec3) -> bool {
         let (lo, hi) = s.domain();
-        (0..=4000).any(|i| s.eval(lo + (hi - lo) * i as f64 / 4000.0).dist(q) < 1e-2)
+        (0..=4000).any(|i| s.eval3(lo + (hi - lo) * i as f64 / 4000.0).dist(q) < 1e-2)
     }
 
     #[test]
     fn repeated_fit_points_make_kinks() {
-        let fit = [Vec2::new(0.0, 0.0), Vec2::new(2.0, 2.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(6.0, 2.0), Vec2::new(8.0, 0.0)];
+        let fit = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 2.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(6.0, 2.0, 0.0),
+            Vec3::new(8.0, 0.0, 0.0),
+        ];
         let s = Spline::fit_with(&fit, false, FitOptions::default());
         assert!(s.is_valid() && s.degree == 3 && !s.closed);
         assert_eq!(s.fit, fit, "the kink stays in the fit data");
@@ -827,19 +844,19 @@ mod tests {
         let after = (s.eval(k + h) - s.eval(k)).normalized();
         assert!(before.dot(after) < 0.5, "a corner: {before:?} {after:?}");
         // Two-point pieces become straight cubic pieces.
-        let l = [Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0)];
+        let l = [Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0)];
         let s = Spline::fit_with(&l, false, FitOptions::default());
         assert!(s.is_valid() && s.degree == 3 && s.control.len() == 7);
-        assert!(on_curve(&s, Vec2::new(0.5, 0.0)) && on_curve(&s, Vec2::new(1.0, 0.5)));
+        assert!(on_curve(&s, Vec3::new(0.5, 0.0, 0.0)) && on_curve(&s, Vec3::new(1.0, 0.5, 0.0)));
         // Closed: the curve starts and ends at the kink, clamped.
-        let c = [Vec2::ZERO, Vec2::ZERO, Vec2::new(4.0, 0.0), Vec2::new(4.0, 4.0), Vec2::new(0.0, 4.0)];
+        let c = [Vec3::ZERO, Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 0.0), Vec3::new(0.0, 4.0, 0.0)];
         let s = Spline::fit_with(&c, true, FitOptions::default());
         assert!(s.is_valid() && s.closed && !s.is_periodic());
         let (lo, hi) = s.domain();
         assert!(s.eval(lo).near(Vec2::ZERO, 1e-9) && s.eval(hi).near(Vec2::ZERO, 1e-9));
         assert!(c.iter().all(|q| on_curve(&s, *q)));
         // Kinks at the ends of an open curve change nothing.
-        let e = [Vec2::ZERO, Vec2::ZERO, Vec2::new(2.0, 2.0), Vec2::new(4.0, 0.0)];
+        let e = [Vec3::ZERO, Vec3::ZERO, Vec3::new(2.0, 2.0, 0.0), Vec3::new(4.0, 0.0, 0.0)];
         let plain = Spline::fit_with(&e[1..], false, FitOptions::default());
         assert_eq!(Spline::fit_with(&e, false, FitOptions::default()).control.len(), plain.control.len());
     }
@@ -849,31 +866,31 @@ mod tests {
         let fit = pts();
         let bad = FitOptions {
             knots: KnotParam::Uniform,
-            start_tangent: Some(Vec2::new(f64::NAN, 1.0)),
-            end_tangent: Some(Vec2::ZERO),
+            start_tangent: Some(Vec3::new(f64::NAN, 1.0, 0.0)),
+            end_tangent: Some(Vec3::ZERO),
             tolerance: f64::INFINITY,
         };
         let s = Spline::fit_with(&fit, false, bad);
         assert!(s.is_valid() && s.fit_opts.start_tangent.is_none() && s.fit_opts.end_tangent.is_none() && s.fit_opts.tolerance == 0.0);
         for n in 0..4 {
-            let few: Vec<Vec2> = fit.iter().take(n).copied().collect();
+            let few: Vec<Vec3> = fit.iter().take(n).copied().collect();
             let _ = Spline::fit_with(
                 &few,
                 false,
-                FitOptions { start_tangent: Some(Vec2::Y), end_tangent: Some(Vec2::X), tolerance: 1.0, ..FitOptions::default() },
+                FitOptions { start_tangent: Some(Vec3::Y), end_tangent: Some(Vec3::X), tolerance: 1.0, ..FitOptions::default() },
             );
             let _ = Spline::fit_with(&few, true, FitOptions { knots: KnotParam::SqrtChord, ..FitOptions::default() });
         }
-        let same = [Vec2::ZERO; 5];
-        let _ = Spline::fit_with(&same, false, FitOptions { tolerance: 0.5, start_tangent: Some(Vec2::X), ..FitOptions::default() });
+        let same = [Vec3::ZERO; 5];
+        let _ = Spline::fit_with(&same, false, FitOptions { tolerance: 0.5, start_tangent: Some(Vec3::X), ..FitOptions::default() });
         let _ = Spline::fit_with(&same, true, FitOptions { tolerance: 0.5, ..FitOptions::default() });
-        let pairs = [Vec2::ZERO, Vec2::ZERO, Vec2::X, Vec2::X, Vec2::Y, Vec2::Y];
+        let pairs = [Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::X, Vec3::Y, Vec3::Y];
         for closed in [false, true] {
             for n in 0..=pairs.len() {
                 let _ = Spline::fit_with(&pairs[..n], closed, FitOptions { tolerance: 0.1, ..FitOptions::default() });
             }
         }
-        let tight: Vec<Vec2> = (0..8).map(|i| Vec2::new(i as f64 * 1e-13, 0.0)).collect();
+        let tight: Vec<Vec3> = (0..8).map(|i| Vec3::new(i as f64 * 1e-13, 0.0, 0.0)).collect();
         let _ = Spline::fit_with(&tight, true, FitOptions { tolerance: 1.0, ..FitOptions::default() });
     }
 
@@ -881,7 +898,7 @@ mod tests {
     /// system the size of their count squared (issue #702); just below it they still interpolate.
     #[test]
     fn too_many_fit_points_are_not_interpolated() {
-        let wave = |n: usize| -> Vec<Vec2> { (0..n).map(|i| Vec2::new((i * i) as f64 * 1e-3, (i % 5) as f64)).collect() };
+        let wave = |n: usize| -> Vec<Vec3> { (0..n).map(|i| Vec3::new((i * i) as f64 * 1e-3, (i % 5) as f64, 0.0)).collect() };
         let fit = wave(MAX_INTERP_POINTS + 1);
         let s = Spline::fit_with(&fit, false, FitOptions::default());
         assert_eq!(s.control, fit);
@@ -903,9 +920,9 @@ mod tests {
     #[test]
     fn transform_turns_the_tangents() {
         let fit = pts();
-        let mut s = Spline::fit_with(&fit, false, FitOptions { start_tangent: Some(Vec2::X), ..FitOptions::default() });
+        let mut s = Spline::fit_with(&fit, false, FitOptions { start_tangent: Some(Vec3::X), ..FitOptions::default() });
         s.transform(&Mat3::rotate(std::f64::consts::FRAC_PI_2));
-        assert!(s.fit_opts.start_tangent.is_some_and(|t| t.near(Vec2::Y, 1e-12)));
+        assert!(s.fit_opts.start_tangent.is_some_and(|t| t.near(Vec3::Y, 1e-12)));
     }
 }
 
@@ -915,8 +932,8 @@ mod knot_boundary_tests {
     #[test]
     fn uniform_knots_skip_the_strict_lower_tolerance_boundary() {
         let q = 2.0 / 3.0;
-        let mut s = Spline::from_control(vec![Vec2::ZERO; 5], 1);
-        s.fit = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(9.0, 0.0)];
+        let mut s = Spline::from_control(vec![Vec3::ZERO; 5], 1);
+        s.fit = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.0), Vec3::new(9.0, 0.0, 0.0)];
         s.knots = vec![0.0, 0.0, 1.0 / 3.0, q - 1e-6, q, 1.0, 1.0];
         assert!(s.is_valid());
         assert_eq!(s.infer_knot_param(), KnotParam::Uniform);

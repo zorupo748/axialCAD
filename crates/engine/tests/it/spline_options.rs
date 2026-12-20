@@ -3,7 +3,7 @@
 
 use cadcraft_doc::EntityKind;
 use cadcraft_engine::Session;
-use cadcraft_geom::{KnotParam, Spline, Vec2};
+use cadcraft_geom::{KnotParam, Spline, Vec2, Vec3};
 use serde_json::json;
 
 fn last(s: &Session) -> EntityKind {
@@ -61,9 +61,9 @@ fn tangency_options_fix_the_end_directions() {
     s.cmdline("spline 0,0 t 0,5 10,0 t 10,-5").unwrap();
     assert!(s.running.is_none(), "the end tangent ends the command");
     let sp = last_spline(&s);
-    assert_eq!(sp.fit, [Vec2::ZERO, Vec2::new(10.0, 0.0)]);
-    assert_eq!(sp.fit_opts.start_tangent, Some(Vec2::Y));
-    assert_eq!(sp.fit_opts.end_tangent, Some(Vec2::new(0.0, -1.0)));
+    assert_eq!(sp.fit, [Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)]);
+    assert_eq!(sp.fit_opts.start_tangent, Some(Vec3::Y));
+    assert_eq!(sp.fit_opts.end_tangent, Some(Vec3::new(0.0, -1.0, 0.0)));
     let (lo, hi) = sp.domain();
     let h = 1e-7;
     assert!((sp.eval(lo + h) - sp.eval(lo)).normalized().near(Vec2::Y, 1e-4));
@@ -74,7 +74,7 @@ fn tangency_options_fix_the_end_directions() {
     s.cmdline("spline 0,0 t 90 5,5 10,0 t").unwrap();
     s.cmdline("").unwrap();
     let sp = last_spline(&s);
-    assert!(sp.fit_opts.start_tangent.is_some_and(|t| t.near(Vec2::Y, 1e-9)));
+    assert!(sp.fit_opts.start_tangent.is_some_and(|t| t.near(Vec3::Y, 1e-9)));
     assert_eq!(sp.fit_opts.end_tangent, None);
     assert_eq!(sp.fit.len(), 3);
 
@@ -101,7 +101,7 @@ fn tolerance_option_approximates_the_fit_points() {
     assert!(sp.control.len() < 30, "fewer control points than an interpolation: {}", sp.control.len());
     let poly = sp.tessellate(1e-4);
     for f in &sp.fit {
-        let d = poly.iter().map(|p| p.dist(*f)).fold(f64::INFINITY, f64::min);
+        let d = poly.iter().map(|p| p.dist(f.xy())).fold(f64::INFINITY, f64::min);
         assert!(d <= 0.1 + 1e-3, "fit point {f:?} is {d} away");
     }
     // A negative tolerance is refused and asked again.
@@ -152,7 +152,7 @@ fn json_form_takes_the_fit_options() {
     s.execute("spline", &json!({"fit": fit, "knots": "sqrt", "startTangent": [0, 2], "endTangent": [1, 0]})).unwrap();
     let sp = last_spline(&s);
     assert_eq!(sp.fit_opts.knots, KnotParam::SqrtChord);
-    assert_eq!(sp.fit_opts.start_tangent, Some(Vec2::Y));
+    assert_eq!(sp.fit_opts.start_tangent, Some(Vec3::Y));
     assert_eq!(sp.control.len(), 7, "five fit points and two tangents");
     s.execute("spline", &json!({"fit": fit, "closed": true, "knots": "uniform"})).unwrap();
     assert!(last_spline(&s).is_periodic());
@@ -164,10 +164,10 @@ fn json_form_takes_the_fit_options() {
     s.execute("splinedit", &json!({"handle": h, "option": "move", "index": 2, "to": [5, 4]})).unwrap();
     let sp = last_spline(&s);
     assert_eq!(sp.fit_opts.knots, KnotParam::Uniform);
-    assert_eq!(sp.fit_opts.start_tangent, Some(Vec2::Y));
+    assert_eq!(sp.fit_opts.start_tangent, Some(Vec3::Y));
     // Reversing swaps and turns the tangents.
     s.execute("splinedit", &json!({"handle": h, "option": "reverse"})).unwrap();
     let sp = last_spline(&s);
     assert_eq!(sp.fit_opts.start_tangent, None);
-    assert_eq!(sp.fit_opts.end_tangent, Some(-Vec2::Y));
+    assert_eq!(sp.fit_opts.end_tangent, Some(-Vec3::Y));
 }

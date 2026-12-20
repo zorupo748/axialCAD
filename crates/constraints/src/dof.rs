@@ -221,7 +221,7 @@ mod budget_tests {
         let mut d = Drawing::default();
         let pts: Vec<_> = (0..500).map(|i| Vec2::new(i as f64, (i % 3) as f64)).collect();
         let mut spline = Spline::from_control(pts.clone(), 3);
-        spline.fit = pts;
+        spline.fit = pts.into_iter().map(Into::into).collect();
         let h = d.add(&Space::Model, Common::default(), EntityKind::Spline(spline)).unwrap();
         let model = Model::build(&d, &[h]);
         let endpoint = Built {

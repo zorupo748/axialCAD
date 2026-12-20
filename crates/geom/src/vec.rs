@@ -182,6 +182,17 @@ impl Vec3 {
     pub fn near(self, o: Vec3, tol: f64) -> bool {
         tol.is_finite() && tol >= 0.0 && self.dist(o) <= tol
     }
+    pub fn mid(self, o: Vec3) -> Vec3 {
+        (self + o) * 0.5
+    }
+}
+
+/// A planar point lifts to Z = 0: splines and their fit machinery take either `Vec2` (planar)
+/// or `Vec3` (spatial) points through this conversion.
+impl From<Vec2> for Vec3 {
+    fn from(v: Vec2) -> Self {
+        v.to3(0.0)
+    }
 }
 
 impl Add for Vec3 {
@@ -212,6 +223,16 @@ impl Neg for Vec3 {
     type Output = Vec3;
     fn neg(self) -> Vec3 {
         Vec3::new(-self.x, -self.y, -self.z)
+    }
+}
+impl AddAssign for Vec3 {
+    fn add_assign(&mut self, o: Vec3) {
+        *self = *self + o;
+    }
+}
+impl SubAssign for Vec3 {
+    fn sub_assign(&mut self, o: Vec3) {
+        *self = *self - o;
     }
 }
 

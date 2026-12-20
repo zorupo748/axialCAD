@@ -152,7 +152,7 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
                 prepared.insert(h, EntityKind::Solid3d(candidate));
             } else {
                 let mut candidate = ent.kind.clone();
-                candidate.transform(m);
+                candidate.transform(m, ent.common.extrusion);
                 if has_solid && !crate::finite::is_finite(&candidate) {
                     return Err(bad(
                         "transform",
@@ -187,7 +187,7 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
 }
 
 pub(super) fn translate_entities_3d(s: &mut Session, hs: &[Handle], delta: Vec3, copy: bool) -> Result<Vec<Handle>> {
-    edit_entities(s, hs, copy, |kind| kind.translate_3d(delta))
+    edit_entities(s, hs, copy, |e| e.kind.translate_3d(delta, e.common.extrusion))
 }
 
 fn is_wcs_z_axis(axis: Vec3) -> bool {
@@ -227,9 +227,9 @@ fn rotate_point_3d(p: Vec3, pivot: Vec3, unit_axis: Vec3, cos_a: f64, sin_a: f64
     pivot + v * cos_a + unit_axis.cross(v) * sin_a + unit_axis * (unit_axis.dot(v) * (1.0 - cos_a))
 }
 
-fn rotate_kind_3d(kind: &mut EntityKind, pivot: Vec3, axis: Vec3, angle_rad: f64) {
+fn rotate_kind_3d(kind: &mut EntityKind, extrusion: Vec3, pivot: Vec3, axis: Vec3, angle_rad: f64) {
     if is_wcs_z_axis(axis) {
-        kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad));
+        kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad), extrusion);
         return;
     }
     let unit_axis = axis.normalized();
@@ -253,7 +253,7 @@ fn rotate_kind_3d(kind: &mut EntityKind, pivot: Vec3, axis: Vec3, angle_rad: f64
             x.base = rot(x.base);
             x.dir = (end - x.base).normalized();
         }
-        _ => kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad)),
+        _ => kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad), extrusion),
     }
 }
 
@@ -291,7 +291,7 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
             if let Some(rotated) = rotated_solids.get(&h) {
                 ne.kind = EntityKind::Solid3d(rotated.clone());
             } else {
-                rotate_kind_3d(&mut ne.kind, pivot, axis, angle_rad);
+                rotate_kind_3d(&mut ne.kind, ne.common.extrusion, pivot, axis, angle_rad);
             }
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
@@ -306,7 +306,7 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
                 let rotated = rotated.clone();
                 d.modify_entity(h, |e| e.kind = EntityKind::Solid3d(rotated.clone()))?;
             } else {
-                d.modify_entity(h, |e| rotate_kind_3d(&mut e.kind, pivot, axis, angle_rad))?;
+                d.modify_entity(h, |e| rotate_kind_3d(&mut e.kind, e.common.extrusion, pivot, axis, angle_rad))?;
             }
             out.push(h);
         }
@@ -332,7 +332,7 @@ pub(crate) fn scale_entities_3d(s: &mut Session, hs: &[Handle], base3: Vec3, fac
                 prepared.insert(h, EntityKind::Solid3d(candidate));
             } else {
                 let mut candidate = ent.kind.clone();
-                candidate.scale_3d(base3, factor);
+                candidate.scale_3d(base3, factor, ent.common.extrusion);
                 if !crate::finite::is_finite(&candidate) {
                     return Err(bad(
                         "scale",
@@ -397,9 +397,9 @@ fn mirror_point_3d(p: Vec3, origin: Vec3, unit_normal: Vec3) -> Vec3 {
     p - unit_normal * (2.0 * (p - origin).dot(unit_normal))
 }
 
-fn mirror_kind_3d(kind: &mut EntityKind, origin: Vec3, unit_normal: Vec3, m2d: &Mat3) {
+fn mirror_kind_3d(kind: &mut EntityKind, extrusion: Vec3, origin: Vec3, unit_normal: Vec3, m2d: &Mat3) {
     if unit_normal.z.abs() <= 1e-12 {
-        kind.transform(m2d);
+        kind.transform(m2d, extrusion);
         return;
     }
     let mir = |p: Vec3| mirror_point_3d(p, origin, unit_normal);
@@ -421,7 +421,7 @@ fn mirror_kind_3d(kind: &mut EntityKind, origin: Vec3, unit_normal: Vec3, m2d: &
             x.base = mir(x.base);
             x.dir = (end - x.base).normalized();
         }
-        _ => kind.transform(m2d),
+        _ => kind.transform(m2d, extrusion),
     }
 }
 
@@ -451,7 +451,7 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
                 prepared.insert(h, EntityKind::Solid3d(candidate));
             } else {
                 let mut candidate = ent.kind.clone();
-                mirror_kind_3d(&mut candidate, origin, unit_normal, &m);
+                mirror_kind_3d(&mut candidate, ent.common.extrusion, origin, unit_normal, &m);
                 if !crate::finite::is_finite(&candidate) {
                     return Err(bad(
                         "mirror",
@@ -522,7 +522,7 @@ fn point3_opt_z_req(cmd: &str, p: &Value, key: &str) -> Result<Vec3> {
     Err(err())
 }
 
-fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut EntityKind)) -> Result<Vec<Handle>> {
+fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     for h in hs {
@@ -531,7 +531,7 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             let Some(e) = d.entity(*h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
             let mut ne = Entity { handle: nh, ..e };
-            edit(&mut ne.kind);
+            edit(&mut ne);
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
@@ -541,7 +541,7 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             if locked {
                 continue;
             }
-            d.modify_entity(*h, |e| edit(&mut e.kind))?;
+            d.modify_entity(*h, &edit)?;
             out.push(*h);
         }
     }
@@ -683,7 +683,7 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec3) {
     let inside = |p: Vec2| wins.iter().any(|a| a.contains(p));
     let mv = |p: &mut cadcraft_geom::Vec3| {
         if inside(p.xy()) {
-            *p = *p + d;
+            *p += d;
         }
     };
     match &mut e.kind {
@@ -702,7 +702,7 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec3) {
         EntityKind::Arc(a) => {
             // Arcs keep their shape: move when the centre is inside.
             if inside(a.center.xy()) {
-                a.center = a.center + d;
+                a.center += d;
             }
         }
         EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(mv),
@@ -715,7 +715,7 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec3) {
         k => {
             let g = k.grips();
             if g.first().is_some_and(|p| inside(*p)) {
-                k.translate_3d(d);
+                k.translate_3d(d, e.common.extrusion);
             }
         }
     }
@@ -1023,7 +1023,7 @@ impl Interactive for StretchM {
                     .map(|e| {
                         let mut e = (**e).clone();
                         if self.whole.contains(&e.handle) {
-                            e.kind.transform(&m);
+                            e.kind.transform(&m, e.common.extrusion);
                         } else {
                             stretch_entity(&mut e, &self.windows, delta.to3(0.0));
                         }
@@ -1112,6 +1112,11 @@ pub(crate) fn offset_kind_ucs(k: &EntityKind, dist: f64, side: Vec2, ucs: &cadcr
             })
         }
         EntityKind::Spline(sp) => {
+            // OFFSET is planar-only: a spatial spline is refused here (the command entries
+            // report the explicit error), never projected onto its XY plane.
+            if !sp.is_planar() {
+                return None;
+            }
             let pts = sp.tessellate(1e-3);
             let n = pts.len();
             let mid = pts.get(n / 2).copied()?;
@@ -1238,6 +1243,11 @@ fn run_offset(s: &mut Session, p: &Value) -> Result<Value> {
     let dist = f64_req("offset", p, "distance")?;
     let side = point_req("offset", p, "side")?;
     let e = s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| bad("offset", "no such object"))?;
+    if let EntityKind::Spline(sp) = &e.kind
+        && !sp.is_planar()
+    {
+        return Err(bad("offset", "offset of a spatial spline is not available yet: the spline is not planar"));
+    }
     let ucs = s.ucs();
     let k = offset_kind_ucs(&e.kind, dist.abs(), side, &ucs).ok_or_else(|| bad("offset", "cannot offset that object"))?;
     let current_layer = match str_param(p, "layer").map(str::to_ascii_lowercase).as_deref() {
@@ -1310,6 +1320,13 @@ fn edge_segments(s: &Session, edges: Edges, exclude: Handle) -> Result<Vec<Segme
             out.extend(segs);
         } else {
             for p in e.kind.prims() {
+                // A spatial spline as a cutting edge would be silently projected onto its XY
+                // plane by `prim_to_segments`: TRIM and EXTEND are planar-only, so refuse it.
+                if let Prim::Spline(sp) = &p
+                    && !sp.is_planar()
+                {
+                    return Err(EngineError::Other("TRIM and EXTEND require planar cutting edges: a spatial spline was given".into()));
+                }
                 out.extend(prim_to_segments(&p));
             }
         }
@@ -2348,7 +2365,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
                     .iter()
                     .map(|be| {
                         let mut ne = (**be).clone();
-                        ne.kind.transform(&m);
+                        ne.kind.transform(&m, ne.common.extrusion);
                         if ne.common.layer == "0" {
                             ne.common.layer = e.common.layer.clone();
                         }
@@ -2360,7 +2377,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
                     .collect(),
             )
         }
-        // A helix explodes into its spline (seen from above).
+        // A helix explodes into its spline (`spline()` is the full 3D spline now, elevations kept).
         EntityKind::Helix(h) => Some(vec![Entity { handle: Handle(0), common: e.common.clone(), kind: EntityKind::Spline(h.spline()) }]),
         EntityKind::Polyline3d(p) => Some(
             p.points
@@ -2998,7 +3015,7 @@ impl SelectThen {
                         if let EntityKind::Solid3d(sol) = &mut k {
                             let _ = sol.rotate(base, ucs.z_axis, delta_angle);
                         } else {
-                            k.transform(&m);
+                            k.transform(&m, e.common.extrusion);
                         }
                         k
                     })
@@ -3319,7 +3336,7 @@ impl Interactive for SelectThen {
         {
             let mut k = e.kind.clone();
             if let Some(delta) = spatial_move {
-                k.translate_3d(delta);
+                k.translate_3d(delta, e.common.extrusion);
             } else if let (Some(angle), EntityKind::Solid3d(sol)) = (rotate_angle, &mut k) {
                 if !sol.rotate(base3, ucs.z_axis, angle) {
                     return Vec::new();
@@ -3338,10 +3355,10 @@ impl Interactive for SelectThen {
                 // handled above.
                 if self.op == Op::Scale {
                     if let Some(factor) = scale_factor {
-                        k.scale_3d(base3, factor);
+                        k.scale_3d(base3, factor, e.common.extrusion);
                     }
                 } else {
-                    k.transform(&m);
+                    k.transform(&m, e.common.extrusion);
                 }
                 if !crate::finite::is_finite(&k) {
                     return Vec::new();
@@ -3406,7 +3423,7 @@ impl Interactive for SelectThen {
             } else if texts < MAX_MIRROR_TEXT_PREVIEW {
                 texts += 1;
                 let mut k = e.kind.clone();
-                k.transform(&matrix);
+                k.transform(&matrix, e.common.extrusion);
                 extra.push(k);
             }
         }
@@ -3657,7 +3674,13 @@ impl Interactive for OffsetM {
                             made = Some(add_offset(s, &e, k, current, erase)?);
                             self.undo.push((before, Some(h)));
                         }
-                        None => s.echo("Cannot offset that object."),
+                        None => {
+                            if matches!(&e.kind, EntityKind::Spline(sp) if !sp.is_planar()) {
+                                s.echo("Offset of a spatial spline is not available yet: the spline is not planar.");
+                            } else {
+                                s.echo("Cannot offset that object.");
+                            }
+                        }
                     }
                 }
                 // Multiple mode carries on from the new copy.

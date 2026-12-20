@@ -9,7 +9,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use crate::spline::{basis, find_span};
-use crate::{EPS, Ellipse, Spline, TAU, Vec2};
+use crate::{EPS, Ellipse, Spline, TAU, Vec2, Vec3};
 
 /// Highest degree the editing operations work with.
 pub const MAX_EDIT_DEGREE: usize = 25;
@@ -21,17 +21,17 @@ const MAX_SPLIT_INSERTS: usize = 64;
 const MAX_DECOMPOSED: usize = 10_000;
 
 /// A homogeneous control point: (w·P, w).
-type H = (Vec2, f64);
+type H = (Vec3, f64);
 
 fn hlerp(a: H, b: H, t: f64) -> H {
     (a.0 * (1.0 - t) + b.0 * t, a.1 * (1.0 - t) + b.1 * t)
 }
 
-fn hpoint(h: H) -> Vec2 {
+fn hpoint(h: H) -> Vec3 {
     if h.1.abs() > 1e-300 { h.0 / h.1 } else { h.0 }
 }
 
-fn poly_len(pts: &[Vec2]) -> f64 {
+fn poly_len(pts: &[Vec3]) -> f64 {
     pts.windows(2).filter_map(|w| Some(w.first()?.dist(*w.get(1)?))).sum()
 }
 
@@ -78,7 +78,7 @@ fn bezier_knots(breaks: &[f64], p: usize) -> Vec<f64> {
 /// One degree elevation of a homogeneous Bézier piece.
 fn elevate_bezier(p: &[H]) -> Vec<H> {
     let n = p.len();
-    let zero = (Vec2::ZERO, 0.0);
+    let zero = (Vec3::ZERO, 0.0);
     (0..=n)
         .map(|i| {
             let prev = i.checked_sub(1).and_then(|j| p.get(j)).copied().unwrap_or(zero);
@@ -119,20 +119,22 @@ impl Spline {
         }
     }
 
-    /// First derivative dC/dt (zero on an invalid spline).
+    /// First derivative dC/dt as the exact XY projection (zero on an invalid spline). The
+    /// unchecked 3D form backs the arc-length integration, which then measures the true spatial
+    /// curve.
     pub fn derivative(&self, t: f64) -> Vec2 {
         if !self.is_valid() {
             return Vec2::ZERO;
         }
-        self.derivative_unchecked(t)
+        self.derivative_unchecked(t).xy()
     }
 
     /// First derivative without re-validating the spline. The caller must have confirmed
     /// [`Spline::is_valid`] already; integration calls this once per sample, and re-running the
     /// O(knots) validity scan each time would make measuring a valid spline quadratic (CWE-407).
-    fn derivative_unchecked(&self, t: f64) -> Vec2 {
+    fn derivative_unchecked(&self, t: f64) -> Vec3 {
         let p = self.degree;
-        let Some(n) = self.control.len().checked_sub(1) else { return Vec2::ZERO };
+        let Some(n) = self.control.len().checked_sub(1) else { return Vec3::ZERO };
         let (lo, hi) = self.domain();
         let t = if t.is_finite() { t.clamp(lo, hi) } else { lo };
         let span = find_span(n, p, t, &self.knots);
@@ -140,7 +142,7 @@ impl Spline {
         let nd = basis(span, t, p - 1, &self.knots);
         let k = |i: usize| self.knots.get(i).copied().unwrap_or(0.0);
         let ratio = |num: Option<&f64>, den: f64| if den.abs() > 1e-300 { num.copied().unwrap_or(0.0) / den } else { 0.0 };
-        let (mut a, mut w, mut da, mut dw) = (Vec2::ZERO, 0.0, Vec2::ZERO, 0.0);
+        let (mut a, mut w, mut da, mut dw) = (Vec3::ZERO, 0.0, Vec3::ZERO, 0.0);
         for j in 0..=p {
             let Some(i) = (span + j).checked_sub(p) else { continue };
             let Some(c) = self.control.get(i) else { continue };
@@ -156,10 +158,10 @@ impl Spline {
             dw += dn * wi;
         }
         if w.abs() < 1e-300 {
-            return Vec2::ZERO;
+            return Vec3::ZERO;
         }
         let d = (da - a / w * dw) / w;
-        if d.is_finite() { d } else { Vec2::ZERO }
+        if d.is_finite() { d } else { Vec3::ZERO }
     }
 
     /// Unit tangent at `t` in the direction of increasing parameter; a central difference stands
@@ -399,7 +401,7 @@ impl Spline {
     /// points, parameter = distance).
     pub fn from_line(a: Vec2, b: Vec2, degree: usize) -> Spline {
         let p = degree.clamp(1, MAX_EDIT_DEGREE);
-        let control = (0..=p).map(|i| a.lerp(b, i as f64 / p as f64)).collect();
+        let control = (0..=p).map(|i| a.lerp(b, i as f64 / p as f64).to3(0.0)).collect();
         let len = a.dist(b);
         let hi = if len.is_finite() && len > 1e-12 { len } else { 1.0 };
         let mut knots = vec![0.0; p + 1];
@@ -434,7 +436,13 @@ impl Spline {
         }
         let step = (d.abs() * (u.len() + v.len()) / 2.0).max(1e-9);
         let breaks: Vec<f64> = (0..=k).map(|i| step * i as f64).collect();
-        let s = Spline { degree: 2, knots: bezier_knots(&breaks, 2), control, weights, ..Spline::default() };
+        let s = Spline {
+            degree: 2,
+            knots: bezier_knots(&breaks, 2),
+            control: control.into_iter().map(Into::into).collect(),
+            weights,
+            ..Spline::default()
+        };
         s.is_valid().then_some(s)
     }
 
@@ -644,7 +652,7 @@ mod tests {
             let f = i as f64 / 20.0;
             assert!(p.eval(plo + (phi - plo) * f).near(c.eval(clo + (chi - clo) * f), 1e-9));
         }
-        assert!(c.control.first().unwrap().near(p.eval(plo), 1e-9));
+        assert!(c.control.first().unwrap().near(p.eval3(plo), 1e-9));
     }
 
     #[test]

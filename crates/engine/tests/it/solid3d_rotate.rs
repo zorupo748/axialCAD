@@ -296,23 +296,23 @@ fn scale_and_mirror_do_not_silently_translate_solid3d() {
     // Uniform positive Mat3::scale_about scales Solid3d cleanly about (50,50,0) instead of translating it;
     // Mirror, shear, and non-uniform scale must leave Solid3d completely untouched.
     let mut k_scale = EntityKind::Solid3d(orig.clone());
-    k_scale.transform(&Mat3::scale_about(Vec2::new(50.0, 50.0), 2.0));
+    k_scale.transform(&Mat3::scale_about(Vec2::new(50.0, 50.0), 2.0), cadcraft_geom::Vec3::Z);
     let EntityKind::Solid3d(scaled_sol) = k_scale else { panic!("expected Solid3d") };
     assert_bbox_near(scaled_sol.bbox, [-30.0, -30.0, 0.0], [10.0, -10.0, 10.0], 1e-6);
 
     let mut k_mirror = EntityKind::Solid3d(orig.clone());
-    k_mirror.transform(&Mat3::mirror(Vec2::new(50.0, 0.0), Vec2::new(50.0, 100.0)));
+    k_mirror.transform(&Mat3::mirror(Vec2::new(50.0, 0.0), Vec2::new(50.0, 100.0)), cadcraft_geom::Vec3::Z);
     assert_eq!(k_mirror, EntityKind::Solid3d(orig.clone()));
 
     // Non-rigid matrices with det == +1 (shear and non-uniform diag(2, 0.5)) must also be rejected.
     let shear = Mat3 { a: 1.0, b: 2.0, c: 0.0, d: 1.0, e: 15.0, f: -5.0 };
     let mut k_shear = EntityKind::Solid3d(orig.clone());
-    k_shear.transform(&shear);
+    k_shear.transform(&shear, cadcraft_geom::Vec3::Z);
     assert_eq!(k_shear, EntityKind::Solid3d(orig.clone()), "det=1 shear must not partially mutate Solid3d");
 
     let non_uniform = Mat3 { a: 2.0, b: 0.0, c: 0.0, d: 0.5, e: 10.0, f: 20.0 };
     let mut k_non_uniform = EntityKind::Solid3d(orig.clone());
-    k_non_uniform.transform(&non_uniform);
+    k_non_uniform.transform(&non_uniform, cadcraft_geom::Vec3::Z);
     assert_eq!(k_non_uniform, EntityKind::Solid3d(orig), "det=1 non-uniform scale must not mutate Solid3d");
 }
 

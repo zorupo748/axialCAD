@@ -35,7 +35,8 @@ fn set_xy(p: &mut Vec3, q: Vec2) {
 
 fn translated(k: &EntityKind, d: Vec2) -> EntityKind {
     let mut k = k.clone();
-    k.transform(&Mat3::translate(d));
+    // A detached kind carries no extrusion; the translation key stays consistent either way.
+    k.transform(&Mat3::translate(d), Vec3::Z);
     k
 }
 
@@ -191,9 +192,19 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
         EntityKind::Polyline3d(p) => set_xy(p.points.get_mut(index)?, to),
         EntityKind::Spline(sp) => {
             if sp.fit.is_empty() {
-                *sp.control.get_mut(index)? = to;
+                // A control-point grip drag is an xy move: keep the point's z, so a spatial
+                // spline's elevations survive the edit.
+                let p = sp.control.get_mut(index)?;
+                *p = to.to3(p.z);
             } else {
-                let mut fit = sp.fit.clone();
+                // Refitting rebuilds the curve from the fit points: a 2D drag must never
+                // silently drop their z, so a spatial spline is rejected (a planar-only
+                // operation) instead of being projected; a planar one refits from its xy
+                // points, whose z = 0 exactly.
+                if !sp.is_planar() {
+                    return None;
+                }
+                let mut fit: Vec<Vec2> = sp.fit.iter().map(|p| p.xy()).collect();
                 *fit.get_mut(index)? = to;
                 *sp = sp.refit(&fit, sp.closed);
             }
@@ -512,6 +523,20 @@ impl Session {
     /// covers the selection: a stretch drags the grips of other selected objects that sit on the
     /// same point, and the other modes transform every selected object.
     pub fn grip_edit(&mut self, handle: Handle, grip_index: usize, new_point: Vec2, mode: GripMode) -> Result<()> {
+        // A spatial spline's fit-point grips are a planar-only edit: refitting from a 2D drag
+        // would silently drop the fit points' z, so reject it with an explicit error (`stretch_grip`
+        // itself can only answer `None`, which the `grip.*` commands report as a generic
+        // "no such grip").
+        if mode == GripMode::Stretch
+            && let Ok(doc) = self.doc()
+            && let Some(e) = doc.entity(handle)
+            && let EntityKind::Spline(sp) = &e.kind
+            && !sp.fit.is_empty()
+            && !sp.is_planar()
+            && grip_index < sp.fit.len()
+        {
+            return Err(EngineError::Other("grip edit of a spatial spline's fit points is not available yet: the spline is not planar".into()));
+        }
         let to = [new_point.x, new_point.y];
         let hs: Vec<String> = std::iter::once(handle).chain(self.selection().into_iter().filter(|h| *h != handle)).map(|h| h.hex()).collect();
         let r = match mode {

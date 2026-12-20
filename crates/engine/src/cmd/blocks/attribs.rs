@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use cadcraft_doc::{Attrib, Block, Entity, EntityKind, Handle, Insert};
+use cadcraft_geom::Vec3;
 use serde_json::{Value, json};
 
 use crate::cmd::curves::KW;
@@ -89,7 +90,7 @@ fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib> {
     defs.iter()
         .map(|ad| {
             let mut k = EntityKind::Text(ad.text.clone());
-            k.transform(&m);
+            k.transform(&m, Vec3::Z);
             let mut t = if let EntityKind::Text(t) = k { t } else { ad.text.clone() };
             t.value = ins
                 .attribs

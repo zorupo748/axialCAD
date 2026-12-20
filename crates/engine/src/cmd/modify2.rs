@@ -1196,6 +1196,8 @@ pub(crate) fn blend_spline(e1: (Vec2, Vec2), e2: (Vec2, Vec2), smooth: bool) -> 
 fn blend(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2: Vec2, smooth: bool) -> Result<Handle> {
     let k1 = curves::entity(s, h1)?.kind;
     let k2 = curves::entity(s, h2)?.kind;
+    curves::reject_spatial_spline(&k1)?;
+    curves::reject_spatial_spline(&k2)?;
     let e1 = curve_end(&k1, p1).ok_or_else(|| other("Select an open line, arc, polyline, ellipse arc or spline."))?;
     let e2 = curve_end(&k2, p2).ok_or_else(|| other("Select an open line, arc, polyline, ellipse arc or spline."))?;
     let sp = blend_spline(e1, e2, smooth).ok_or_else(|| other("The ends coincide."))?;
@@ -1323,7 +1325,15 @@ pub(crate) fn flatten_kind(k: &mut EntityKind) {
             z(&mut e.center);
             z(&mut e.major);
         }
-        EntityKind::Helix(h) => *k = EntityKind::Spline(h.spline()),
+        EntityKind::Helix(h) => {
+            // `spline()` is the full 3D spline now: flattening keeps its exact XY projection
+            // (evaluation is linear per component, so zeroing the control/fit z projects it).
+            let mut sp = h.spline3();
+            for c in sp.control.iter_mut().chain(sp.fit.iter_mut()) {
+                c.z = 0.0;
+            }
+            *k = EntityKind::Spline(sp);
+        }
         EntityKind::LwPolyline(p) => p.elevation = 0.0,
         EntityKind::Polyline3d(p) => {
             *k = lwpoly(p.points.iter().map(|q| PolyVertex::new(q.xy())).collect(), p.closed);
@@ -1469,7 +1479,7 @@ fn chspace(s: &mut Session, hs: &[Handle], to: Option<&str>, vp: Option<Handle>)
             continue;
         }
         let mut e = e;
-        e.kind.transform(&m);
+        e.kind.transform(&m, e.common.extrusion);
         d.remove_entity(*h);
         if let Some(st) = d.space_mut(&target) {
             st.push(e);
@@ -1568,7 +1578,7 @@ fn nested_leaves(d: &cadcraft_doc::Drawing, ins: &cadcraft_doc::Insert, m: &Mat3
             EntityKind::AttDef(_) => {}
             k => {
                 let mut k = k.clone();
-                k.transform(&mm);
+                k.transform(&mm, e.common.extrusion);
                 out.push((e.common.clone(), k));
             }
         }
@@ -1593,7 +1603,7 @@ fn place_copies(s: &mut Session, items: &[(Common, EntityKind)], delta: Vec2) ->
     let mut out = Vec::new();
     for (c, k) in items {
         let mut k = k.clone();
-        k.transform(&m);
+        k.transform(&m, c.extrusion);
         out.push(push_entity(s, &space, c.clone(), k)?);
     }
     Ok(out)
@@ -1692,9 +1702,9 @@ impl Interactive for NcopyM {
         self.items
             .iter()
             .take(500)
-            .map(|(_, k)| {
+            .map(|(c, k)| {
                 let mut k = k.clone();
-                k.transform(&m);
+                k.transform(&m, c.extrusion);
                 k
             })
             .collect()
@@ -1994,6 +2004,11 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             Ok(super::modify::TrimPieces { kept, removed })
         }
         EntityKind::Spline(sp) => {
+            // TRIM is planar-only: hit detection and the cut edges are 2D, so a spatial spline
+            // is refused explicitly instead of being projected onto its XY plane.
+            if !sp.is_planar() {
+                return Err(other("Trim of a spatial spline is not available yet: the spline is not planar"));
+            }
             if !sp.is_valid() {
                 return Err(other("Invalid spline."));
             }
@@ -2074,6 +2089,7 @@ pub(crate) fn arraypath(
     align: bool,
 ) -> Result<Vec<Handle>> {
     let pk = curves::entity(s, path)?.kind;
+    curves::reject_spatial_spline(&pk)?;
     let c = Chain::of(&pk).ok_or_else(|| other("Select a line, arc, circle, polyline, ellipse or spline as the path."))?;
     let l = c.len();
     if l <= 1e-12 {
@@ -2162,7 +2178,9 @@ impl Interactive for PathArrayM {
         match (self.path, i) {
             (None, Input::Point(p)) => {
                 let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
-                Chain::of(&curves::entity(s, h)?.kind).ok_or_else(|| other("Select a curve as the path."))?;
+                let pk = curves::entity(s, h)?.kind;
+                curves::reject_spatial_spline(&pk)?;
+                Chain::of(&pk).ok_or_else(|| other("Select a curve as the path."))?;
                 self.path = Some(h);
                 Ok(Step::Continue)
             }

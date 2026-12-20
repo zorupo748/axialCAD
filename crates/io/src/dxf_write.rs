@@ -755,30 +755,32 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
             if !s.fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
                 if let Some(t) = s.fit_opts.start_tangent {
-                    w.p(12, t.to3(0.0));
+                    w.p(12, t);
                 }
                 if let Some(t) = s.fit_opts.end_tangent {
-                    w.p(13, t.to3(0.0));
+                    w.p(13, t);
                 }
             }
             for k in &s.knots {
                 w.f(40, *k);
             }
             for (i, c) in s.control.iter().enumerate() {
-                w.p(10, c.to3(0.0));
+                // The control points are WCS: their z is written as read, so a spatial spline
+                // survives the round-trip instead of being flattened.
+                w.p(10, *c);
                 if let Some(wt) = s.weights.get(i) {
                     w.f(41, *wt);
                 }
             }
             for f in &s.fit {
-                w.p(11, f.to3(0.0));
+                w.p(11, *f);
             }
         }
         EntityKind::Helix(h) => {
             // A cubic spline through points on the helix, then the helix data (DXF Reference).
             w.s(0, "HELIX");
             common(w, e, owner, paper, "AcDbSpline");
-            let (s, z) = h.spline3();
+            let s = h.spline3();
             w.i(70, 0);
             w.i(71, s.degree as i64);
             w.i(72, s.knots.len() as i64);
@@ -789,8 +791,8 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
             for k in &s.knots {
                 w.f(40, *k);
             }
-            for (c, z) in s.control.iter().zip(&z) {
-                w.p(10, c.to3(*z));
+            for c in &s.control {
+                w.p(10, *c);
             }
             w.s(100, "AcDbHelix");
             w.i(90, 29);

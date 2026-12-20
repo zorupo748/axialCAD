@@ -3,7 +3,7 @@
 //! ellipses) are solved numerically: the parameter range is sampled, each sign change of the
 //! condition is narrowed by bisection, and every loop has a fixed bound.
 
-use cadcraft_geom::{Circle, Ellipse, Spline, Vec2, angle_in_sweep};
+use cadcraft_geom::{Circle, Ellipse, Spline, Vec2, Vec3, angle_in_sweep};
 
 /// Parameter samples along a curve (sign changes and length).
 const SAMPLES: usize = 512;
@@ -28,7 +28,7 @@ impl Param<'_> {
         f(&Param { lo, hi, at: &|t| e.at_param(t), d: &|t| v * t.cos() - u * t.sin() })
     }
 
-    fn spline(s: &Spline, f: impl FnOnce(&Param) -> Vec<Vec2>) -> Vec<Vec2> {
+    fn spline<T>(s: &Spline, f: impl FnOnce(&Param) -> Vec<T>) -> Vec<T> {
         let (lo, hi) = s.domain();
         if !(s.is_valid() && lo.is_finite() && hi.is_finite() && hi > lo) {
             return Vec::new();
@@ -45,8 +45,8 @@ impl Param<'_> {
         self.lo + (self.hi - self.lo) * i as f64 / SAMPLES as f64
     }
 
-    /// The point halfway along the curve's length.
-    fn mid(&self) -> Option<Vec2> {
+    /// The parameter halfway along the curve's length (`None` when the curve is degenerate).
+    fn mid_param(&self) -> Option<f64> {
         let pts: Vec<Vec2> = (0..=SAMPLES).map(|i| (self.at)(self.param(i))).collect();
         let lens: Vec<f64> = pts.windows(2).map(|w| if let [a, b] = w { a.dist(*b) } else { 0.0 }).collect();
         let total: f64 = lens.iter().sum();
@@ -57,12 +57,19 @@ impl Param<'_> {
         for (i, l) in lens.iter().enumerate() {
             if run + l >= total / 2.0 && *l > 0.0 {
                 let k = (total / 2.0 - run) / l;
-                let t = self.param(i) + (self.param(i + 1) - self.param(i)) * k;
-                return Some((self.at)(t)).filter(|p| p.is_finite());
+                return Some(self.param(i) + (self.param(i + 1) - self.param(i)) * k);
             }
             run += l;
         }
         None
+    }
+
+    /// The point halfway along the curve's length.
+    fn mid(&self) -> Option<Vec2> {
+        self.mid_param().and_then(|t| {
+            let p = (self.at)(t);
+            p.is_finite().then_some(p)
+        })
     }
 
     /// The points where `cond(point − base, derivative)` is zero: sign changes of the samples,
@@ -161,6 +168,16 @@ pub(super) fn spline_mid(s: &Spline) -> Option<Vec2> {
         return None;
     }
     Param::spline(s, |c| c.mid().into_iter().collect()).first().copied()
+}
+
+/// The midpoint (by length) of an open spline in 3D: the same parameter `spline_mid` finds on
+/// the XY projection, lifted through `eval3`, so a spatial spline snaps to its true elevation.
+/// A planar spline gives bit-identical results (`eval` is `eval3`'s XY projection and its z = 0).
+pub(super) fn spline_mid3(s: &Spline) -> Option<Vec3> {
+    if s.closed {
+        return None;
+    }
+    Param::spline(s, |c| c.mid_param().map(|t| s.eval3(t)).into_iter().collect()).first().copied()
 }
 
 /// The feet of the perpendiculars from `base` to a spline.

@@ -63,7 +63,7 @@ fn active(s: &Session, cmd: &str) -> Result<RefEdit> {
 fn to_host(to_world: &Mat3, e: &Entity, h: Handle, ghost: bool) -> Entity {
     let mut c = e.clone();
     c.handle = h;
-    c.kind.transform(to_world);
+    c.kind.transform(to_world, c.common.extrusion);
     if ghost {
         c.common.transparency = Transparency::Percent(GHOST_FADE);
     }
@@ -74,7 +74,7 @@ fn to_host(to_world: &Mat3, e: &Entity, h: Handle, ghost: bool) -> Entity {
 fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
-    c.kind.transform(inv);
+    c.kind.transform(inv, c.common.extrusion);
     c
 }
 

@@ -431,7 +431,7 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                             let m = cadcraft_geom::Mat3::scale_about(i.insert.xy(), x / i.scale.x);
                             for a in &mut i.attribs {
                                 let mut k = EntityKind::Text(a.text.clone());
-                                k.transform(&m);
+                                k.transform(&m, Vec3::Z);
                                 if let EntityKind::Text(t) = k {
                                     a.text = t;
                                 }

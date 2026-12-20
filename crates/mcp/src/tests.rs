@@ -696,7 +696,13 @@ fn vertical_ucs_ellipse_and_spline_bounds_and_properties() {
     assert_eq!(el_props["objects"][0]["extrusion"], json!([1.0, 0.0, 0.0]));
 
     let sp_props = tool(&mut s, "execute", json!({"command": "properties", "params": {"handles": [sp_handle]}}));
-    assert_eq!(sp_props["objects"][0]["bounds"], json!([[505.0, 150.0], [505.0, 190.0]]));
+    // The spline's points are stored in WCS, so its bounds come from the transformed control
+    // points and carry the transform's rounding (505 ± 1e-13), not an exact stored elevation.
+    let bounds = &sp_props["objects"][0]["bounds"];
+    let (lo, hi) = (bounds[0].as_array().unwrap(), bounds[1].as_array().unwrap());
+    let near = |v: &serde_json::Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-9;
+    assert!(near(&lo[0], 505.0) && near(&lo[1], 150.0) && near(&hi[0], 505.0) && near(&hi[1], 190.0), "{bounds}");
     assert_eq!(sp_props["objects"][0]["extrusion"], json!([1.0, 0.0, 0.0]));
-    assert_eq!(sp_props["objects"][0]["elevation"], json!(505.0));
+    // `elevation` is the legacy field: a spatial spline's elevations live in its control points.
+    assert_eq!(sp_props["objects"][0]["elevation"], json!(0.0));
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::spline_fit::FitOptions;
-use crate::{Bounds2, Vec2};
+use crate::{Bounds2, Vec2, Vec3};
 
 /// Largest B-spline degree treated as valid. Basis evaluation is O(degree²) per sample and
 /// tessellation takes O(degree) samples, so an unbounded degree (DXF/HATCH can declare up to
@@ -9,31 +9,37 @@ use crate::{Bounds2, Vec2};
 /// degree (AutoCAD caps at 11); above this a spline evaluates to its control polygon instead.
 pub const MAX_DEGREE: usize = 64;
 
-/// A (possibly rational) B-spline curve, DXF SPLINE style.
+/// A (possibly rational) B-spline curve, DXF SPLINE style. Control and fit points are 3D (WCS):
+/// a planar spline keeps z = 0, and a spatial one stores its true elevations. The 2D views
+/// (`eval`, `tessellate`, `bounds`) return the exact XY projection — B-spline evaluation is
+/// linear per component, so projecting the control points and evaluating in 2D gives the same
+/// x/y as evaluating in 3D and projecting, bit for bit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Spline {
     pub degree: usize,
     pub knots: Vec<f64>,
-    pub control: Vec<Vec2>,
+    pub control: Vec<Vec3>,
     /// Empty = non-rational (all weights 1).
     #[serde(default)]
     pub weights: Vec<f64>,
     #[serde(default)]
-    pub fit: Vec<Vec2>,
+    pub fit: Vec<Vec3>,
     #[serde(default)]
     pub closed: bool,
     /// How the curve was built from `fit` (knot parametrisation, end tangents, fit tolerance), so
     /// edits to the fit points rebuild it the same way.
     #[serde(default)]
     pub fit_opts: FitOptions,
-    /// OCS elevation (Z in the entity's object coordinate system).
+    /// Legacy OCS elevation, kept for reading older CADCraft data. Geometry lives in the z of
+    /// `control`/`fit`; this field is never used for evaluation, rendering or persistence.
     #[serde(default)]
     pub elevation: f64,
 }
 
 impl Spline {
-    /// A clamped uniform spline over control points.
-    pub fn from_control(control: Vec<Vec2>, degree: usize) -> Spline {
+    /// A clamped uniform spline over control points (planar `Vec2` or spatial `Vec3`).
+    pub fn from_control<P: Into<Vec3> + Copy>(control: Vec<P>, degree: usize) -> Spline {
+        let control: Vec<Vec3> = control.into_iter().map(Into::into).collect();
         let n = control.len();
         let degree = degree.clamp(1, n.saturating_sub(1).max(1));
         let knots = clamped_uniform_knots(n, degree);
@@ -42,7 +48,7 @@ impl Spline {
 
     /// Cubic interpolation through fit points (chord-length parametrisation, natural-ish ends
     /// via a clamped knot vector: solve the banded system for control points).
-    pub fn from_fit_points(fit: &[Vec2]) -> Spline {
+    pub fn from_fit_points<P: Into<Vec3> + Copy>(fit: &[P]) -> Spline {
         Spline::fit_with(fit, false, FitOptions::default())
     }
 
@@ -50,13 +56,20 @@ impl Spline {
     /// include the closing chord; the knot vector is the periodic (unclamped) extension and the
     /// first `degree` control points repeat at the end, so the curve has continuous tangent and
     /// curvature at the seam. A repeated closing fit point is dropped.
-    pub fn from_fit_points_closed(fit: &[Vec2]) -> Spline {
+    pub fn from_fit_points_closed<P: Into<Vec3> + Copy>(fit: &[P]) -> Spline {
         Spline::fit_with(fit, true, FitOptions::default())
     }
 
     /// Interpolation through fit points, open or closed (see `from_fit_points_closed`).
-    pub fn from_fit(fit: &[Vec2], closed: bool) -> Spline {
+    pub fn from_fit<P: Into<Vec3> + Copy>(fit: &[P], closed: bool) -> Spline {
         Spline::fit_with(fit, closed, FitOptions::default())
+    }
+
+    /// Whether every control and fit point lies in the XY plane (z = 0 within tolerance). Planar
+    /// only operations (SPLINEDIT, constraints, 2D offset/fillet/trim) accept a spline only when
+    /// this holds; a spatial spline is rejected explicitly instead of being silently projected.
+    pub fn is_planar(&self) -> bool {
+        self.control.iter().chain(self.fit.iter()).all(|c| c.z.abs() <= 1e-9)
     }
 
     /// Closed with an unclamped (periodic) knot vector, as DXF flags it (group 70 bit 2).
@@ -79,8 +92,14 @@ impl Spline {
         (lo, hi)
     }
 
-    /// Evaluate at parameter `t` (de Boor via basis functions).
+    /// Evaluate at parameter `t` (de Boor via basis functions), as the exact XY projection of
+    /// the spatial curve (see the struct documentation).
     pub fn eval(&self, t: f64) -> Vec2 {
+        self.eval3(t).xy()
+    }
+
+    /// Evaluate at parameter `t` in 3D (de Boor via basis functions).
+    pub fn eval3(&self, t: f64) -> Vec3 {
         if !self.is_valid() {
             return self.control.first().copied().unwrap_or_default();
         }
@@ -88,9 +107,9 @@ impl Spline {
         self.eval_valid(t, lo, hi)
     }
 
-    /// `eval` on a spline `is_valid` has accepted, given its `domain()`, so sampling many points
+    /// `eval3` on a spline `is_valid` has accepted, given its `domain()`, so sampling many points
     /// validates once (`is_valid` walks the knot vector).
-    fn eval_valid(&self, t: f64, lo: f64, hi: f64) -> Vec2 {
+    fn eval_valid(&self, t: f64, lo: f64, hi: f64) -> Vec3 {
         let n = self.control.len().saturating_sub(1);
         let t = t.clamp(lo, hi);
         let span = find_span(n, self.degree, t, &self.knots);
@@ -103,7 +122,7 @@ impl Spline {
             heap = basis(span, t, self.degree, &self.knots);
             &heap
         };
-        let mut p = Vec2::ZERO;
+        let mut p = Vec3::ZERO;
         let mut wsum = 0.0;
         for (k, nb) in b.iter().enumerate() {
             let idx = span + k - self.degree;
@@ -116,7 +135,14 @@ impl Spline {
         if wsum.abs() > 1e-300 { p / wsum } else { p }
     }
 
+    /// Tessellate as the exact XY projection of the spatial curve.
     pub fn tessellate(&self, tol: f64) -> Vec<Vec2> {
+        self.tessellate3(tol).into_iter().map(|p| p.xy()).collect()
+    }
+
+    /// Tessellate in 3D: `n + 1` points of the curve at a tolerance guided by the control
+    /// polygon's length.
+    pub fn tessellate3(&self, tol: f64) -> Vec<Vec3> {
         if !self.is_valid() {
             return self.control.clone();
         }
@@ -141,7 +167,7 @@ impl Spline {
     }
 
     /// `n + 1` points evenly spaced in parameter over the domain (the spline must be valid).
-    fn samples(&self, n: usize) -> impl Iterator<Item = Vec2> + '_ {
+    fn samples(&self, n: usize) -> impl Iterator<Item = Vec3> + '_ {
         let (lo, hi) = self.domain();
         (0..=n).map(move |i| self.eval_valid(lo + (hi - lo) * i as f64 / n as f64, lo, hi))
     }
@@ -163,7 +189,7 @@ impl Spline {
     /// box, which contains the curve (the box of the finite control points when one is not
     /// finite: `hull` skips it, but it would poison every sample).
     pub fn bounds(&self) -> Bounds2 {
-        let hull = Bounds2::from_points(self.control.iter().copied());
+        let hull = Bounds2::from_points(self.control.iter().map(|c| c.xy()));
         let diag = hull.min.dist(hull.max);
         let finite = self.control.iter().all(|c| c.is_finite()) && self.weights.iter().all(|w| w.is_finite());
         // The convex hull property, which makes the control box contain the curve and a
@@ -188,7 +214,7 @@ impl Spline {
             if positive {
                 return hull;
             }
-            return Bounds2::from_points(self.samples(MAX_SAMPLES));
+            return Bounds2::from_points(self.samples(MAX_SAMPLES).map(|p| p.xy()));
         }
         let (lo, hi) = self.domain();
         let floor = 8.min(MAX_SAMPLES / spans);
@@ -201,10 +227,10 @@ impl Spline {
         for (a, b) in self.knot_spans() {
             let seg = segments(budget, (a, b));
             for i in 0..seg {
-                out.add(self.eval_valid(a + (b - a) * i as f64 / seg as f64, lo, hi));
+                out.add(self.eval_valid(a + (b - a) * i as f64 / seg as f64, lo, hi).xy());
             }
         }
-        out.add(self.eval_valid(hi, lo, hi));
+        out.add(self.eval_valid(hi, lo, hi).xy());
         out
     }
 
@@ -346,14 +372,14 @@ mod tests {
         n
     }
 
-    /// `eval` before it evaluated on the stack, kept as the reference.
-    fn eval_ref(s: &Spline, t: f64) -> Vec2 {
+    /// `eval3` before it evaluated on the stack, kept as the reference.
+    fn eval_ref(s: &Spline, t: f64) -> Vec3 {
         let n = s.control.len() - 1;
         let (lo, hi) = s.domain();
         let t = t.clamp(lo, hi);
         let span = find_span(n, s.degree, t, &s.knots);
         let b = basis_ref(span, t, s.degree, &s.knots);
-        let mut p = Vec2::ZERO;
+        let mut p = Vec3::ZERO;
         let mut wsum = 0.0;
         for (k, nb) in b.iter().enumerate() {
             let idx = span + k - s.degree;
@@ -395,14 +421,15 @@ mod tests {
             let (lo, hi) = s.domain();
             for i in -20..=1020 {
                 let t = lo + (hi - lo) * i as f64 / 1000.0;
-                let got = s.eval(t);
+                let got = s.eval3(t);
                 let want = eval_ref(&s, t);
                 assert_eq!(
-                    (got.x.to_bits(), got.y.to_bits()),
-                    (want.x.to_bits(), want.y.to_bits()),
+                    (got.x.to_bits(), got.y.to_bits(), got.z.to_bits()),
+                    (want.x.to_bits(), want.y.to_bits(), want.z.to_bits()),
                     "degree {} at {t}: {got:?} vs {want:?}",
                     s.degree
                 );
+                assert_eq!(s.eval(t), got.xy(), "the 2D eval is the exact XY projection");
                 let span = find_span(s.control.len() - 1, s.degree, t.clamp(lo, hi), &s.knots);
                 let b = basis(span, t.clamp(lo, hi), s.degree, &s.knots);
                 let r = basis_ref(span, t.clamp(lo, hi), s.degree, &s.knots);
@@ -447,7 +474,7 @@ mod tests {
     /// except for a peak of 50 at t = 0.50035, inside a span of width 1e-4 that no point of a
     /// uniform grid of up to 4000 hits (0.50025 and 0.5005 are the nearest).
     fn narrow_span() -> Spline {
-        let control = (0..7).map(|i| Vec2::new(i as f64, if i == 3 { 100.0 } else { 0.0 })).collect();
+        let control = (0..7).map(|i| Vec3::new(i as f64, if i == 3 { 100.0 } else { 0.0 }, 0.0)).collect();
         Spline { degree: 2, knots: vec![0.0, 0.0, 0.0, 0.5003, 0.5003, 0.5004, 0.5004, 1.0, 1.0, 1.0], control, ..Spline::default() }
     }
 
@@ -463,7 +490,7 @@ mod tests {
         let (a, b) = (0.5003, 0.5004);
         let peak = (0..=10_000).map(|i| s.eval(a + (b - a) * i as f64 / 10_000.0)).fold(Vec2::ZERO, |m, p| if p.y > m.y { p } else { m });
         assert!(peak.y > 58.0 && peak.y < 59.0, "{peak:?}");
-        let hull = Bounds2::from_points(s.control.iter().copied());
+        let hull = Bounds2::from_points(s.control.iter().map(|c| c.xy()));
         let diag = hull.min.dist(hull.max);
         let got = s.bounds();
         assert!(got.max.y <= peak.y + 1e-9 * diag && got.max.y >= peak.y - 1e-2 * diag, "{got:?} vs peak {peak:?}");
@@ -479,7 +506,7 @@ mod tests {
         let (a, b) = (0.5003, 0.5004);
         let peak = (0..=1000).map(|i| s.eval(a + (b - a) * i as f64 / 1000.0)).fold(Vec2::ZERO, |m, p| if p.y > m.y { p } else { m });
         assert!((peak.x - 3.0).abs() < 1e-9 && (peak.y - 50.0).abs() < 1e-9, "{peak:?}");
-        let hull = Bounds2::from_points(s.control.iter().copied());
+        let hull = Bounds2::from_points(s.control.iter().map(|c| c.xy()));
         let diag = hull.min.dist(hull.max);
         // One uniform grid, at the count `bounds` used to take or at the cap, steps over the span
         // and sees only the flat parts of the curve.
@@ -556,7 +583,11 @@ mod tests {
                     .fold(0.0, f64::max);
                 assert!(err <= 1e-3 * diag, "degree {} with {} control points at scale {k}: {b:?} vs {want:?}", s.degree, s.control.len());
                 // The curve lies in its control points' convex hull (positive weights), up to rounding.
-                assert!(Bounds2::from_points(s.control.iter().copied()).expand(1e-9 * diag).contains_box(&b), "degree {} at scale {k}", s.degree);
+                assert!(
+                    Bounds2::from_points(s.control.iter().map(|c| c.xy())).expand(1e-9 * diag).contains_box(&b),
+                    "degree {} at scale {k}",
+                    s.degree
+                );
             }
         }
     }
@@ -620,12 +651,83 @@ mod tests {
         // spline is treated as invalid, so eval/tessellate fall back to the control polygon
         // instead of doing O(degree^2) work per sample (CWE-407, rows 18/28).
         let degree = 50_000usize;
-        let control = vec![Vec2::ZERO; degree + 2];
+        let control = vec![Vec3::ZERO; degree + 2];
         let knots = clamped_uniform_knots(control.len(), degree);
         let s = Spline { degree, knots, control: control.clone(), ..Spline::default() };
         assert!(!s.is_valid(), "a degree-{degree} spline must be rejected as invalid");
         // Returns the control polygon rather than sampling, so this is fast.
         assert_eq!(s.tessellate(1e-3).len(), control.len());
+    }
+
+    /// A degree-1 spline is its control polygon: the spatial evaluation is the exact lerp, an
+    /// independent oracle for `eval3`.
+    #[test]
+    fn eval3_of_a_degree_one_spline_is_the_exact_lerp() {
+        let s = Spline::from_control(vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 5.0)], 1);
+        assert!(s.is_valid());
+        for i in 0..=10 {
+            let t = i as f64 / 10.0;
+            let want = Vec3::new(10.0 * t, 0.0, 5.0 * t);
+            assert!(s.eval3(t).near(want, 1e-12), "t={t}: {:?} vs {want:?}", s.eval3(t));
+            // The 2D eval is the exact XY projection.
+            assert_eq!(s.eval(t), want.xy());
+        }
+        assert!(!s.is_planar(), "z = 5 control point is spatial");
+    }
+
+    /// A rational degree-1 spline, evaluated by hand: at t the basis is (1-t, t), so
+    /// C(t) = (P0·w0·(1-t) + P1·w1·t) / (w0·(1-t) + w1·t).
+    #[test]
+    fn eval3_of_a_rational_spline_matches_the_hand_computation() {
+        let mut s = Spline::from_control(vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 5.0)], 1);
+        s.weights = vec![1.0, 2.0];
+        let t = 0.25;
+        let (w0, w1) = (1.0, 2.0);
+        let num = Vec3::new(0.0, 0.0, 0.0) * (w0 * (1.0 - t)) + Vec3::new(10.0, 0.0, 5.0) * (w1 * t);
+        let den = w0 * (1.0 - t) + w1 * t;
+        let want = num / den;
+        assert!(s.eval3(t).near(want, 1e-12), "{:?} vs {want:?}", s.eval3(t));
+    }
+
+    /// A spatial fit interpolates its 3D fit points: each fit point is on the curve at its
+    /// chord-length parameter (the fit machinery solves x, y and z with the same system).
+    #[test]
+    fn fit_with_spatial_points_passes_through_them_in_3d() {
+        let fit =
+            [Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 5.0), Vec3::new(20.0, 10.0, 5.0), Vec3::new(30.0, 10.0, 0.0), Vec3::new(40.0, 0.0, -5.0)];
+        let s = Spline::from_fit_points(&fit);
+        assert!(s.is_valid() && !s.is_planar());
+        let u = crate::spline_fit::params(&fit, s.fit_opts.knots, s.closed);
+        for (q, t) in fit.iter().zip(&u) {
+            assert!(s.eval3(*t).near(*q, 1e-6), "fit point {q:?} at {t}: {:?}", s.eval3(*t));
+        }
+    }
+
+    /// Planar points give bit-identical splines whether passed as Vec2 (the pre-3D API) or as
+    /// Vec3 with z = 0: chord lengths, knots and the solved control points are the same.
+    #[test]
+    fn planar_fit_is_bit_identical_for_vec2_and_vec3_input() {
+        let planar = [Vec2::new(0.0, 0.0), Vec2::new(10.0, 2.0), Vec2::new(20.0, 10.0), Vec2::new(30.0, 10.0), Vec2::new(40.0, 0.0)];
+        let as3: Vec<Vec3> = planar.iter().map(|p| p.to3(0.0)).collect();
+        let a = Spline::from_fit_points(&planar);
+        let b = Spline::from_fit_points(&as3);
+        assert_eq!(a, b, "Vec2 and Vec3 (z = 0) input must build the same spline");
+        let closed_a = Spline::from_fit_points_closed(&planar);
+        let closed_b = Spline::from_fit_points_closed(&as3);
+        assert_eq!(closed_a, closed_b);
+    }
+
+    /// `tessellate` is the exact XY projection of `tessellate3`.
+    #[test]
+    fn tessellate_is_the_xy_projection_of_tessellate3() {
+        let s =
+            Spline::from_control(vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 5.0, 5.0), Vec3::new(20.0, 0.0, 0.0), Vec3::new(30.0, 5.0, -5.0)], 3);
+        let a = s.tessellate(0.01);
+        let b = s.tessellate3(0.01);
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(*x, y.xy());
+        }
     }
 
     #[test]

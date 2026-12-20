@@ -52,6 +52,7 @@ mod region_roundtrip;
 mod roundtrip_audit;
 mod skipped_records;
 mod sortents;
+mod spline_3d;
 mod spline_fit_data;
 mod split_entities_section;
 mod style_typeface;

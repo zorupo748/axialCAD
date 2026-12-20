@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Insert, MAX_BLOCK_DEPTH, Space};
-use cadcraft_geom::{Mat3, Vec2};
+use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::super::*;
@@ -267,7 +267,8 @@ fn self_check(t: &Tally) -> Value {
 fn shape_key(k: &EntityKind) -> Option<String> {
     let origin = k.grips().first().copied().filter(|p| p.is_finite())?;
     let mut k = k.clone();
-    k.transform(&Mat3::translate(Vec2::ZERO - origin));
+    // A detached kind carries no extrusion; a pure translation key is consistent either way.
+    k.transform(&Mat3::translate(Vec2::ZERO - origin), Vec3::Z);
     let mut v = serde_json::to_value(&k).ok()?;
     round(&mut v, 0);
     Some(v.to_string())

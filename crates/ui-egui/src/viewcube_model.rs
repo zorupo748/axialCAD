@@ -629,28 +629,26 @@ fn sample_ellipse_3d(el: &cadcraft_doc::Ellipse, extrusion: Vec3, count: usize, 
     }
 }
 
-/// Discretize a spline in 3D.
-fn sample_spline_3d(sp: &cadcraft_geom::Spline, extrusion: Vec3, out: &mut Vec<WireSegment>) {
-    let pts2 = sp.tessellate(0.05);
-    if pts2.len() >= 2 {
+/// Discretize a spline in 3D. DXF SPLINE control points are WCS, so the 3D samples are used
+/// as they are (no OCS lift, no hardcoded z = 0).
+fn sample_spline_3d(sp: &cadcraft_geom::Spline, _extrusion: Vec3, out: &mut Vec<WireSegment>) {
+    let pts = sp.tessellate3(0.05);
+    if pts.len() >= 2 {
         let mut prev: Option<Vec3> = None;
-        for p in pts2 {
-            let pt3 = lift_to_wcs(p, 0.0, extrusion);
+        for p in pts {
             if let Some(p0) = prev
-                && !p0.near(pt3, 1e-12)
+                && !p0.near(p, 1e-12)
             {
-                out.push(WireSegment::new(p0, pt3));
+                out.push(WireSegment::new(p0, p));
             }
-            prev = Some(pt3);
+            prev = Some(p);
         }
     } else if sp.control.len() >= 2 {
         for w in sp.control.windows(2) {
-            if let (Some(&a), Some(&b)) = (w.first(), w.get(1)) {
-                let p1 = lift_to_wcs(a, 0.0, extrusion);
-                let p2 = lift_to_wcs(b, 0.0, extrusion);
-                if !p1.near(p2, 1e-12) {
-                    out.push(WireSegment::new(p1, p2));
-                }
+            if let (Some(&a), Some(&b)) = (w.first(), w.get(1))
+                && !a.near(b, 1e-12)
+            {
+                out.push(WireSegment::new(a, b));
             }
         }
     }

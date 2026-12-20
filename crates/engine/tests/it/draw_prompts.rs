@@ -35,7 +35,7 @@ fn spline_rejects_text_and_switches_method() {
     assert!(logged(&s, "Point or option keyword required."));
     s.cmdline("").unwrap();
     let EntityKind::Spline(sp) = last(&s) else { panic!("no spline") };
-    assert_eq!(sp.fit, [Vec2::ZERO, Vec2::new(5.0, 5.0), Vec2::new(10.0, 0.0)], "no point was swallowed");
+    assert_eq!(sp.fit.iter().map(|p| p.xy()).collect::<Vec<_>>(), [Vec2::ZERO, Vec2::new(5.0, 5.0), Vec2::new(10.0, 0.0)], "no point was swallowed");
 
     // Method > CV switches to drawing by control vertices.
     s.cmdline("spline m cv 0,0 1,1 2,0 3,1").unwrap();

@@ -381,25 +381,19 @@ fn ellipse_bounds3(el: &crate::Ellipse, extrusion: Vec3) -> crate::Bounds3 {
     b
 }
 
-fn spline_bounds3(s: &cadcraft_geom::Spline, extrusion: Vec3) -> crate::Bounds3 {
-    let b2 = s.bounds();
-    if b2.is_empty() {
-        return crate::Bounds3::EMPTY;
-    }
-    if extrusion.near(Vec3::Z, 1e-6) {
-        return crate::Bounds3::new(Vec3::new(b2.min.x, b2.min.y, s.elevation), Vec3::new(b2.max.x, b2.max.y, s.elevation));
-    }
-    let mat = Mat4::ocs(extrusion);
-    let to_wcs = |q: Vec2| mat.apply(Vec3::new(q.x, q.y, s.elevation));
+fn spline_bounds3(s: &cadcraft_geom::Spline, _extrusion: Vec3) -> crate::Bounds3 {
+    // DXF SPLINE control points are WCS, so the spatial bounds come straight from the curve's
+    // own 3D points, whatever the entity extrusion says. The samples bound the curve up to the
+    // tessellation chord error, as the 2D bounds do; the control box is the fallback.
     let mut b = crate::Bounds3::EMPTY;
-    let pts = s.tessellate(1e-3);
+    let pts = s.tessellate3(1e-3);
     if pts.is_empty() {
         for q in &s.control {
-            b.add_point(to_wcs(*q));
+            b.add_point(*q);
         }
     } else {
         for q in pts {
-            b.add_point(to_wcs(q));
+            b.add_point(q);
         }
     }
     b

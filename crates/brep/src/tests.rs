@@ -222,7 +222,7 @@ fn test_deterministic_translations_suite() {
 
     for v in test_vectors {
         current = current.translate(v).expect("deterministic translation");
-        total_offset = total_offset + v;
+        total_offset += v;
         assert_eq!(current.boundaries_count(), 1);
 
         let bbox = current.bounding_box();

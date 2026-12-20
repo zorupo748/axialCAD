@@ -1,12 +1,12 @@
 //! SPLINE's fit options: Knots, start/end Tangency, toLerance and Object (turn a polyline into a
 //! spline), for the prompt machine in `draw.rs` and the JSON form.
 
-use cadcraft_doc::{EntityKind, Handle};
-use cadcraft_geom::{FitOptions, KnotParam, Spline, Vec2};
+use cadcraft_doc::{Entity, EntityKind, Handle};
+use cadcraft_geom::{FitOptions, KnotParam, Spline, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::machines::{SelOutcome, SelectPhase, number};
-use super::{bad, curves, distinct_points, f64_or, point_param, targets};
+use super::{bad, curves, distinct_points3, f64_or, point_param, targets};
 use crate::{Accept, EngineError, Input, Prompt, Result, Session};
 
 fn other(m: impl Into<String>) -> EngineError {
@@ -97,10 +97,10 @@ impl SplineAsk {
                     _ => return Ok(Outcome::Stay),
                 };
                 if start {
-                    opts.start_tangent = dir.map(Vec2::normalized);
+                    opts.start_tangent = dir.map(|d| d.normalized().to3(0.0));
                     Ok(Outcome::Back)
                 } else {
-                    opts.end_tangent = dir.map(Vec2::normalized);
+                    opts.end_tangent = dir.map(|d| d.normalized().to3(0.0));
                     Ok(Outcome::Finish)
                 }
             }
@@ -132,25 +132,29 @@ impl SplineAsk {
 /// Our polylines keep no spline frame: PEDIT Spline replaces the vertices with points on the
 /// curve. Those points become the fit points, so the spline follows the smoothed shape; a
 /// closed polyline gives a closed (periodic) spline. Arc segments (PEDIT Fit, or drawn arcs) are
-/// refused: fit points would lose the arcs.
-pub(super) fn polyline_spline(k: &EntityKind, opts: FitOptions) -> std::result::Result<Spline, &'static str> {
-    let (pts, closed): (Vec<Vec2>, bool) = match k {
+/// refused: fit points would lose the arcs. The vertices are brought to WCS (a polyline's are
+/// OCS + elevation, a 3D polyline's already are), so the spline keeps the polyline's elevation
+/// in the z of its points instead of dropping it.
+pub(super) fn polyline_spline(e: &Entity, opts: FitOptions) -> std::result::Result<Spline, &'static str> {
+    let (pts, closed): (Vec<Vec3>, bool) = match &e.kind {
         EntityKind::LwPolyline(pl) => {
             if pl.vertices.iter().any(|v| v.bulge.abs() > 1e-12) {
                 return Err("it has arc segments");
             }
-            (pl.vertices.iter().map(|v| v.p).collect(), pl.closed)
+            let mat = cadcraft_geom::Mat4::ocs(e.common.extrusion);
+            let pts = pl.vertices.iter().map(|v| mat.apply(Vec3::new(v.p.x, v.p.y, pl.elevation))).collect();
+            (pts, pl.closed)
         }
         EntityKind::Polyline3d(pl) => {
             let z0 = pl.points.first().map(|p| p.z).unwrap_or(0.0);
             if pl.points.iter().any(|p| (p.z - z0).abs() > 1e-9) {
                 return Err("it is not planar");
             }
-            (pl.points.iter().map(|p| p.xy()).collect(), pl.closed)
+            (pl.points.clone(), pl.closed)
         }
         _ => return Err("it is not a polyline"),
     };
-    let mut pts = distinct_points(&pts);
+    let mut pts = distinct_points3(&pts);
     if closed && pts.len() > 2 && pts.first().zip(pts.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
         pts.pop();
     }
@@ -173,9 +177,13 @@ pub(super) fn convert_objects(s: &mut Session, hs: &[Handle], opts: FitOptions) 
             s.echo("1 object was on a locked layer.");
             continue;
         }
-        match polyline_spline(&e.kind, opts) {
+        match polyline_spline(&e, opts) {
             Ok(sp) => {
-                s.doc_mut()?.modify_entity(*h, |e| e.kind = EntityKind::Spline(sp))?;
+                // The spline stores WCS points: the polyline's OCS extrusion no longer applies.
+                s.doc_mut()?.modify_entity(*h, |e| {
+                    e.kind = EntityKind::Spline(sp);
+                    e.common.extrusion = Vec3::Z;
+                })?;
                 n += 1;
             }
             Err(why) => s.echo(format!("Object not converted: {why}.")),
@@ -196,12 +204,12 @@ pub(super) fn json_options(s: &Session, p: &Value) -> Result<FitOptions> {
             .and_then(|t| KnotParam::parse(&t))
             .ok_or_else(|| bad("spline", "`knots` must be \"chord\", \"sqrt\" or \"uniform\""))?,
     };
-    let tangent = |key: &str| -> Result<Option<Vec2>> {
+    let tangent = |key: &str| -> Result<Option<Vec3>> {
         match p.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(_) => point_param(p, key)
                 .filter(|d| d.len() > 1e-12)
-                .map(|d| Some(d.normalized()))
+                .map(|d| Some(d.normalized().to3(0.0)))
                 .ok_or_else(|| bad("spline", format!("`{key}` must be a non-zero direction [dx, dy]"))),
         }
     };
@@ -229,8 +237,11 @@ pub(super) fn run_object(s: &mut Session, p: &Value) -> Result<Value> {
         if curves::is_locked(s, *h) {
             return Err(other("The object is on a locked layer."));
         }
-        let sp = polyline_spline(&e.kind, opts).map_err(|why| other(format!("Object {} not converted: {why}.", h.hex())))?;
-        s.doc_mut()?.modify_entity(*h, |e| e.kind = EntityKind::Spline(sp))?;
+        let sp = polyline_spline(&e, opts).map_err(|why| other(format!("Object {} not converted: {why}.", h.hex())))?;
+        s.doc_mut()?.modify_entity(*h, |e| {
+            e.kind = EntityKind::Spline(sp);
+            e.common.extrusion = Vec3::Z;
+        })?;
         converted.push(h.hex());
     }
     Ok(json!({ "handles": converted }))

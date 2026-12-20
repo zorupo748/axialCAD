@@ -488,10 +488,10 @@ fn gather_in(
             }
         }
         let mut sink = Sink { osmode, aperture, probe, cands: &mut cands, near: &mut near_prims };
-        sink.object(&e.kind, None);
+        sink.object(&e.kind, e.common.extrusion, None);
         // A block reference snaps to the objects inside it, placed by its transform.
         if let EntityKind::Insert(ins) = &e.kind {
-            block_leaves(d, ins, &Mat3::IDENTITY, 0, &mut budget, frozen, &mut |k, m| sink.object(k, Some(m)));
+            block_leaves(d, ins, &Mat3::IDENTITY, 0, &mut budget, frozen, &mut |k, x, m| sink.object(k, x, Some(m)));
         }
         if let EntityKind::Dimension(dm) = &e.kind {
             sink.dimension(d, dm, &mut budget, frozen);
@@ -607,7 +607,7 @@ struct Sink<'a> {
 impl Sink<'_> {
     /// The snap points of one object; `xf` places an object from inside a block reference
     /// (whose primitives far from the cursor are skipped).
-    fn object(&mut self, kind: &EntityKind, xf: Option<&Mat3>) {
+    fn object(&mut self, kind: &EntityKind, extrusion: Vec3, xf: Option<&Mat3>) {
         let osmode = self.osmode;
         // OSNAPHATCH = 0: hatches are left out.
         if osmode & mode::HATCH == 0 && matches!(kind, EntityKind::Hatch(_)) {
@@ -619,7 +619,22 @@ impl Sink<'_> {
         {
             self.cands.extend(s.corners.iter().map(|c| (mode::END, at(c.xy()))));
         }
+        // A polyline's prims are in its OCS; project them to the XY of their WCS position first
+        // (the block/viewport transform `xf` applies afterwards, in the WCS frame). The OCS → WCS
+        // map restricted to the polyline plane is the 2D affine below, so `xform_prim` handles
+        // arcs under the projection exactly (arcs become ellipses, as under any non-similarity).
+        let ocs_xf = match kind {
+            EntityKind::LwPolyline(pl) if !extrusion.near(Vec3::Z, 1e-6) => {
+                let (ax, ay, az) = cadcraft_geom::Mat4::ocs_basis(extrusion);
+                Some(Mat3 { a: ax.x, b: ax.y, c: ay.x, d: ay.y, e: az.x * pl.elevation, f: az.y * pl.elevation })
+            }
+            _ => None,
+        };
         for p in kind.prims() {
+            let p = match &ocs_xf {
+                Some(m) => xform_prim(&p, m),
+                None => p,
+            };
             let p = match xf {
                 Some(m) => {
                     let p = xform_prim(&p, m);
@@ -717,7 +732,11 @@ impl Sink<'_> {
             // The centroid of the area a closed polyline or spline encloses.
             let pts = match kind {
                 EntityKind::LwPolyline(pl) if pl.closed => {
-                    cadcraft_geom::Polyline { vertices: pl.vertices.clone(), closed: true }.tessellate(self.aperture / 10.0)
+                    let pts = cadcraft_geom::Polyline { vertices: pl.vertices.clone(), closed: true }.tessellate(self.aperture / 10.0);
+                    match &ocs_xf {
+                        Some(m) => pts.into_iter().map(|q| m.apply(q)).collect(),
+                        None => pts,
+                    }
                 }
                 EntityKind::Spline(s) if s.closed => s.tessellate(1e-3),
                 _ => Vec::new(),
@@ -748,7 +767,7 @@ impl Sink<'_> {
                     col_spacing: 0.0,
                     row_spacing: 0.0,
                 };
-                block_leaves(d, &ins, &Mat3::IDENTITY, 0, budget, frozen, &mut |k, m| self.object(k, Some(m)));
+                block_leaves(d, &ins, &Mat3::IDENTITY, 0, budget, frozen, &mut |k, x, m| self.object(k, x, Some(m)));
             }
             None => {
                 let g = cadcraft_render::dimension_in(d, dm);
@@ -793,7 +812,15 @@ fn dim_def_points(dm: &cadcraft_doc::Dimension) -> Vec<Vec2> {
 /// Calls `f` with each object drawn by a block reference and the transform placing it, nested
 /// references expanded (within [`MAX_BLOCK_DEPTH`] levels and `budget` objects); objects that
 /// aren't drawn (hidden, on a layer that is off or frozen, attribute definitions) are left out.
-fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut usize, frozen: &[String], f: &mut dyn FnMut(&EntityKind, &Mat3)) {
+fn block_leaves(
+    d: &Drawing,
+    ins: &Insert,
+    m: &Mat3,
+    depth: usize,
+    budget: &mut usize,
+    frozen: &[String],
+    f: &mut dyn FnMut(&EntityKind, Vec3, &Mat3),
+) {
     if depth >= MAX_BLOCK_DEPTH {
         return;
     }
@@ -825,7 +852,7 @@ fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut 
                 match &be.kind {
                     EntityKind::AttDef(_) => {}
                     EntityKind::Insert(inner) => block_leaves(d, inner, &mm, depth + 1, budget, frozen, f),
-                    k => f(k, &mm),
+                    k => f(k, be.common.extrusion, &mm),
                 }
             }
         }
@@ -838,7 +865,7 @@ fn prim_near(p: &Prim, probe: &Bounds2, aperture: f64) -> bool {
         Prim::Seg(s) => s.bounds(),
         Prim::Circle(c) => c.bounds(),
         Prim::Ellipse(e) => e.bounds(),
-        Prim::Spline(s) => Bounds2::from_points(s.control.iter().copied()),
+        Prim::Spline(s) => Bounds2::from_points(s.control.iter().map(|c| c.xy())),
         Prim::Point(q) => Bounds2::new(*q, *q),
         Prim::Infinite { .. } => return true,
         Prim::Fill(f) => Bounds2::from_points(f.iter().copied()),
@@ -879,8 +906,10 @@ fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
         },
         Prim::Ellipse(e) => Prim::Ellipse(xform_ellipse(e, m)),
         Prim::Spline(s) => {
+            // `transform` maps the xy of every control/fit point, keeps their z and turns the
+            // end tangents with the map (the old inline point loop left the tangents behind).
             let mut s = s.clone();
-            s.control.iter_mut().chain(s.fit.iter_mut()).for_each(|q| *q = m.apply(*q));
+            s.transform(m);
             Prim::Spline(s)
         }
         Prim::Point(q) => Prim::Point(m.apply(*q)),

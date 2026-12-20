@@ -1,5 +1,5 @@
 use cadcraft_doc::{EntityKind, Handle, Space};
-use cadcraft_geom::{Arc, Polyline, Vec2};
+use cadcraft_geom::{Arc, Polyline, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -16,8 +16,10 @@ fn h(r: &Value) -> String {
     r["handle"].as_str().or_else(|| r["handles"][0].as_str()).unwrap().to_string()
 }
 
-fn near(a: Vec2, x: f64, y: f64) -> bool {
-    a.near(Vec2::new(x, y), 1e-6)
+fn near(a: impl Into<Vec3>, x: f64, y: f64) -> bool {
+    // Spline fit/control points are Vec3 after the 3D migration; compare the XY projection
+    // (planar splines keep z = 0, so this matches the old Vec2 behaviour exactly).
+    a.into().xy().near(Vec2::new(x, y), 1e-6)
 }
 
 fn pline(s: &mut Session, pts: Value, closed: bool) -> String {
@@ -177,6 +179,27 @@ fn splinedit_json_and_command_line() {
     s.cmdline("f p 4").unwrap();
     assert!(s.running.is_none());
     assert!(matches!(last(&s), EntityKind::LwPolyline(_)));
+}
+
+#[test]
+fn splinedit_rejects_spatial_spline() {
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({"control": [[0, 0], [2, 3], [4, 0], [6, 3]]})).unwrap());
+    // Give the control points a real z: the spline becomes spatial (not planar).
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(Handle::parse_hex(&sp).unwrap(), |e| {
+            if let EntityKind::Spline(x) = &mut e.kind {
+                for c in &mut x.control {
+                    c.z = 5.0;
+                }
+            }
+        })
+        .unwrap();
+    let err = s.execute("splinedit", &json!({"handle": sp, "option": "move", "index": 1, "to": [1, 5]})).unwrap_err();
+    assert!(err.to_string().contains("spatial"), "{err}");
+    // The spatial spline is rejected up front: nothing was edited.
+    assert!(matches!(kind(&s, &sp), EntityKind::Spline(x) if x.control[1].near(Vec3::new(2.0, 3.0, 5.0), 1e-9)));
 }
 
 // ---------------- LENGTHEN ----------------

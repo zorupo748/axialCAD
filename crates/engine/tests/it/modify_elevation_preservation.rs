@@ -61,7 +61,10 @@ fn join_and_explode_preserve_z_elevation() {
 }
 
 #[test]
-fn splinedit_close_preserves_elevation() {
+fn splinedit_rejects_a_spatial_spline_and_keeps_its_data() {
+    // The spline.cv command stores its 3D control points (z = 30 here). SPLINEDIT is a planar
+    // only command: it must reject the spatial spline explicitly instead of editing a projected
+    // copy, and leave the original data untouched.
     let mut s = Session::new();
     let sr = s
         .execute(
@@ -70,8 +73,9 @@ fn splinedit_close_preserves_elevation() {
         )
         .unwrap();
     let sh = sr["handle"].as_str().unwrap();
-    s.execute("splinedit", &json!({ "handle": sh, "option": "close" })).unwrap();
+    let err = s.execute("splinedit", &json!({ "handle": sh, "option": "close" })).unwrap_err();
+    assert!(err.to_string().contains("spatial"), "{err}");
     let EntityKind::Spline(sp) = &s.doc().unwrap().entity(Handle::parse_hex(sh).unwrap()).unwrap().kind else { panic!("expected Spline") };
-    assert!((sp.elevation - 30.0).abs() < 1e-9);
-    assert!(sp.closed);
+    assert!(!sp.closed, "the rejected edit changed nothing");
+    assert!(sp.control.iter().all(|c| (c.z - 30.0).abs() < 1e-9), "the z data is intact: {:?}", sp.control);
 }

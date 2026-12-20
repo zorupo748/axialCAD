@@ -90,7 +90,7 @@ fn drawn(d: &Drawing, h: Handle) -> Vec<Entity> {
         .take(MAX_PREVIEW)
         .map(|e| {
             let mut kind = e.kind.clone();
-            kind.transform(&m);
+            kind.transform(&m, e.common.extrusion);
             Entity { handle: Handle(0), common: under(&e.common, r), kind }
         })
         .collect();

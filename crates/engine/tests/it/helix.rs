@@ -4,7 +4,7 @@
 use cadcraft_doc::{EntityKind, Handle, Helix, Space};
 use cadcraft_engine::Session;
 use cadcraft_engine::snap::{self, mode};
-use cadcraft_geom::{Spline, Vec2};
+use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 fn h(v: &Value) -> Handle {
@@ -26,16 +26,15 @@ fn helix_is_an_object_on_its_points() {
     assert_eq!((x.base_radius, x.top_radius, x.height, x.turns, x.ccw), (3.0, 1.0, 8.0, 4.0, true));
     assert_eq!(s.doc().unwrap().entity(a).unwrap().kind.type_name(), "Helix");
     assert!((x.turn_height() - 2.0).abs() < 1e-12);
-    // The spline seen from above runs through the helix's points, and the heights of its
-    // control points make the 3D spline run through them too.
-    let (sp, z) = x.spline3();
-    let height = Spline { control: z.iter().map(|z| Vec2::new(*z, 0.0)).collect(), ..sp.clone() };
+    // The 3D spline runs through the helix's 3D fit points; its XY projection is the spline
+    // seen from above.
+    let sp = x.spline3();
     let (lo, hi) = sp.domain();
     let fit = x.fit_points();
     for (i, p) in fit.iter().enumerate() {
         let t = lo + (hi - lo) * i as f64 / (fit.len() - 1) as f64;
+        assert!(sp.eval3(t).near(*p, 1e-6), "{i}: {:?} vs {p:?}", sp.eval3(t));
         assert!(sp.eval(t).near(p.xy(), 1e-6), "{i}: {:?} vs {p:?}", sp.eval(t));
-        assert!((height.eval(t).x - p.z).abs() < 1e-6, "{i}: z {} vs {}", height.eval(t).x, p.z);
     }
     // Between the points the spline stays on the helix's radius closely.
     for i in 0..200 {

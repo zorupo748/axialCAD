@@ -16,6 +16,10 @@ pub(super) fn run_splinedit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(other("The object is on a locked layer."));
     }
     let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
+    // Only planar splines can be edited yet; never project a spatial one silently.
+    if !sp.is_planar() {
+        return Err(other("SPLINEDIT is not available for spatial splines yet."));
+    }
     let opt = str_param(p, "option").ok_or_else(|| bad("splinedit", "`option` is required"))?.to_ascii_lowercase();
     if opt == "join" {
         let others = targets(s, &json!({ "handles": p.get("handles2").cloned().unwrap_or(Value::Null) }))?;
@@ -54,7 +58,8 @@ fn edit(sp: &Spline, opt: &str, p: &Value) -> Result<EntityKind> {
         "reverse" => spline(curves::reverse_spline(sp)),
         "purge" => spline(without_fit(sp.clone())),
         "refit" => {
-            let fit = points_param(p, "fit").unwrap_or_else(|| sp.fit.clone());
+            // Planar spline (checked on entry): 2D `fit` points land at z = 0 exactly.
+            let fit: Vec<Vec3> = points_param(p, "fit").map(|vs| vs.into_iter().map(|v| v.to3(0.0)).collect()).unwrap_or_else(|| sp.fit.clone());
             if fit.len() < 2 || fit.len() > MAX_GEN {
                 return Err(other("The spline has no fit data; give `fit` points."));
             }
@@ -110,7 +115,7 @@ fn spline_open(sp: &Spline) -> Spline {
     if !sp.closed {
         return sp.clone();
     }
-    let trim = |v: &[Vec2]| -> Vec<Vec2> {
+    let trim = |v: &[Vec3]| -> Vec<Vec3> {
         let mut v = v.to_vec();
         if v.len() > 2 && v.first().zip(v.last()).is_some_and(|(a, b)| a.near(*b, 1e-9)) {
             v.pop();
@@ -147,13 +152,13 @@ fn move_fit(sp: &Spline, i: usize, to: Vec2) -> Result<Spline> {
     // A kink (a repeated point) moves as one.
     let at = *f;
     for q in fit.iter_mut().skip(i).take_while(|q| q.near(at, 1e-12)) {
-        *q = to;
+        *q = to.to3(0.0);
     }
     Ok(sp.refit(&fit, sp.closed))
 }
 
 /// The index after fit point `i` and its repeats (a kink).
-fn after(fit: &[Vec2], i: usize) -> usize {
+fn after(fit: &[Vec3], i: usize) -> usize {
     let Some(at) = fit.get(i) else { return fit.len() };
     i + 1 + fit.iter().skip(i + 1).take_while(|q| q.near(*at, 1e-12)).count()
 }
@@ -170,7 +175,7 @@ fn add_fit(sp: &Spline, i: usize, to: Vec2, before: bool) -> Result<Spline> {
     let mut fit = sp.fit.clone();
     // After a kink means after both copies of its point.
     let at = if before { i } else { after(&fit, i) };
-    fit.insert(at.min(fit.len()), to);
+    fit.insert(at.min(fit.len()), to.to3(0.0));
     Ok(sp.refit(&fit, sp.closed))
 }
 
@@ -178,7 +183,7 @@ fn add_fit(sp: &Spline, i: usize, to: Vec2, before: bool) -> Result<Spline> {
 fn delete_fit(sp: &Spline, i: usize) -> Result<Spline> {
     need_fit(sp)?;
     let at = *sp.fit.get(i).ok_or_else(|| bad("splinedit", "fit point index out of range"))?;
-    let fit: Vec<Vec2> = sp.fit.iter().copied().filter(|q| !q.near(at, 1e-12)).collect();
+    let fit: Vec<Vec3> = sp.fit.iter().copied().filter(|q| !q.near(at, 1e-12)).collect();
     let min = if sp.closed { 3 } else { 2 };
     if fit.len() < min {
         return Err(other(format!("A spline needs at least {min} fit points.")));
@@ -194,7 +199,7 @@ fn kink(sp: &Spline, at: Vec2) -> Result<Spline> {
         return Err(other("Too many fit points."));
     }
     let t = curves::spline_param_of(sp, at);
-    let q = sp.eval(t);
+    let q = sp.eval3(t);
     let mut fit = sp.fit.clone();
     if let Some(i) = fit.iter().position(|f| f.near(q, 1e-9)) {
         let f = fit.get(i).copied().unwrap_or(q);
@@ -204,7 +209,7 @@ fn kink(sp: &Spline, at: Vec2) -> Result<Spline> {
     } else {
         // Next to the nearest fit point, on the side the parameters put it.
         let i = nearest(&sp.fit, q).unwrap_or(0);
-        let ti = sp.fit.get(i).map_or(t, |f| curves::spline_param_of(sp, *f));
+        let ti = sp.fit.get(i).map_or(t, |f| curves::spline_param_of(sp, f.xy()));
         let at = if t > ti { after(&sp.fit, i) } else { i };
         let at = at.max(usize::from(!sp.closed)).min(fit.len().saturating_sub(usize::from(!sp.closed)));
         fit.splice(at..at, [q, q]);
@@ -218,8 +223,9 @@ fn tangents(sp: &Spline, start: Option<Vec2>, end: Option<Vec2>) -> Result<Splin
         return Err(other("A closed spline has no end tangents."));
     }
     let mut s = sp.clone();
-    s.fit_opts.start_tangent = start;
-    s.fit_opts.end_tangent = end;
+    // Planar spline: the 2D tangent directions lie at z = 0 exactly.
+    s.fit_opts.start_tangent = start.map(|d| d.to3(0.0));
+    s.fit_opts.end_tangent = end.map(|d| d.to3(0.0));
     Ok(s.refit(&sp.fit, false))
 }
 
@@ -269,7 +275,7 @@ fn move_control(sp: &Spline, j: usize, to: Vec2) -> Result<Spline> {
     let mut s = without_fit(sp.clone());
     for i in ix {
         if let Some(c) = s.control.get_mut(i) {
-            *c = to;
+            *c = to.to3(0.0);
         }
     }
     Ok(s)
@@ -326,7 +332,7 @@ fn delete_control(sp: &Spline, j: usize) -> Result<Spline> {
             b.get(r).copied().unwrap_or(0.0) + q as f64 * period
         };
         s.knots = (0..m + 2 * p + 1).map(|i| knot(i as isize - p as isize)).collect();
-        let mut ctrl: Vec<Vec2> = sp.control.iter().take(u).copied().collect();
+        let mut ctrl: Vec<Vec3> = sp.control.iter().take(u).copied().collect();
         ctrl.remove(j);
         let rational = !sp.weights.is_empty();
         let mut ws: Vec<f64> = (0..u).map(|i| w(sp, i)).collect();
@@ -446,7 +452,8 @@ pub(super) struct SplineditM {
     joined: Vec<(usize, Vec<(Space, Entity)>)>,
 }
 
-fn nearest(pts: &[Vec2], p: Vec2) -> Option<usize> {
+fn nearest(pts: &[Vec3], p: impl Into<Vec3>) -> Option<usize> {
+    let p = p.into();
     pts.iter().enumerate().min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p))).map(|(i, _)| i)
 }
 
@@ -459,7 +466,7 @@ impl SplineditM {
     }
 
     /// Points the marker walks: fit points in the fit data menus, else distinct control points.
-    fn marks(&self, s: &Session) -> Vec<Vec2> {
+    fn marks(&self, s: &Session) -> Vec<Vec3> {
         let Some(sp) = self.spline(s) else { return Vec::new() };
         let fit = matches!(self.sub, Sub::FitMove | Sub::FitAddPick | Sub::FitDelete) || (self.sub == Sub::SelectPoint && self.back == Sub::FitMove);
         if fit {
@@ -522,12 +529,12 @@ impl Interactive for SplineditM {
                 .default("eXit"),
             Sub::FitAddPick | Sub::FitDelete => Prompt::new("Specify existing fit point <exit>", Accept::POINT),
             Sub::FitAddNew => {
-                Prompt::new("Specify new fit point <exit>", Accept::POINT).kw(&["After", "Before"]).base_opt(sp.fit.get(self.mark).copied())
+                Prompt::new("Specify new fit point <exit>", Accept::POINT).kw(&["After", "Before"]).base3_opt(sp.fit.get(self.mark).copied())
             }
             Sub::FitKink => Prompt::new("Specify new point on spline <exit>", Accept::POINT),
-            Sub::FitMove => Prompt::new("Specify new location", Accept::POINT).kw(&marker).default("N").base_opt(sp.fit.get(self.mark).copied()),
-            Sub::FitStartTangent => Prompt::new("Specify start tangent", Accept::POINT).kw(&["System default"]).base_opt(sp.fit.first().copied()),
-            Sub::FitEndTangent => Prompt::new("Specify end tangent", Accept::POINT).kw(&["System default"]).base_opt(sp.fit.last().copied()),
+            Sub::FitMove => Prompt::new("Specify new location", Accept::POINT).kw(&marker).default("N").base3_opt(sp.fit.get(self.mark).copied()),
+            Sub::FitStartTangent => Prompt::new("Specify start tangent", Accept::POINT).kw(&["System default"]).base3_opt(sp.fit.first().copied()),
+            Sub::FitEndTangent => Prompt::new("Specify end tangent", Accept::POINT).kw(&["System default"]).base3_opt(sp.fit.last().copied()),
             Sub::FitTolerance => Prompt::new("Enter fit tolerance", Accept::NUMBER).default(format!("{:.4}", sp.fit_opts.tolerance)),
             Sub::Vertex => Prompt::new("Enter a vertex editing option", curves::KW)
                 .kw(&["Add", "Delete", "Elevate order", "Move", "Weight", "eXit"])
@@ -541,7 +548,7 @@ impl Interactive for SplineditM {
                 p
             }
             Sub::VertexMove => {
-                Prompt::new("Specify new location", Accept::POINT).kw(&marker).default("N").base_opt(sp.control.get(self.mark).copied())
+                Prompt::new("Specify new location", Accept::POINT).kw(&marker).default("N").base3_opt(sp.control.get(self.mark).copied())
             }
             Sub::VertexWeight => {
                 let w = sp.weights.get(self.mark).copied().unwrap_or(1.0);
@@ -555,8 +562,10 @@ impl Interactive for SplineditM {
             return match i {
                 Input::Point(p) => {
                     let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
-                    if !matches!(curves::entity(s, h)?.kind, EntityKind::Spline(_)) {
-                        return Err(other("Object selected is not a spline."));
+                    let e = curves::entity(s, h)?;
+                    let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
+                    if !sp.is_planar() {
+                        return Err(other("SPLINEDIT is not available for spatial splines yet."));
                     }
                     self.h = Some(h);
                     s.set_selection(vec![h]);
@@ -717,7 +726,7 @@ impl Interactive for SplineditM {
                 let from = if end { sp.fit.last() } else { sp.fit.first() }.copied().unwrap_or_default();
                 let dir = match (point, kw) {
                     (Some(p), _) => {
-                        let d = p - from;
+                        let d = p - from.xy();
                         if d.len() <= 1e-12 {
                             return Err(other("The tangent needs a point away from the end point."));
                         }
@@ -808,7 +817,7 @@ impl Interactive for SplineditM {
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let marked = matches!(self.sub, Sub::FitMove | Sub::VertexMove | Sub::VertexWeight | Sub::FitAddNew);
-        let Some(v) = marked.then(|| self.marks(s).get(self.mark).copied()).flatten() else { return Vec::new() };
+        let Some(v) = marked.then(|| self.marks(s).get(self.mark).copied()).flatten().map(|v| v.xy()) else { return Vec::new() };
         let k = s.pixel_size() * 8.0;
         let mut out = vec![line(v - Vec2::new(k, k), v + Vec2::new(k, k)), line(v - Vec2::new(k, -k), v + Vec2::new(k, -k))];
         if matches!(self.sub, Sub::FitMove | Sub::VertexMove | Sub::FitAddNew) {

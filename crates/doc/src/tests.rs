@@ -156,7 +156,7 @@ fn visible_attributes_of_a_missing_block_still_count() {
 #[test]
 fn transform_arc_mirror_keeps_shape() {
     let mut k = EntityKind::Arc(Arc { center: Vec3::ZERO, radius: 1.0, start: 0.0, end: std::f64::consts::FRAC_PI_2 });
-    k.transform(&Mat3::mirror(Vec2::ZERO, Vec2::Y));
+    k.transform(&Mat3::mirror(Vec2::ZERO, Vec2::Y), Vec3::Z);
     if let EntityKind::Arc(a) = k {
         let g = cadcraft_geom::Arc::new(a.center.xy(), a.radius, a.start, a.end);
         assert!(g.mid_point().near(Vec2::from_angle(3.0 * std::f64::consts::FRAC_PI_4), 1e-9));
@@ -662,4 +662,60 @@ fn test_high_aspect_ratio_cylinder_mesh_and_extents3() {
     assert!(!ext3.is_empty());
     assert!(ext3.min.x <= 1060.0);
     assert!(ext3.min.z <= 139.0745);
+}
+
+#[test]
+fn transform_of_tilted_lwpolyline_moves_wcs_vertices_exactly() {
+    // A tilted LWPOLYLINE is stored in its OCS. Translating in WCS by (10, -4) must move
+    // every WCS vertex by exactly (10, -4, 0) — no shear or coordinate drift.
+    let n = Vec3::new(0.3420201433256686, -0.3647221155338528, 0.8660254037844387);
+    let mut kind = EntityKind::LwPolyline(LwPolyline {
+        vertices: vec![PolyVertex::new(Vec2::new(600.0, 0.0)), PolyVertex::new(Vec2::new(650.0, 0.0))],
+        closed: false,
+        const_width: 0.0,
+        elevation: 5.0,
+        plinegen: false,
+    });
+    let wcs = |k: &EntityKind| match k {
+        EntityKind::LwPolyline(p) => p.vertices_3d(n),
+        _ => panic!(),
+    };
+    let before = wcs(&kind);
+    kind.transform(&Mat3::translate(Vec2::new(10.0, -4.0)), n);
+    let after = wcs(&kind);
+    assert_eq!(before.len(), after.len());
+    for (b, a) in before.iter().zip(after.iter()) {
+        assert!((a.x - b.x - 10.0).abs() < 1e-9 && (a.y - b.y + 4.0).abs() < 1e-9 && (a.z - b.z).abs() < 1e-9, "{b:?} -> {a:?}");
+    }
+}
+
+#[test]
+fn translate_3d_moves_a_spatial_spline_in_full_3d() {
+    // The control and fit points carry their own z: a spatial move adds the whole delta,
+    // including z, to every point (before, only the legacy `elevation` field moved and the
+    // z data was never written to a file).
+    let mut kind = EntityKind::Spline(cadcraft_geom::Spline {
+        degree: 3,
+        knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        control: vec![Vec3::new(0.0, 0.0, 5.0), Vec3::new(10.0, 0.0, 5.0), Vec3::new(20.0, 10.0, 8.0), Vec3::new(30.0, 10.0, 5.0)],
+        ..Default::default()
+    });
+    kind.translate_3d(Vec3::new(1.0, -2.0, 3.0), Vec3::Z);
+    let EntityKind::Spline(sp) = kind else { panic!("expected Spline") };
+    let want = [Vec3::new(1.0, -2.0, 8.0), Vec3::new(11.0, -2.0, 8.0), Vec3::new(21.0, 8.0, 11.0), Vec3::new(31.0, 8.0, 8.0)];
+    assert_eq!(sp.control, want, "every point moved by the full 3D delta");
+}
+
+#[test]
+fn transform_of_a_spatial_spline_keeps_its_elevations() {
+    // A planar affine transform moves x/y and keeps each point's z.
+    let mut kind = EntityKind::Spline(cadcraft_geom::Spline {
+        degree: 1,
+        knots: vec![0.0, 0.0, 1.0, 1.0],
+        control: vec![Vec3::new(0.0, 0.0, 5.0), Vec3::new(10.0, 0.0, 7.0)],
+        ..Default::default()
+    });
+    kind.transform(&Mat3::translate(Vec2::new(3.0, 4.0)), Vec3::Z);
+    let EntityKind::Spline(sp) = kind else { panic!("expected Spline") };
+    assert_eq!(sp.control, [Vec3::new(3.0, 4.0, 5.0), Vec3::new(13.0, 4.0, 7.0)]);
 }

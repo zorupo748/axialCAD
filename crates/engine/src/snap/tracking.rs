@@ -729,12 +729,13 @@ fn extension_ends(prim: &Prim) -> Vec<(Vec2, PathShape)> {
                 return Vec::new();
             }
             // The tangent at each end, pointing out of the curve: along the end leg of the control
-            // polygon where the knots are clamped there, else from a point just inside.
+            // polygon where the knots are clamped there, else from a point just inside. Tracking
+            // paths are 2D, so the leg is taken in the XY projection (bit-identical when planar).
             let n = sp.control.len();
             let clamped = |ks: &[f64]| ks.windows(2).all(|w| w.first() == w.get(1));
             let leg = |i: usize, j: usize, ks: Option<&[f64]>| {
-                let (p, q) = (sp.control.get(i)?, sp.control.get(j)?);
-                (ks.is_some_and(clamped) && p.dist(*q) > cadcraft_geom::EPS).then(|| (*p - *q).normalized())
+                let (p, q) = (sp.control.get(i)?.xy(), sp.control.get(j)?.xy());
+                (ks.is_some_and(clamped) && p.dist(q) > cadcraft_geom::EPS).then(|| (p - q).normalized())
             };
             let d = sp.degree;
             let start = leg(0, 1, sp.knots.get(..=d)).unwrap_or_else(|| (a - sp.eval(t0 + h)).normalized());

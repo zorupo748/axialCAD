@@ -244,7 +244,7 @@ fn spline_points_tangent_and_smooth_g2() {
         EntityKind::Point(q) => q.p.xy(),
         _ => unreachable!(),
     };
-    assert!(spl(&d, sp).control[3].near(pp, 1e-7));
+    assert!(spl(&d, sp).control[3].xy().near(pp, 1e-7));
     // Smooth to a line: the far end ends straight.
     let l = line(&mut d, (9.2, 2.1), (15.0, 3.0));
     ok(&mut d, con(K::Smooth, &[w(sp), w(l)]));
@@ -277,9 +277,9 @@ fn spline_tangent_to_circle_and_fit_spline_smooth() {
     ok(&mut d, con(K::Smooth, &[w(fs), w(l)]));
     let g = spl(&d, fs);
     assert_eq!(g.fit.len(), 4);
-    assert!(g.fit[0].near(Vec2::new(19.8, 0.2), 1e-7));
+    assert!(g.fit[0].xy().near(Vec2::new(19.8, 0.2), 1e-7));
     let (lo, _) = g.domain();
-    assert!(g.eval(lo).near(g.fit[0], 1e-9));
+    assert!(g.eval3(lo).near(g.fit[0], 1e-9));
     assert!(all_satisfied(&d));
 }
 
@@ -329,7 +329,10 @@ fn hostile_new_geometry_never_panics() {
     let mut d = Drawing::default();
     let bad_e = ellipse(&mut d, (0.0, 0.0), (0.0, 0.0), f64::NAN, 0.0, 1.0);
     let flat_e = ellipse(&mut d, (0.0, 0.0), (1e300, 0.0), 0.0, 0.0, 1.0);
-    let broken = put(&mut d, EntityKind::Spline(GSpline { degree: 7, knots: vec![f64::NAN; 3], control: vec![Vec2::ZERO; 2], ..Default::default() }));
+    let broken = put(
+        &mut d,
+        EntityKind::Spline(GSpline { degree: 7, knots: vec![f64::NAN; 3], control: vec![cadcraft_geom::Vec3::ZERO; 2], ..Default::default() }),
+    );
     let one = put(&mut d, EntityKind::Spline(GSpline::from_control(vec![Vec2::new(1.0, 1.0); 3], 2)));
     let missing = put(
         &mut d,
@@ -370,7 +373,7 @@ fn vertex_constraints_on_large_fit_spline_do_not_charge_reconstruction() {
     let mut d = Drawing::default();
     let pts: Vec<_> = (0..500).map(|i| Vec2::new(i as f64, (i % 3) as f64)).collect();
     let mut sp = GSpline::from_control(pts.clone(), 3);
-    sp.fit = pts;
+    sp.fit = pts.into_iter().map(Into::into).collect();
     let h = put(&mut d, EntityKind::Spline(sp));
     for i in 0..5 {
         let p = point(&mut d, (i as f64, (i % 3) as f64));

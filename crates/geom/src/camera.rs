@@ -486,7 +486,7 @@ impl OrbitCamera {
         if self.is_plan() {
             self.target = Vec3::new(self.target.x - d.x, self.target.y - d.y, self.target.z);
         } else {
-            self.target = self.target - d;
+            self.target -= d;
         }
     }
 

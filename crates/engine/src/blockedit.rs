@@ -79,7 +79,7 @@ fn moved(store: &EntityStore, m: &Mat3) -> EntityStore {
     let mut out = EntityStore::new();
     for e in store.iter() {
         let mut e = (**e).clone();
-        e.kind.transform(m);
+        e.kind.transform(m, e.common.extrusion);
         out.push(e);
     }
     out
@@ -114,14 +114,14 @@ impl BlockEdit {
         for e in editor.model.iter() {
             let unchanged = self.original.get(e.handle).filter(|o| {
                 let mut shown = (***o).clone();
-                shown.kind.transform(&to_editor);
+                shown.kind.transform(&to_editor, shown.common.extrusion);
                 shown == **e
             });
             match unchanged {
                 Some(o) => out.push((**o).clone()),
                 None => {
                     let mut e = (**e).clone();
-                    e.kind.transform(&back);
+                    e.kind.transform(&back, e.common.extrusion);
                     out.push(e);
                 }
             }

@@ -3013,7 +3013,7 @@ impl Session {
         let r = st.camera.right_dir();
         let u = st.camera.up_dir();
         let shift = r * (q.x * (1.0 - effective_k)) + u * (q.y * (1.0 - effective_k));
-        st.camera.target = st.camera.target + shift;
+        st.camera.target += shift;
         st.camera.height = h;
         let center = cadcraft_geom::Vec2::new(st.camera.target.x, st.camera.target.y);
         st.set_view_quiet(View { center, height: h });

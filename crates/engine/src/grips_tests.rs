@@ -116,10 +116,10 @@ fn spline_text_insert_and_dimension_grips() {
     let mut s = Session::new();
     let sp = h(&s.execute("spline", &json!({"fit": [[0, 0], [2, 2], [4, 0]]})).unwrap());
     s.grip_edit(sp, 1, v(2.0, 4.0), GripMode::Stretch).unwrap();
-    assert!(matches!(kind(&s, sp), EntityKind::Spline(x) if near(x.fit[1], 2.0, 4.0) && near(x.eval(x.domain().0), 0.0, 0.0)));
+    assert!(matches!(kind(&s, sp), EntityKind::Spline(x) if near(x.fit[1].xy(), 2.0, 4.0) && near(x.eval(x.domain().0), 0.0, 0.0)));
     let cv = h(&s.execute("spline", &json!({"control": [[0, 10], [2, 12], [4, 10]]})).unwrap());
     s.grip_edit(cv, 2, v(5.0, 9.0), GripMode::Stretch).unwrap();
-    assert!(matches!(kind(&s, cv), EntityKind::Spline(x) if near(x.control[2], 5.0, 9.0)));
+    assert!(matches!(kind(&s, cv), EntityKind::Spline(x) if near(x.control[2].xy(), 5.0, 9.0)));
 
     let t = h(&s.execute("text", &json!({"at": [1, 1], "text": "Hi", "justify": "C"})).unwrap());
     s.grip_edit(t, 0, v(3.0, 4.0), GripMode::Stretch).unwrap();
@@ -221,4 +221,41 @@ fn grips_on_locked_layers_and_hostile_values() {
             }
         }
     }
+}
+
+#[test]
+fn spatial_spline_grips_keep_z_or_are_rejected() {
+    let mut s = Session::new();
+    // Control-point grip on a spatial spline: the drag is an xy move and keeps the point's z.
+    let cv = h(&s.execute("spline", &json!({"control": [[0, 10], [2, 12], [4, 10]]})).unwrap());
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(cv, |e| {
+            if let EntityKind::Spline(x) = &mut e.kind {
+                x.control[1].z = 5.0;
+            }
+        })
+        .unwrap();
+    s.grip_edit(cv, 1, v(3.0, 8.0), GripMode::Stretch).unwrap();
+    assert!(matches!(kind(&s, cv), EntityKind::Spline(x) if near(x.control[1].xy(), 3.0, 8.0) && x.control[1].z == 5.0));
+
+    // Fit-point grip on a spatial spline: rejected with an explicit error, never projected.
+    let sp = h(&s.execute("spline", &json!({"fit": [[0, 0], [2, 2], [4, 0]]})).unwrap());
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(sp, |e| {
+            if let EntityKind::Spline(x) = &mut e.kind {
+                x.fit[1].z = 3.0;
+            }
+        })
+        .unwrap();
+    let err = s.grip_edit(sp, 1, v(2.0, 4.0), GripMode::Stretch).unwrap_err();
+    assert!(err.to_string().contains("spatial"), "{err}");
+    // The edit was refused: the fit points are untouched.
+    assert!(matches!(kind(&s, sp), EntityKind::Spline(x) if near(x.fit[1].xy(), 2.0, 2.0) && x.fit[1].z == 3.0));
+
+    // The planar twin of the same spline still edits (refit from xy points, z = 0 exact).
+    let pl = h(&s.execute("spline", &json!({"fit": [[0, 0], [2, 2], [4, 0]]})).unwrap());
+    s.grip_edit(pl, 1, v(2.0, 4.0), GripMode::Stretch).unwrap();
+    assert!(matches!(kind(&s, pl), EntityKind::Spline(x) if near(x.fit[1].xy(), 2.0, 4.0) && x.fit[1].z == 0.0));
 }

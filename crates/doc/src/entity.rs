@@ -472,7 +472,7 @@ impl MultilineAttrib {
     /// definition).
     pub fn transformed(&self, m: &Mat3) -> MultilineAttrib {
         let mut k = EntityKind::MText(self.mtext.clone());
-        k.transform(m);
+        k.transform(m, Vec3::Z);
         let mtext = if let EntityKind::MText(t) = k { t } else { self.mtext.clone() };
         MultilineAttrib { mtext, read_as: self.read_as.clone() }
     }
@@ -1266,7 +1266,7 @@ impl EntityKind {
     /// Translate the entity by a 3D displacement vector (dx, dy, dz).
     ///
     /// Preserves parametric solid recipes, 3D polylines, 3D faces, and 2D elevation.
-    pub fn translate_3d(&mut self, delta: Vec3) {
+    pub fn translate_3d(&mut self, delta: Vec3, extrusion: Vec3) {
         if delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 {
             return;
         }
@@ -1275,7 +1275,7 @@ impl EntityKind {
             return;
         }
         let m = Mat3::translate(delta.xy());
-        self.transform(&m);
+        self.transform(&m, extrusion);
         if delta.z != 0.0 {
             match self {
                 EntityKind::Line(l) => {
@@ -1340,7 +1340,13 @@ impl EntityKind {
                 // Z-carrying fields missing from this list silently kept their old elevation
                 // on a spatial move (BUG-005-a review): a mixed selection moved non-rigidly.
                 EntityKind::Hatch(h) => h.elevation += delta.z,
-                EntityKind::Spline(s) => s.elevation += delta.z,
+                // The spline's points carry their own z: x/y moved with the transform above, so
+                // only the z delta remains (the legacy `elevation` field is not geometry).
+                EntityKind::Spline(s) => {
+                    for c in s.control.iter_mut().chain(s.fit.iter_mut()) {
+                        c.z += delta.z;
+                    }
+                }
                 // Region and Wipeout are inherently 2D in the data model (Vec2 loops/boundary);
                 // Viewport.center.z is unused in paper space; Unknown is opaque DXF data.
                 _ => {}
@@ -1353,7 +1359,7 @@ impl EntityKind {
     /// Preserves parametric solid recipes, 3D polylines, 3D faces, and 2D elevation. The XY part
     /// goes through the affine matrix (uniform scale plus translation); the Z part is scaled about
     /// the origin's Z, which the 2D matrix cannot carry, so the vertical coordinate is scaled here.
-    pub fn scale_3d(&mut self, origin: Vec3, factor: f64) {
+    pub fn scale_3d(&mut self, origin: Vec3, factor: f64, extrusion: Vec3) {
         if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
             return;
         }
@@ -1362,7 +1368,7 @@ impl EntityKind {
             return;
         }
         let m = Mat3::scale_about(origin.xy(), factor);
-        self.transform(&m);
+        self.transform(&m, extrusion);
         let z0 = origin.z;
         let scaled_z = |p: &mut Vec3| {
             let z = p.z;
@@ -1470,7 +1476,7 @@ impl EntityKind {
 
     /// Apply a 2D affine transform (move/rotate/uniform scale/mirror). Non-uniform scale turns
     /// circles into ellipses only where the kind supports it; otherwise radii use the mean scale.
-    pub fn transform(&mut self, m: &Mat3) {
+    pub fn transform(&mut self, m: &Mat3, extrusion: Vec3) {
         let t3 = |p: &mut Vec3| {
             let q = m.apply(p.xy());
             p.x = q.x;
@@ -1523,15 +1529,49 @@ impl EntityKind {
                 }
             }
             EntityKind::LwPolyline(p) => {
-                for v in &mut p.vertices {
-                    v.p = m.apply(v.p);
-                    v.start_width *= s;
-                    v.end_width *= s;
-                    if mirror {
-                        v.bulge = -v.bulge;
+                if extrusion.near(Vec3::Z, 1e-6) {
+                    // Default plane: the stored vertices are WCS, so the affine applies directly.
+                    for v in &mut p.vertices {
+                        v.p = m.apply(v.p);
+                        v.start_width *= s;
+                        v.end_width *= s;
+                        if mirror {
+                            v.bulge = -v.bulge;
+                        }
                     }
+                    p.const_width *= s;
+                } else {
+                    // The vertices are stored in the entity's OCS. Map each through WCS, apply
+                    // the vertical affine `m` there, and map back into the transformed plane: the
+                    // normal follows the inverse-transpose of the affine's linear part, so a
+                    // Z-rotation re-orients a tilted plane exactly and a mirror flips its
+                    // handedness (the bulge sign flips with it).
+                    let det = m.a * m.d - m.c * m.b;
+                    if det.abs() > 1e-12 {
+                        let n2 = Vec3::new((m.d * extrusion.x - m.b * extrusion.y) / det, (m.a * extrusion.y - m.c * extrusion.x) / det, extrusion.z)
+                            .normalized();
+                        let (ax, ay, az) = cadcraft_geom::Mat4::ocs_basis(n2);
+                        let from_ocs = cadcraft_geom::Mat4::ocs(extrusion);
+                        let mut elev = p.elevation;
+                        for (i, v) in p.vertices.iter_mut().enumerate() {
+                            let w = from_ocs.apply(Vec3::new(v.p.x, v.p.y, p.elevation));
+                            let q = m.apply(w.xy());
+                            let w2 = Vec3::new(q.x, q.y, w.z);
+                            if i == 0 {
+                                elev = w2.dot(az);
+                            }
+                            v.p = Vec2::new(w2.dot(ax), w2.dot(ay));
+                            v.start_width *= s;
+                            v.end_width *= s;
+                            if mirror {
+                                v.bulge = -v.bulge;
+                            }
+                        }
+                        p.elevation = elev;
+                        p.const_width *= s;
+                    }
+                    // A singular affine collapses the geometry either way; leave it as is.
                 }
-                p.const_width *= s;
             }
             EntityKind::Polyline3d(p) => p.points.iter_mut().for_each(t3),
             EntityKind::Spline(sp) => sp.transform(m),
@@ -1613,7 +1653,7 @@ impl EntityKind {
                 if let Some(b) = &mut ml.block {
                     // Transformed exactly like a block reference.
                     let mut k = EntityKind::Insert(b.clone());
-                    k.transform(m);
+                    k.transform(m, Vec3::Z);
                     if let EntityKind::Insert(nb) = k {
                         *b = nb;
                     }
@@ -1746,11 +1786,10 @@ impl EntityKind {
             }
             EntityKind::Polyline3d(p) => p.points.iter().map(|q| q.xy()).collect(),
             EntityKind::Spline(s) => {
-                if s.fit.is_empty() {
-                    s.control.clone()
-                } else {
-                    s.fit.clone()
-                }
+                // Grips are 2D: the exact XY projection of the control (or fit) points. A drag
+                // keeps each point's z (the engine's grip edit does that).
+                let pts = if s.fit.is_empty() { &s.control } else { &s.fit };
+                pts.iter().map(|p| p.xy()).collect()
             }
             EntityKind::Helix(h) => vec![h.center.xy(), h.start_point().xy(), h.end_point().xy()],
             EntityKind::Ray(r) | EntityKind::XLine(r) => vec![r.base.xy(), r.base.xy() + r.dir.xy()],
@@ -1786,6 +1825,19 @@ impl EntityKind {
                 }
             }
             EntityKind::Unknown(_) => Vec::new(),
+        }
+    }
+
+    /// Grip points of a kind in WCS, given the entity's extrusion. Kinds that store OCS geometry
+    /// (LwPolyline) are mapped through it; every other kind's [`grips3`](Self::grips3) is already
+    /// WCS.
+    pub fn grips3_wcs(&self, extrusion: Vec3) -> Vec<Vec3> {
+        match self {
+            EntityKind::LwPolyline(p) if !extrusion.near(Vec3::Z, 1e-6) => {
+                let mat = cadcraft_geom::Mat4::ocs(extrusion);
+                self.grips().into_iter().map(|g| mat.apply(Vec3::new(g.x, g.y, p.elevation))).collect()
+            }
+            _ => self.grips3(),
         }
     }
 

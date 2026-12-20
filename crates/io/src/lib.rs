@@ -67,7 +67,8 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Drawing> {
     if cadcraft_dwg::is_dwg(bytes) {
         let (dxf, notes) = cadcraft_dwg::dwg_to_dxf_noted(bytes, cadcraft_dwg::Limits::DEFAULT).map_err(IoError::Format)?;
         let mut d = dxf_read::read(&dxf).map_err(|e| IoError::Format(format!("{e} (in the DXF converted from this DWG)")))?;
-        d.read_notes = notes;
+        // Keep the DXF reader's notes (e.g. unsupported entity types) and add the DWG-level ones.
+        d.read_notes.extend(notes);
         return Ok(d);
     }
     match ext(name).as_str() {

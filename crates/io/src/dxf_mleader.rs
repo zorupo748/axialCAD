@@ -434,7 +434,7 @@ fn attribs(d: &Drawing, ins: &Insert, values: &[(String, String)]) -> Vec<Attrib
         let def = Handle::parse_hex(h).and_then(|h| blk.entities.get(h));
         let Some(EntityKind::AttDef(ad)) = def.map(|e| &e.kind) else { continue };
         let mut k = EntityKind::Text(ad.text.clone());
-        k.transform(&m);
+        k.transform(&m, Vec3::Z);
         let EntityKind::Text(mut text) = k else { continue };
         text.value = value.clone();
         out.push(Attrib {

@@ -283,7 +283,7 @@ impl Interactive for MocoroM {
             .filter_map(|h| d.entity(*h))
             .map(|e| {
                 let mut k = e.kind.clone();
-                k.transform(&m);
+                k.transform(&m, e.common.extrusion);
                 k
             })
             .collect();

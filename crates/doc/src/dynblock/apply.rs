@@ -388,13 +388,13 @@ fn move_entity(e: &mut Entity, vertices: Option<&[i32]>, v: Vec2) {
         (EntityKind::Line(l), Some(idx)) => {
             for i in idx {
                 match i {
-                    0 => l.a = l.a + v.to3(0.0),
-                    1 => l.b = l.b + v.to3(0.0),
+                    0 => l.a += v.to3(0.0),
+                    1 => l.b += v.to3(0.0),
                     _ => {}
                 }
             }
         }
-        _ => e.kind.transform(&Mat3::translate(v)),
+        _ => e.kind.transform(&Mat3::translate(v), e.common.extrusion),
     }
 }
 
@@ -594,7 +594,7 @@ fn apply(
                 if let Some(v) = attrib_moves.get(&a.tag.to_ascii_uppercase()) {
                     let w = to_world.apply(*v) - origin;
                     let mut k = EntityKind::Text(a.text.clone());
-                    k.transform(&Mat3::translate(w));
+                    k.transform(&Mat3::translate(w), Vec3::Z);
                     if let EntityKind::Text(t) = k {
                         a.text = t;
                     }

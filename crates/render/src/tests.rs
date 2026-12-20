@@ -1018,3 +1018,33 @@ fn skip_spatial_skips_3d_polyline3d_but_keeps_ground_polyline3d() {
     assert!(without_skip.prims.iter().any(|p| p.handle == h_spatial));
     assert!(without_skip.prims.iter().any(|p| p.handle == h_flat));
 }
+
+#[test]
+fn lwpolyline_with_tilted_extrusion_draws_at_wcs_projection() {
+    let mut d = Drawing::new_imperial();
+    let n = Vec3::new(0.3420201433256686, -0.3647221155338528, 0.8660254037844387);
+    let common = Common { extrusion: n, ..Default::default() };
+    d.add(
+        &Space::Model,
+        common,
+        EntityKind::LwPolyline(cadcraft_doc::LwPolyline {
+            vertices: vec![
+                PolyVertex { p: Vec2::new(600.0, 0.0), ..Default::default() },
+                PolyVertex { p: Vec2::new(650.0, 0.0), ..Default::default() },
+            ],
+            closed: false,
+            const_width: 0.0,
+            elevation: 5.0,
+            plinegen: false,
+        }),
+    )
+    .unwrap();
+    let l = build(&d, &Space::Model, &Options { tolerance: 0.01, ..Options::default() });
+    // Independent oracle (Autodesk arbitrary-axis algorithm): the OCS endpoints
+    // (600,0,elev 5) and (650,0,elev 5) project to these WCS XY points.
+    let want = [Vec2::new(439.3766393572517, 408.60056141313305), Vec2::new(475.848850910637, 442.80257574569987)];
+    assert_eq!(l.verts.len(), 2, "verts {:?}", l.verts);
+    for (got, want) in l.verts.iter().zip(want.iter()) {
+        assert!((got.x - want.x).abs() < 1e-6 && (got.y - want.y).abs() < 1e-6, "got {got:?} want {want:?}");
+    }
+}

@@ -200,8 +200,8 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
                     0 => line.a = to.to3(line.a.z + delta.z),
                     1 => {
                         let move_by = to.to3((line.a.z + line.b.z) * 0.5 + delta.z) - (line.a + line.b) * 0.5;
-                        line.a = line.a + move_by;
-                        line.b = line.b + move_by;
+                        line.a += move_by;
+                        line.b += move_by;
                     }
                     2 => line.b = to.to3(line.b.z + delta.z),
                     _ => continue,

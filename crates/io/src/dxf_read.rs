@@ -41,6 +41,15 @@ impl T<'_> {
         let ys = self.all_f(code + 10);
         xs.into_iter().zip(ys).map(|(x, y)| Vec2::new(x, y)).collect()
     }
+    /// 3D points: x/y from `code`/`code + 10` as [`T::pts`], z from `code + 20` (0 when a point
+    /// does not carry one). The point count follows the x/y pairs, so a missing z never drops a
+    /// point.
+    fn pts3(&self, code: i32) -> Vec<Vec3> {
+        let xs = self.all_f(code);
+        let ys = self.all_f(code + 10);
+        let zs = self.all_f(code + 20);
+        xs.into_iter().zip(ys).enumerate().map(|(i, (x, y))| Vec3::new(x, y, zs.get(i).copied().unwrap_or(0.0))).collect()
+    }
 }
 
 /// An entity's group 440: `0x01` in the top byte is ByBlock, `0x02` a fixed alpha (mapped to a
@@ -321,12 +330,9 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
             }
             verts.extend(cur);
             let flags = t.i(70).unwrap_or(0);
-            if c.extrusion.z < 0.0 {
-                for v in &mut verts {
-                    v.p.x = -v.p.x;
-                    v.bulge = -v.bulge;
-                }
-            }
+            // Vertices stay in the entity's OCS exactly as the file stores them: every consumer
+            // (render, extents, selection, snapping, editing) applies the OCS → WCS transform
+            // itself. Pre-mirroring here would corrupt the round-trip and double-transform.
             let pl = LwPolyline {
                 vertices: verts,
                 closed: flags & 1 != 0,
@@ -340,10 +346,10 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
         "SPLINE" => {
             let degree = t.i(71).unwrap_or(3).clamp(1, 10) as usize;
             let knots = t.all_f(40);
-            let control = t.pts(10);
+            let control = t.pts3(10);
             let weights = t.all_f(41);
-            let fit = t.pts(11);
-            let tangent = |c: i32| t.f(c).map(|_| t.p(c).xy());
+            let fit = t.pts3(11);
+            let tangent = |c: i32| t.f(c).map(|_| t.p(c));
             let fit_opts = cadcraft_geom::FitOptions {
                 knots: Default::default(),
                 start_tangent: tangent(12),
@@ -762,8 +768,9 @@ fn hatch(tags: &[Tag], t: &T) -> Option<EntityKind> {
                         }
                         let (mut control, mut weights) = (Vec::new(), Vec::new());
                         while control.len() < nc && get(i).is_some_and(|x| x.code == 10) {
-                            control.push(Vec2::new(f(i), f(i + 1)));
-                            i += 2;
+                            let z = if get(i + 2).is_some_and(|t| t.code == 30) { f(i + 2) } else { 0.0 };
+                            control.push(Vec3::new(f(i), f(i + 1), z));
+                            i += if get(i + 2).is_some_and(|t| t.code == 30) { 3 } else { 2 };
                             if get(i).is_some_and(|t| t.code == 42) {
                                 weights.push(f(i));
                                 i += 1;
@@ -774,8 +781,9 @@ fn hatch(tags: &[Tag], t: &T) -> Option<EntityKind> {
                             let n = get(i).map(Tag::i64).unwrap_or(0).clamp(0, 100_000) as usize;
                             i += 1;
                             while fit.len() < n && get(i).is_some_and(|x| x.code == 11) {
-                                fit.push(Vec2::new(f(i), f(i + 1)));
-                                i += 2;
+                                let z = if get(i + 2).is_some_and(|t| t.code == 31) { f(i + 2) } else { 0.0 };
+                                fit.push(Vec3::new(f(i), f(i + 1), z));
+                                i += if get(i + 2).is_some_and(|t| t.code == 31) { 3 } else { 2 };
                             }
                         }
                         if weights.len() != control.len() {
@@ -1197,12 +1205,12 @@ fn parse_entities(
                 } else if flags & 8 != 0 {
                     EntityKind::Polyline3d(Polyline3d { points: pts.iter().map(|p| p.0).collect(), closed: flags & 1 != 0 })
                 } else {
-                    // A 2D polyline's vertices are in its OCS: mirrored like LWPOLYLINE.
-                    let m = if c.extrusion.z < 0.0 { -1.0 } else { 1.0 };
+                    // A 2D polyline's vertices are in its OCS, stored exactly as the file has them
+                    // (like LWPOLYLINE above): consumers apply the OCS → WCS transform themselves.
                     EntityKind::LwPolyline(LwPolyline {
                         vertices: pts
                             .iter()
-                            .map(|p| PolyVertex { p: Vec2::new(m * p.0.x, p.0.y), bulge: m * p.1, start_width: p.2, end_width: p.3 })
+                            .map(|p| PolyVertex { p: Vec2::new(p.0.x, p.0.y), bulge: p.1, start_width: p.2, end_width: p.3 })
                             .collect(),
                         closed: flags & 1 != 0,
                         const_width: t.fd(40, 0.0).min(t.fd(41, 0.0)).max(0.0),
@@ -1994,6 +2002,23 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize) -> Result<Drawing> {
     }
     crate::dxf_raw::read(&secs, &mut d);
     d.skipped_records = skipped;
+    // Entity types the reader could not model: tell the user what they are and how many, so
+    // nothing is dropped silently. Their raw records are kept in `foreign` (dxf_raw) and written
+    // back on DXF save; they are not rendered or editable, and a DWG save drops them (the save
+    // command reports that separately).
+    let mut unsupported: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
+    for e in stores.flat_map(|s| s.iter()) {
+        if let EntityKind::Unknown(u) = &e.kind {
+            let n = unsupported.entry(u.dxf_type.clone()).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+    }
+    if !unsupported.is_empty() {
+        let list = unsupported.iter().map(|(t, n)| format!("{t} ×{n}")).collect::<Vec<_>>().join(", ");
+        d.read_notes
+            .push(format!("Unsupported entities kept as raw data (not rendered or editable): {list}. DXF saves preserve them; DWG saves drop them."));
+    }
     Ok(d)
 }
 

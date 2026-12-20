@@ -234,6 +234,11 @@ impl Model {
                     Shape::Ellipse { arc }
                 }
                 EntityKind::Spline(sp) => {
+                    // The constraint solver is planar: a spatial spline is left out of the model
+                    // (the command reports it) rather than silently projected onto XY.
+                    if !sp.is_planar() {
+                        continue;
+                    }
                     let fit = fit_mode(sp);
                     let pts = if fit { &sp.fit } else { &sp.control };
                     let n = pts.len();
@@ -373,7 +378,8 @@ impl Model {
             t.refit(&pts, t.closed)
         } else {
             let mut sp = t.clone();
-            sp.control = pts;
+            // Planar splines only (see the model build): z = 0, so the lift is exact.
+            sp.control = pts.into_iter().map(|p| p.to3(0.0)).collect();
             sp
         })
     }

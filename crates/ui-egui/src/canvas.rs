@@ -2532,7 +2532,7 @@ mod highlight_stability_tests {
         for camera in cameras {
             let xf = Xf { rect, center: camera.target.xy(), scale: 30.0, camera: Some(camera) };
             for (kind, expected_points) in &cases {
-                let centers = screen_grips(kind, &xf);
+                let centers = screen_grips(kind, Vec3::Z, &xf);
                 assert_eq!(centers.len(), expected_points.len());
                 for (i, point) in expected_points.iter().enumerate() {
                     let expected = camera_screen(&xf, *point);
@@ -4767,7 +4767,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         let gs = app.session.settings.gripsize as f32;
         for h in sel.iter().take(200) {
             if let Some(e) = st.doc.entity(*h) {
-                let grips = screen_grips(&e.kind, &xf);
+                let grips = screen_grips(&e.kind, e.common.extrusion, &xf);
                 let count = grips.len();
                 for (gi, sp) in grips.into_iter().enumerate() {
                     if rect.contains(sp) {
@@ -6058,8 +6058,8 @@ fn grip_rect(kind: &cadcraft_doc::EntityKind, count: usize, index: usize, center
     Rect::from_center_size(center, vec2(size * 2.0, if midpoint { size } else { size * 2.0 }))
 }
 
-fn screen_grips(kind: &cadcraft_doc::EntityKind, xf: &Xf) -> Vec<Pos2> {
-    kind.grips3().into_iter().map(|g| xf.to_screen3(g)).collect()
+fn screen_grips(kind: &cadcraft_doc::EntityKind, extrusion: Vec3, xf: &Xf) -> Vec<Pos2> {
+    kind.grips3_wcs(extrusion).into_iter().map(|g| xf.to_screen3(g)).collect()
 }
 
 /// The grip of a selected object under the cursor, if any: (object, grip index).
@@ -6076,7 +6076,7 @@ fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Handle, usize)
         if st.doc.layer(&e.common.layer).is_some_and(|l| l.locked) {
             continue;
         }
-        let grips = screen_grips(&e.kind, xf);
+        let grips = screen_grips(&e.kind, e.common.extrusion, xf);
         let count = grips.len();
         for (i, sp) in grips.into_iter().enumerate() {
             if grip_rect(&e.kind, count, i, sp, gs).expand(3.0).contains(hp) {

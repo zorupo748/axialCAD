@@ -149,8 +149,8 @@ pub fn diff_geometry(before: &Drawing, after: &Drawing, affected: &[Handle]) -> 
             (None, Some(_)) => diff.created.push(h),
             (Some(be), Some(ae)) => {
                 diff.modified.push(h);
-                let bg = be.kind.grips3();
-                let ag = ae.kind.grips3();
+                let bg = be.kind.grips3_wcs(be.common.extrusion);
+                let ag = ae.kind.grips3_wcs(ae.common.extrusion);
                 if be.kind.type_name() != ae.kind.type_name() || bg.len() != ag.len() {
                     diff.structural = true;
                     diff.geometry_changed = true;

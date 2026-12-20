@@ -2,7 +2,7 @@
 //! back; the knot parametrisation, which DXF does not store, is recovered from the knots (#408).
 
 use cadcraft_doc::{Common, Drawing, EntityKind, Space};
-use cadcraft_geom::{FitOptions, KnotParam, Spline, Vec2};
+use cadcraft_geom::{FitOptions, KnotParam, Spline, Vec2, Vec3};
 
 fn roundtrip(sp: &Spline) -> Spline {
     let mut d = Drawing::new_metric();
@@ -17,13 +17,17 @@ fn roundtrip(sp: &Spline) -> Spline {
 fn fit_options_roundtrip_through_dxf() {
     let fit = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.2), Vec2::new(5.0, 3.0), Vec2::new(6.0, 3.1), Vec2::new(9.0, 0.0)];
     for knots in KnotParam::ALL {
-        let opts =
-            FitOptions { knots, start_tangent: Some(Vec2::new(0.0, 1.0)), end_tangent: Some(Vec2::new(1.0, -1.0).normalized()), tolerance: 0.0 };
+        let opts = FitOptions {
+            knots,
+            start_tangent: Some(Vec3::new(0.0, 1.0, 0.0)),
+            end_tangent: Some(Vec3::new(1.0, -1.0, 0.0).normalized()),
+            tolerance: 0.0,
+        };
         let sp = Spline::fit_with(&fit, false, opts);
         let r = roundtrip(&sp);
         assert_eq!(r.fit_opts.knots, knots);
-        assert!(r.fit_opts.start_tangent.is_some_and(|t| t.near(Vec2::Y, 1e-9)));
-        assert!(r.fit_opts.end_tangent.is_some_and(|t| t.near(Vec2::new(1.0, -1.0).normalized(), 1e-9)));
+        assert!(r.fit_opts.start_tangent.is_some_and(|t| t.near(Vec3::Y, 1e-9)));
+        assert!(r.fit_opts.end_tangent.is_some_and(|t| t.near(Vec3::new(1.0, -1.0, 0.0).normalized(), 1e-9)));
         assert_eq!(r.control.len(), sp.control.len());
         for i in 0..=20 {
             let t = i as f64 / 20.0;
@@ -45,7 +49,7 @@ fn fit_data_is_written_with_the_documented_groups() {
     let sp = Spline::fit_with(
         &[Vec2::ZERO, Vec2::new(4.0, 0.0), Vec2::new(8.0, 2.0)],
         false,
-        FitOptions { start_tangent: Some(Vec2::Y), tolerance: 0.25, ..FitOptions::default() },
+        FitOptions { start_tangent: Some(Vec3::Y), tolerance: 0.25, ..FitOptions::default() },
     );
     let mut d = Drawing::new_metric();
     d.add(&Space::Model, Common::default(), EntityKind::Spline(sp)).unwrap();
@@ -60,5 +64,5 @@ fn fit_data_is_written_with_the_documented_groups() {
     let dxf = "0\r\nSECTION\r\n2\r\nENTITIES\r\n0\r\nSPLINE\r\n8\r\n0\r\n100\r\nAcDbSpline\r\n70\r\n8\r\n71\r\n3\r\n74\r\n3\r\n12\r\n0.0\r\n22\r\n1.0\r\n32\r\n0.0\r\n11\r\n0.0\r\n21\r\n0.0\r\n31\r\n0.0\r\n11\r\n4.0\r\n21\r\n0.0\r\n31\r\n0.0\r\n11\r\n8.0\r\n21\r\n2.0\r\n31\r\n0.0\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n";
     let back = cadcraft_io::read(dxf.as_bytes(), "b.dxf").unwrap();
     let Some(EntityKind::Spline(r)) = back.model.iter().map(|e| e.kind.clone()).next() else { panic!("no spline") };
-    assert!(r.is_valid() && r.fit_opts.start_tangent == Some(Vec2::Y) && r.control.len() == 4);
+    assert!(r.is_valid() && r.fit_opts.start_tangent == Some(Vec3::Y) && r.control.len() == 4);
 }

@@ -700,7 +700,7 @@ impl Solid3d {
                     if !delta.is_finite() {
                         return None;
                     }
-                    center = center + delta;
+                    center += delta;
                 }
                 FeatureOp::Rotation { origin, axis, angle, .. } => {
                     let axis_len = axis.len();

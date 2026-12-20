@@ -85,7 +85,7 @@ impl TanCurve {
             TanCurve::Line(_) => return None,
             TanCurve::Circle(c) => Bounds2::new(c.center - Vec2::new(c.radius, c.radius), c.center + Vec2::new(c.radius, c.radius)),
             TanCurve::Ellipse(e) => Ellipse { start: 0.0, end: TAU, ..*e }.bounds(),
-            TanCurve::Spline(s) => Bounds2::from_points(s.control.iter().copied()),
+            TanCurve::Spline(s) => Bounds2::from_points(s.control.iter().map(|c| c.xy())),
         };
         (!b.is_empty()).then_some(b)
     }
@@ -364,7 +364,7 @@ mod tests {
         assert!(tangent_circles(&flat, &s, 1.0, &[]).is_empty());
         let huge = TanCurve::Circle(Circle::new(Vec2::new(1e308, 1e308), 1e308));
         let _ = tangent_circles(&huge, &s, 1e308, &[Vec2::new(f64::INFINITY, 0.0)]);
-        let bad = TanCurve::Spline(Spline { degree: 3, knots: vec![0.0, 1.0], control: vec![Vec2::ZERO], ..Spline::default() });
+        let bad = TanCurve::Spline(Spline { degree: 3, knots: vec![0.0, 1.0], control: vec![crate::Vec3::ZERO], ..Spline::default() });
         assert!(tangent_circles(&bad, &s, 1.0, &[]).is_empty());
     }
 }

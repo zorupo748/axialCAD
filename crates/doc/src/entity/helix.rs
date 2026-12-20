@@ -101,27 +101,16 @@ impl Helix {
         (0..=n).map(|i| self.point_at(i as f64 / n as f64)).collect()
     }
 
-    /// The helix as a cubic spline seen from above, and the height of each control point: the
-    /// spline through [`Helix::fit_points`] with evenly spaced knots, so the height, linear in
-    /// the parameter, is exact at each control point's Greville abscissa.
-    pub fn spline3(&self) -> (GSpline, Vec<f64>) {
+    /// The helix as a cubic spline through its 3D fit points with evenly spaced knots. The fit
+    /// solves x, y and z with the same system, so the curve passes through every 3D fit point;
+    /// with uniform knots the x/y control points are exactly those of the planar fit.
+    pub fn spline3(&self) -> GSpline {
         let fit = self.fit_points();
-        let xy: Vec<Vec2> = fit.iter().map(|p| p.xy()).collect();
-        let sp = GSpline::fit_with(&xy, false, FitOptions { knots: KnotParam::Uniform, ..FitOptions::default() });
-        let (lo, hi) = sp.domain();
-        let span = if hi - lo > 1e-12 { hi - lo } else { 1.0 };
-        let p = sp.degree.max(1);
-        let z = (0..sp.control.len())
-            .map(|j| {
-                let g = (1..=p).map(|k| sp.knots.get(j + k).copied().unwrap_or(hi)).sum::<f64>() / p as f64;
-                self.center.z + self.height * ((g - lo) / span).clamp(0.0, 1.0)
-            })
-            .collect();
-        (sp, z)
+        GSpline::fit_with(&fit, false, FitOptions { knots: KnotParam::Uniform, ..FitOptions::default() })
     }
 
-    /// The helix seen from above.
+    /// The helix seen from above (the exact XY projection of [`Helix::spline3`]).
     pub fn spline(&self) -> GSpline {
-        self.spline3().0
+        self.spline3()
     }
 }

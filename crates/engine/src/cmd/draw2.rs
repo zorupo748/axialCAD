@@ -1048,6 +1048,7 @@ fn run_ellipse_arc(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn chain_of(s: &Session, h: Handle) -> Result<Chain> {
     let e = curves::entity(s, h)?;
+    curves::reject_spatial_spline(&e.kind)?;
     Chain::of(&e.kind).ok_or_else(|| other("Cannot divide/measure that object."))
 }
 
@@ -2587,9 +2588,10 @@ fn run_spline_cv(s: &mut Session, p: &Value) -> Result<Value> {
     if c3.iter().any(|q| (q.z - first_z).abs() > 1e-6) {
         return Err(bad("spline.cv", "SPLINE control points must be coplanar in the current UCS"));
     }
-    let c2: Vec<Vec2> = c3.iter().map(|q| q.xy()).collect();
     let ucs = s.ucs();
-    let (mut c, normal, ocs_elev) = super::draw::spline_points_in_ucs(&ucs, &c2, first_z);
+    // The points arrive in the current UCS; the spline stores them in WCS, each point carrying
+    // its own z (the legacy `elevation` field is not geometry).
+    let mut c: Vec<Vec3> = c3.iter().map(|q| ucs.to_world(*q)).collect();
     let closed = bool_or(p, "closed", false);
     if closed && let Some(f) = c.first().copied() {
         c.push(f);
@@ -2597,8 +2599,7 @@ fn run_spline_cv(s: &mut Session, p: &Value) -> Result<Value> {
     let deg = p.get("degree").and_then(Value::as_u64).unwrap_or(3).clamp(1, 10) as usize;
     let mut sp = Spline::from_control(c, deg);
     sp.closed = closed;
-    sp.elevation = ocs_elev;
-    added(s.add_entity_with_extrusion(EntityKind::Spline(sp), normal)?)
+    added(s.add_entity_with_extrusion(EntityKind::Spline(sp), ucs.z_axis)?)
 }
 
 #[derive(Default)]

@@ -109,7 +109,7 @@ fn spline_leader_with_block_content_and_attributes() {
     let xf = ins.transform(blk.base.xy());
     let Some(EntityKind::AttDef(ad)) = blk.entities.iter().nth(1).map(|e| &e.kind) else { unreachable!() };
     let mut k = EntityKind::Text(ad.text.clone());
-    k.transform(&xf);
+    k.transform(&xf, Vec3::Z);
     let EntityKind::Text(mut placed) = k else { unreachable!() };
     placed.value = "42".into();
     ins.attribs.push(Attrib {

@@ -167,7 +167,7 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
     b.base = v3(inv.apply(base));
     for mut e in ents {
         e.handle = d.new_handle();
-        e.kind.transform(&inv);
+        e.kind.transform(&inv, e.common.extrusion);
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
@@ -249,7 +249,7 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
     for e in src.entities.iter() {
         let mut ne = (**e).clone();
         ne.handle = d.new_handle();
-        ne.kind.transform(&m);
+        ne.kind.transform(&m, ne.common.extrusion);
         out.push(ne.handle);
         d.ensure_layer(&ne.common.layer);
         if let Some(st) = d.space_mut(&space) {
@@ -326,7 +326,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let mut nb = Block::new(&name);
     for mut e in ents {
         e.handle = d.new_handle();
-        e.kind.transform(&inv);
+        e.kind.transform(&inv, e.common.extrusion);
         nb.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(nb));

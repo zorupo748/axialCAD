@@ -15,6 +15,11 @@ use crate::{Result, Session};
 
 /// EXTEND a spline's end nearest `pick` along its end tangent to the nearest boundary edge.
 pub(super) fn extend_spline(sp: &Spline, cut: &[Segment], pick: Vec2) -> Result<EntityKind> {
+    // EXTEND runs the 2D end tangent (`unit_tangent`/`extended` are XY projections) against 2D
+    // cut edges: a spatial spline is refused instead of being projected onto its XY plane.
+    if !sp.is_planar() {
+        return Err(other("Extend of a spatial spline is not available yet: the spline is not planar"));
+    }
     if sp.closed {
         return Err(other("Cannot extend a closed spline."));
     }
@@ -111,6 +116,11 @@ pub(super) fn lengthen_ellipse(e: &cadcraft_doc::Ellipse, pick: Option<Vec2>, mo
 /// LENGTHEN an open spline at the end nearest `pick`: shorter cuts it along the curve, longer
 /// runs it on along its end tangent.
 pub(super) fn lengthen_spline(sp: &Spline, pick: Option<Vec2>, mode: LenMode) -> Result<EntityKind> {
+    // Lengthening runs on along the 2D end tangent (`extended` is an XY projection): a spatial
+    // spline is refused instead of being projected onto its XY plane.
+    if !sp.is_planar() {
+        return Err(other("Lengthen of a spatial spline is not available yet: the spline is not planar"));
+    }
     if sp.closed {
         return Err(other("Cannot lengthen a closed spline."));
     }
@@ -248,6 +258,9 @@ pub(crate) fn join_curves(s: &mut Session, hs: &[Handle]) -> Result<Option<Handl
     }
     if ents.iter().any(|e| curves::is_locked(s, e.handle)) {
         return Err(other("An object is on a locked layer."));
+    }
+    for e in &ents {
+        curves::reject_spatial_spline(&e.kind)?;
     }
     let ells: Vec<(Handle, Ellipse)> =
         ents.iter().filter_map(|e| if let EntityKind::Ellipse(x) = &e.kind { Some((e.handle, ellipse_of(x))) } else { None }).collect();
@@ -418,6 +431,15 @@ pub(super) fn fillet_curvy(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2
     let unsupported = || other("Fillet works on lines, arcs, circles, elliptical arcs and splines (and polylines with the Polyline option).");
     if h1 == h2 {
         return Err(other("Cannot fillet an object to itself."));
+    }
+    // FILLET is planar-only (the tangent-circle solve and the trims are 2D): a spatial spline
+    // operand is refused instead of being projected onto its XY plane.
+    for e in [e1, e2] {
+        if let EntityKind::Spline(sp) = &e.kind
+            && !sp.is_planar()
+        {
+            return Err(other("Fillet of a spatial spline is not available yet: the spline is not planar"));
+        }
     }
     if !(r.is_finite() && r >= 0.0) {
         return Err(other("The fillet radius must be zero or more."));

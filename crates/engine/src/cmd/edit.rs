@@ -636,7 +636,7 @@ impl Interactive for PasteM {
             .take(500)
             .map(|e| {
                 let mut k = e.kind.clone();
-                k.transform(&m);
+                k.transform(&m, e.common.extrusion);
                 k
             })
             .collect()

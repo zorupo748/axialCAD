@@ -2125,15 +2125,84 @@ fn mirrored_ellipse_extrusion_reverses_parameters() {
 }
 
 #[test]
-fn mirrored_2d_polyline_extrusion_flips_x_and_bulge() {
+fn mirrored_2d_polyline_extrusion_keeps_ocs_and_places_wcs() {
     // R12-style 2D POLYLINE vertices are OCS like LWPOLYLINE: with extrusion (0,0,-1), OCS (1,0) is WCS
-    // (-1,0) and a counter-clockwise bulge turns clockwise.
+    // (-1,0) and a counter-clockwise bulge turns clockwise. The reader stores the file's OCS
+    // coordinates verbatim; every consumer (extents included) applies the OCS → WCS transform.
     let text = "0\nSECTION\n2\nENTITIES\n0\nPOLYLINE\n8\n0\n66\n1\n70\n0\n210\n0\n220\n0\n230\n-1\n\
                 0\nVERTEX\n8\n0\n10\n1\n20\n0\n42\n1\n0\nVERTEX\n8\n0\n10\n3\n20\n0\n0\nSEQEND\n0\nENDSEC\n0\nEOF\n";
     let d = read(text.as_bytes(), "p.dxf").unwrap();
     let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
     let got: Vec<(f64, f64, f64)> = p.vertices.iter().map(|v| (v.p.x, v.p.y, v.bulge)).collect();
-    assert_eq!(got, vec![(-1.0, 0.0, -1.0), (-3.0, 0.0, 0.0)]);
+    assert_eq!(got, vec![(1.0, 0.0, 1.0), (3.0, 0.0, 0.0)], "vertices stay in the file's OCS");
+    // OCS (1,0)..(3,0) under extrusion (0,0,-1) lies at WCS (-1,0)..(-3,0).
+    let b = d.extents(&Space::Model);
+    assert!((b.min.x - -3.0).abs() < 1e-9 && (b.max.x - -1.0).abs() < 1e-9, "extents {b:?}");
+}
+
+#[test]
+fn mirrored_lwpolyline_extrusion_keeps_ocs_and_places_wcs() {
+    // LWPOLYLINE with extrusion (0,0,-1): OCS (1,0)..(3,0) lies at WCS (-1,0)..(-3,0).
+    let text = "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\n0\n90\n2\n70\n0\n210\n0\n220\n0\n230\n-1\n10\n1\n20\n0\n10\n3\n20\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "p.dxf").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    let got: Vec<(f64, f64)> = p.vertices.iter().map(|v| (v.p.x, v.p.y)).collect();
+    assert_eq!(got, vec![(1.0, 0.0), (3.0, 0.0)], "vertices stay in the file's OCS");
+    let b = d.extents(&Space::Model);
+    assert!((b.min.x - -3.0).abs() < 1e-9 && (b.max.x - -1.0).abs() < 1e-9, "extents {b:?}");
+}
+
+#[test]
+fn tilted_lwpolyline_extrusion_keeps_ocs_and_places_wcs() {
+    // Independent oracle (Autodesk arbitrary-axis algorithm, computed by hand): for
+    // n = (0.3420201433256686, -0.3647221155338528, 0.8660254037844387) the basis is
+    // ax = (0.7294442310677056, 0.6840402866513372, 0), ay = (-0.5923962654520475, 0.6317172347486392, 0.5),
+    // so OCS (600,0) at elevation 5 is WCS (439.3766393572517, 408.60056141313305, 4.330127018922194)
+    // and OCS (650,0) is WCS (475.848850910637, 442.80257574569987, 4.330127018922194).
+    let text = "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\n0\n90\n2\n70\n0\n38\n5\n210\n0.3420201433256686\n220\n-0.3647221155338528\n230\n0.8660254037844387\n10\n600\n20\n0\n10\n650\n20\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "p.dxf").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    assert_eq!(p.elevation, 5.0);
+    let got: Vec<(f64, f64)> = p.vertices.iter().map(|v| (v.p.x, v.p.y)).collect();
+    assert_eq!(got, vec![(600.0, 0.0), (650.0, 0.0)], "vertices stay in the file's OCS");
+    let b = d.extents(&Space::Model);
+    let (x0, y0) = (439.3766393572517_f64, 408.60056141313305_f64);
+    let (x1, y1) = (475.848850910637_f64, 442.80257574569987_f64);
+    assert!((b.min.x - x0.min(x1)).abs() < 1e-6 && (b.max.x - x0.max(x1)).abs() < 1e-6, "extents {b:?}");
+    assert!((b.min.y - y0.min(y1)).abs() < 1e-6 && (b.max.y - y0.max(y1)).abs() < 1e-6, "extents {b:?}");
+}
+
+#[test]
+fn ocs_polyline_roundtrip_is_faithful() {
+    // A mirrored and a tilted LWPOLYLINE survive a write/read cycle with identical OCS
+    // coordinates, elevation and extrusion: saving never silently alters the coordinates.
+    for (name, extrusion) in [("mirror", Vec3::new(0.0, 0.0, -1.0)), ("tilt", Vec3::new(0.3420201433256686, -0.3647221155338528, 0.8660254037844387))]
+    {
+        let mut d = Drawing::new_metric();
+        let common = Common { extrusion, ..Default::default() };
+        d.add(
+            &Space::Model,
+            common,
+            EntityKind::LwPolyline(LwPolyline {
+                vertices: vec![
+                    PolyVertex { p: Vec2::new(600.0, 0.0), bulge: 0.5, start_width: 2.0, end_width: 2.0 },
+                    PolyVertex::new(Vec2::new(650.0, 0.0)),
+                ],
+                closed: false,
+                const_width: 0.0,
+                elevation: 5.0,
+                plinegen: false,
+            }),
+        )
+        .unwrap();
+        let back = roundtrip(&d);
+        let e = back.model.iter().find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).expect("polyline kept");
+        assert_eq!(e.common.extrusion, extrusion, "{name}: extrusion preserved");
+        let EntityKind::LwPolyline(p) = &e.kind else { panic!() };
+        assert_eq!(p.elevation, 5.0, "{name}: elevation preserved");
+        let got: Vec<(f64, f64, f64, f64, f64)> = p.vertices.iter().map(|v| (v.p.x, v.p.y, v.bulge, v.start_width, v.end_width)).collect();
+        assert_eq!(got, vec![(600.0, 0.0, 0.5, 2.0, 2.0), (650.0, 0.0, 0.0, 0.0, 0.0)], "{name}: OCS vertices preserved");
+    }
 }
 
 #[test]
@@ -2821,4 +2890,17 @@ fn mirrored_ellipse_dxf_dwg_persistence_oracle() {
         assert!((b3.min.z - 3.0).abs() < 1e-6, "{filename}: min.z {}", b3.min.z);
         assert!((b3.max.z - 3.0).abs() < 1e-6, "{filename}: max.z {}", b3.max.z);
     }
+}
+
+#[test]
+fn unsupported_entities_are_reported_on_open_and_kept_raw() {
+    let dxf = "0\nSECTION\n2\nENTITIES\n0\n3DSOLID\n5\n300A\n100\nAcDbEntity\n8\n0\n100\nAcDb3dSolid\n70\n1\n10\n0.0\n20\n0.0\n30\n0.0\n0\nLINE\n5\n300B\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n0.0\n20\n0.0\n30\n0.0\n11\n10.0\n21\n0.0\n31\n0.0\n0\nENDSEC\n0\nEOF\n";
+    let d = read(dxf.as_bytes(), "test.dxf").unwrap();
+    // The unsupported entity is kept (raw), not dropped silently.
+    assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "3DSOLID")));
+    // …and the user is told its type and count when the drawing opens.
+    assert!(d.read_notes.iter().any(|n| n.contains("3DSOLID ×1") && n.contains("not rendered or editable")), "notes: {:?}", d.read_notes);
+    // A round-trip to DXF preserves the raw record.
+    let out = write(&d, "out.dxf").unwrap();
+    assert!(String::from_utf8_lossy(&out).contains("3DSOLID"), "round-trip lost the unsupported entity");
 }

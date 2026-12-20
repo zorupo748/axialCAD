@@ -230,7 +230,7 @@ pub(crate) fn insert_with(
             }
             let mut t = ad.text.clone();
             let mut k = EntityKind::Text(t.clone());
-            k.transform(&m);
+            k.transform(&m, Vec3::Z);
             if let EntityKind::Text(tt) = k {
                 t = tt;
             }
@@ -353,7 +353,7 @@ fn run_wblock(s: &mut Session, p: &Value) -> Result<Value> {
             .iter()
             .map(|e| {
                 let mut e = (**e).clone();
-                e.kind.transform(&m);
+                e.kind.transform(&m, e.common.extrusion);
                 e
             })
             .collect()
@@ -363,7 +363,7 @@ fn run_wblock(s: &mut Session, p: &Value) -> Result<Value> {
             .filter_map(|h| src.entity(*h))
             .map(|e| {
                 let mut e = (**e).clone();
-                e.kind.transform(&m);
+                e.kind.transform(&m, e.common.extrusion);
                 e
             })
             .collect()

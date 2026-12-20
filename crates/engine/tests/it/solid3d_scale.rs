@@ -593,7 +593,7 @@ fn hostile_inputs_overflow_collapse_nonuniform_and_atomicity() {
         Mat3 { a: -1.0, b: 0.0, c: 0.0, d: 1.0, e: 50.0, f: -10.0 },
     ] {
         let mut k = EntityKind::Solid3d(orig.clone());
-        k.transform(&m);
+        k.transform(&m, cadcraft_geom::Vec3::Z);
         assert_eq!(k, EntityKind::Solid3d(orig.clone()), "non-similarity Mat3 must leave Solid3d untouched");
     }
 

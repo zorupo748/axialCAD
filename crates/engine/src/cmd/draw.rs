@@ -385,28 +385,6 @@ fn run_ray(s: &mut Session, p: &Value) -> Result<Value> {
     added(s.add_entity(EntityKind::Ray(RayLine { base: b, dir }))?)
 }
 
-pub(crate) fn spline_points_in_ucs(ucs: &cadcraft_geom::UcsFrame, pts: &[Vec2], elevation: f64) -> (Vec<Vec2>, Vec3, f64) {
-    if ucs.is_world() && elevation.abs() <= 1e-12 {
-        (pts.to_vec(), Vec3::Z, 0.0)
-    } else {
-        let normal = ucs.z_axis;
-        let mut ocs_elev = 0.0;
-        let out = pts
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let wcs_3d = ucs.to_world(Vec3::new(p.x, p.y, elevation));
-                let ocs = cadcraft_geom::Mat4::wcs_to_ocs(normal, wcs_3d);
-                if i == 0 {
-                    ocs_elev = ocs.z;
-                }
-                ocs.xy()
-            })
-            .collect();
-        (out, normal, ocs_elev)
-    }
-}
-
 fn run_spline(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("object").is_some() {
         return super::spline_opts::run_object(s, p);
@@ -421,10 +399,11 @@ fn run_spline(s: &mut Session, p: &Value) -> Result<Value> {
         if distinct_points(&f2).len() < 2 {
             return Err(bad("spline", "need 2+ different fit points"));
         }
-        let (ocs_pts, normal, ocs_elev) = spline_points_in_ucs(&ucs, &f2, first_z);
-        let mut sp = Spline::fit_with(&ocs_pts, bool_or(p, "closed", false), super::spline_opts::json_options(s, p)?);
-        sp.elevation = ocs_elev;
-        (sp, normal)
+        // The points arrive in the current UCS; the spline stores them in WCS, each point
+        // carrying its own z (the legacy `elevation` field is not geometry).
+        let wcs: Vec<Vec3> = f3.iter().map(|q| ucs.to_world(*q)).collect();
+        let sp = Spline::fit_with(&wcs, bool_or(p, "closed", false), super::spline_opts::json_options(s, p)?);
+        (sp, ucs.z_axis)
     } else if let Some(c3) = points3_param(p, "control") {
         if c3.len() < 2 || c3.len() > super::curves::MAX_GEN {
             return Err(bad("spline", "need 2+ control points"));
@@ -433,13 +412,11 @@ fn run_spline(s: &mut Session, p: &Value) -> Result<Value> {
         if c3.iter().any(|q| (q.z - first_z).abs() > 1e-6) {
             return Err(bad("spline", "SPLINE control points must be coplanar in the current UCS"));
         }
-        let c2: Vec<Vec2> = c3.iter().map(|q| q.xy()).collect();
-        let (ocs_pts, normal, ocs_elev) = spline_points_in_ucs(&ucs, &c2, first_z);
+        let wcs: Vec<Vec3> = c3.iter().map(|q| ucs.to_world(*q)).collect();
         // Degree 1..=10 as at the Degree prompt, `spline.cv` and DXF input (tessellation grows
         // with its square).
-        let mut sp = Spline::from_control(ocs_pts, p.get("degree").and_then(Value::as_u64).unwrap_or(3).clamp(1, 10) as usize);
-        sp.elevation = ocs_elev;
-        (sp, normal)
+        let sp = Spline::from_control(wcs, p.get("degree").and_then(Value::as_u64).unwrap_or(3).clamp(1, 10) as usize);
+        (sp, ucs.z_axis)
     } else {
         return Err(bad("spline", "`fit` or `control` points are required"));
     };
@@ -1981,8 +1958,12 @@ impl Interactive for SplineM {
         let mut pts = self.pts.clone();
         match self.ask {
             // Rubber-band the tangent being picked.
-            Some(super::spline_opts::SplineAsk::StartTangent) => opts.start_tangent = self.pts.first().map(|f| c - *f).filter(|d| d.len() > 1e-12),
-            Some(super::spline_opts::SplineAsk::EndTangent) => opts.end_tangent = self.pts.last().map(|l| c - *l).filter(|d| d.len() > 1e-12),
+            Some(super::spline_opts::SplineAsk::StartTangent) => {
+                opts.start_tangent = self.pts.first().map(|f| (c - *f).to3(0.0)).filter(|d| d.len() > 1e-12)
+            }
+            Some(super::spline_opts::SplineAsk::EndTangent) => {
+                opts.end_tangent = self.pts.last().map(|l| (c - *l).to3(0.0)).filter(|d| d.len() > 1e-12)
+            }
             Some(_) => {}
             None => pts.push(c),
         }

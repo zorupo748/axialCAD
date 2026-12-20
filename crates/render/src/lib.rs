@@ -1090,6 +1090,16 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     };
     let tol = b.opts.tolerance / ctx.xf.scale_factor().max(1e-12);
     let lw = if b.opts.lineweights { lw } else { 0.0 };
+    // A polyline's vertices are stored in its OCS; the 2D display list draws the XY projection of
+    // their WCS position. This matches the transform the selection (select.rs) and the extents
+    // apply, so what is drawn is what is picked and bounded. Identity for the default extrusion
+    // (the projection then drops the elevation, like every other entity's 2D list).
+    let lwpoly_xfo = match &e.kind {
+        EntityKind::LwPolyline(p) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
+            Some((cadcraft_geom::Mat4::ocs(e.common.extrusion), p.elevation))
+        }
+        _ => None,
+    };
     // Stroke a polyline with the entity's linetype.
     let stroke = |b: &mut Builder, pts: &[Vec2]| match &lt {
         Some(lt) => {
@@ -1152,6 +1162,10 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         EntityKind::Hatch(h) => hatch::draw(b, ctx, e, h, rgb, lw, tol),
         EntityKind::MLine(m) => mline::draw(b, ctx, e, m, rgb, lw, tol),
         EntityKind::LwPolyline(p) if p.const_width > 0.0 || p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0) => {
+            let proj = |q: Vec2| match &lwpoly_xfo {
+                Some((m, elev)) => m.apply(cadcraft_geom::Vec3::new(q.x, q.y, *elev)).xy(),
+                None => q,
+            };
             if b.opts.fill && ctx.d.header.i64("FILLMODE", 1) != 0 {
                 // The GPU canvas has no MSAA: a band narrower than a pixel lights only where it
                 // covers pixel centres, so whole sides vanish at some zooms (#1434). On screen the
@@ -1165,42 +1179,47 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                     Some(lt) => {
                         let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
                         let (tris, ticks, centres) = wide::dashed(p, tol, lt, ltscale, min);
-                        b.tris(ctx, rgb, &tris);
+                        b.tris(ctx, rgb, &tris.into_iter().map(&proj).collect::<Vec<_>>());
                         if hairline {
                             for c in &centres {
-                                b.hairline(ctx, rgb, c);
+                                b.hairline(ctx, rgb, &c.iter().map(|q| proj(*q)).collect::<Vec<_>>());
                             }
                         }
                         for t in &ticks {
+                            let t: Vec<Vec2> = t.iter().map(|q| proj(*q)).collect();
                             match t.as_slice() {
                                 [q] => b.point(ctx, rgb, *q),
-                                _ => b.polyline(ctx, rgb, lw, t),
+                                _ => b.polyline(ctx, rgb, lw, &t),
                             }
                         }
                     }
                     None => {
-                        b.tris(ctx, rgb, &fill::wide_polyline(p, tol));
+                        b.tris(ctx, rgb, &fill::wide_polyline(p, tol).into_iter().map(&proj).collect::<Vec<_>>());
                         if hairline {
                             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
-                            b.hairline(ctx, rgb, &pl.tessellate(tol));
+                            b.hairline(ctx, rgb, &pl.tessellate(tol).into_iter().map(&proj).collect::<Vec<_>>());
                         }
                     }
                 }
             } else {
                 let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
-                stroke(b, &pl.tessellate(tol));
+                stroke(b, &pl.tessellate(tol).into_iter().map(&proj).collect::<Vec<_>>());
             }
         }
         EntityKind::LwPolyline(p) if b.opts.skip_spatial && (p.elevation.abs() > 1e-6 || !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6)) => {}
         EntityKind::LwPolyline(p) => {
+            let proj = |q: Vec2| match &lwpoly_xfo {
+                Some((m, elev)) => m.apply(cadcraft_geom::Vec3::new(q.x, q.y, *elev)).xy(),
+                None => q,
+            };
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             if p.plinegen || lt.is_none() {
-                stroke(b, &pl.tessellate(tol));
+                stroke(b, &pl.tessellate(tol).into_iter().map(&proj).collect::<Vec<_>>());
             } else {
                 for s in pl.segments() {
                     let mut pts = Vec::new();
                     s.tessellate(tol, &mut pts);
-                    stroke(b, &pts);
+                    stroke(b, &pts.into_iter().map(&proj).collect::<Vec<_>>());
                 }
             }
         }

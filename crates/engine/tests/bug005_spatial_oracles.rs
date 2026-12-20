@@ -321,13 +321,14 @@ fn grip_move_typed_input_without_z_stays_planar() {
 }
 
 /// BUG-005-a review finding (major): translate_3d's catch-all skipped Z-carrying fields.
-/// Hatch is covered by the review repro test; Spline has the same OCS elevation field and
-/// must take the same rigid Z delta in a mixed selection.
+/// Hatch is covered by the review repro test; a Spline carries its elevations in its control
+/// and fit points, and must take the same rigid 3D delta in a mixed selection.
 #[test]
 fn grip_move_spatial_applies_the_z_delta_to_a_spline() {
     let (mut s, h) = line_at(0.0);
     let mut sp = GSpline::from_control(vec![Vec2::new(0.0, 5.0), Vec2::new(5.0, 5.0), Vec2::new(10.0, 5.0)], 2);
-    sp.elevation = 2.0;
+    // The spline sits at z = 2: its control points carry the elevation.
+    sp.control.iter_mut().for_each(|p| p.z = 2.0);
     let hs = s.add_entity(EntityKind::Spline(sp)).unwrap();
     s.set_selection(vec![h, hs]);
     s.start_grip_edit(&[(h, 0)]).unwrap();
@@ -336,7 +337,9 @@ fn grip_move_spatial_applies_the_z_delta_to_a_spline() {
     s.input(Input::Point3(to)).unwrap();
     let doc = s.doc().unwrap();
     let EntityKind::Spline(sp) = &doc.entity(hs).unwrap().kind else { panic!("spline expected") };
-    assert!((sp.elevation - 9.0).abs() < 1e-9, "spline elevation must take the rigid Z delta (2+7), got {}", sp.elevation);
+    // Every point takes the full delta exactly once: xy by (4, 3), z by 7 (2 + 7 = 9).
+    assert!(sp.control[0].near(Vec3::new(4.0, 8.0, 9.0), 1e-9), "spline points must take the rigid 3D delta once, got {:?}", sp.control);
+    assert!(sp.control.iter().all(|p| (p.z - 9.0).abs() < 1e-9), "z delta: {:?}", sp.control);
     let l = stored_line(&s, h);
     assert!(l.a.near(to, 1e-9), "line must take the full 3D delta: {:?}", l.a);
 }

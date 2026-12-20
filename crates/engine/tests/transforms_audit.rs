@@ -144,8 +144,8 @@ fn move_and_copy_preserve_all_entity_properties() {
     }
     match &doc.entity(f.spline).unwrap().kind {
         EntityKind::Spline(sp) => {
-            assert!(approx2(sp.control[0], Vec2::new(10.0, -5.0)));
-            assert!(approx2(sp.control[3], Vec2::new(14.0, -5.0)));
+            assert!(approx2(sp.control[0].xy(), Vec2::new(10.0, -5.0)));
+            assert!(approx2(sp.control[3].xy(), Vec2::new(14.0, -5.0)));
             assert_eq!(sp.weights, vec![1.0, 1.5, 1.5, 1.0]);
             assert!(sp.closed);
         }
@@ -206,7 +206,7 @@ fn rotate_preserves_all_entity_properties() {
     }
     match &doc.entity(f.spline).unwrap().kind {
         EntityKind::Spline(sp) => {
-            assert!(approx2(sp.control[3], Vec2::new(0.0, 4.0)));
+            assert!(approx2(sp.control[3].xy(), Vec2::new(0.0, 4.0)));
             assert!(sp.closed);
         }
         _ => panic!("expected spline"),
@@ -255,7 +255,7 @@ fn scale_preserves_and_scales_all_entity_properties() {
     }
     match &doc.entity(f.spline).unwrap().kind {
         EntityKind::Spline(sp) => {
-            assert!(approx2(sp.control[3], Vec2::new(8.0, 0.0)));
+            assert!(approx2(sp.control[3].xy(), Vec2::new(8.0, 0.0)));
             assert!(sp.closed);
         }
         _ => panic!("expected spline"),
@@ -305,7 +305,7 @@ fn mirror_preserves_and_flips_all_entity_properties() {
     }
     match &doc.entity(f.spline).unwrap().kind {
         EntityKind::Spline(sp) => {
-            assert!(approx2(sp.control[3], Vec2::new(-4.0, 0.0)));
+            assert!(approx2(sp.control[3].xy(), Vec2::new(-4.0, 0.0)));
             assert!(sp.closed);
         }
         _ => panic!("expected spline"),

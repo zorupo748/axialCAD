@@ -99,6 +99,17 @@ pub fn entity(s: &Session, h: Handle) -> Result<Entity> {
     s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))
 }
 
+/// Planar-only commands reject a spatial spline explicitly instead of editing its XY projection
+/// (BLEND, JOIN, DIVIDE, MEASURE, ARRAYPATH, OFFSET, FILLET, TRIM, EXTEND, SPLINEDIT).
+pub(crate) fn reject_spatial_spline(k: &EntityKind) -> Result<()> {
+    if let EntityKind::Spline(sp) = k
+        && !sp.is_planar()
+    {
+        return Err(EngineError::Other("this operation is not available for spatial splines: the spline is not planar".into()));
+    }
+    Ok(())
+}
+
 pub fn handle_value(v: &serde_json::Value) -> Option<Handle> {
     v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle))
 }

@@ -3,7 +3,7 @@
 
 use cadcraft_doc::{EntityKind, LwPolyline};
 use cadcraft_engine::Session;
-use cadcraft_geom::{Spline, Vec2};
+use cadcraft_geom::{Spline, Vec2, Vec3};
 use serde_json::{Value, json};
 
 fn h(v: &Value) -> String {
@@ -156,19 +156,19 @@ fn fit_data_options_at_the_command_line() {
     let mut s = Session::new();
     let sp = fit_spline(&mut s);
     s.cmdline("splinedit 0,0 f a 2,2 3,1").unwrap();
-    assert_eq!(spline(&s, &sp).fit[2], Vec2::new(3.0, 1.0), "added after the picked fit point");
+    assert_eq!(spline(&s, &sp).fit[2].xy(), Vec2::new(3.0, 1.0), "added after the picked fit point");
     s.cmdline("").unwrap();
     s.cmdline("").unwrap();
     s.cmdline("d 3,1").unwrap();
     assert_eq!(spline(&s, &sp).fit.len(), 4);
     s.cmdline("").unwrap();
     s.cmdline("m n 2,3 x").unwrap();
-    assert_eq!(spline(&s, &sp).fit[1], Vec2::new(2.0, 3.0));
+    assert_eq!(spline(&s, &sp).fit[1].xy(), Vec2::new(2.0, 3.0));
     s.cmdline("l 0.5").unwrap();
     assert_eq!(spline(&s, &sp).fit_opts.tolerance, 0.5);
     s.cmdline("t 0,5 s").unwrap();
     let o = spline(&s, &sp).fit_opts;
-    assert!(o.start_tangent.is_some_and(|t| t.near(Vec2::Y, 1e-9)) && o.end_tangent.is_none());
+    assert!(o.start_tangent.is_some_and(|t| t.near(Vec3::Y, 1e-9)) && o.end_tangent.is_none());
     s.cmdline("l 0").unwrap();
     s.cmdline("k 5,1").unwrap();
     let k = spline(&s, &sp);
@@ -193,14 +193,14 @@ fn fit_data_json_options() {
         s.execute("splinedit", &p)
     };
     run(&mut s, json!({ "option": "fitadd", "index": 0, "to": [1, 1] })).unwrap();
-    assert_eq!(spline(&s, &sp).fit[1], Vec2::new(1.0, 1.0));
+    assert_eq!(spline(&s, &sp).fit[1].xy(), Vec2::new(1.0, 1.0));
     run(&mut s, json!({ "option": "fitadd", "index": 0, "to": [-1, 0], "before": true })).unwrap();
-    assert_eq!(spline(&s, &sp).fit[0], Vec2::new(-1.0, 0.0));
+    assert_eq!(spline(&s, &sp).fit[0].xy(), Vec2::new(-1.0, 0.0));
     run(&mut s, json!({ "option": "fitdelete", "index": 0 })).unwrap();
     run(&mut s, json!({ "option": "fitmove", "index": 1, "to": [1, 2] })).unwrap();
     assert_eq!(spline(&s, &sp).fit.len(), 5);
     run(&mut s, json!({ "option": "tangents", "start": [1, 0], "end": [0, -3] })).unwrap();
-    assert_eq!(spline(&s, &sp).fit_opts.end_tangent, Some(-Vec2::Y));
+    assert_eq!(spline(&s, &sp).fit_opts.end_tangent, Some(-Vec3::Y));
     run(&mut s, json!({ "option": "tangents", "start": null })).unwrap();
     assert!(spline(&s, &sp).fit_opts.start_tangent.is_none());
     run(&mut s, json!({ "option": "kink", "at": [2, 2] })).unwrap();
@@ -255,7 +255,7 @@ fn edit_vertex_move_weight_and_delete() {
     let mut s = Session::new();
     let sp = h(&s.execute("spline", &json!({ "control": [[0, 0], [2, 3], [4, 0], [6, 3], [8, 0]] })).unwrap());
     s.cmdline("splinedit 0,0 e m n 2,4 x").unwrap();
-    assert_eq!(spline(&s, &sp).control[1], Vec2::new(2.0, 4.0));
+    assert_eq!(spline(&s, &sp).control[1].xy(), Vec2::new(2.0, 4.0));
     s.cmdline("w n n 2").unwrap();
     assert_eq!(spline(&s, &sp).weights[2], 2.0);
     assert!(s.prompt_text().contains("current = 2.0000"), "{}", s.prompt_text());
@@ -279,7 +279,7 @@ fn control_edits_drop_fit_data_and_keep_closed_splines_closed() {
     let sp = fit_spline(&mut s);
     s.execute("splinedit", &json!({ "handle": sp, "option": "vertexmove", "index": 1, "to": [1, 5] })).unwrap();
     let x = spline(&s, &sp);
-    assert!(x.fit.is_empty() && x.control[1] == Vec2::new(1.0, 5.0));
+    assert!(x.fit.is_empty() && x.control[1].xy() == Vec2::new(1.0, 5.0));
 
     let c = h(&s.execute("spline", &json!({ "fit": [[0, 0], [4, 0], [4, 4], [0, 4], [-2, 2]], "closed": true })).unwrap());
     let before = spline(&s, &c);

@@ -602,20 +602,23 @@ impl<'a> Collector<'a> {
             EntityKind::Spline(s) => {
                 if osmode & mode::END != 0 && !s.closed {
                     let (lo, hi) = s.domain();
-                    let a = s.eval(lo);
-                    let b = s.eval(hi);
-                    self.push(handle, 0, xform(Vec3::new(a.x, a.y, 0.0)), mode::END, "Endpoint");
-                    self.push(handle, 1, xform(Vec3::new(b.x, b.y, 0.0)), mode::END, "Endpoint");
+                    // `eval3`: the endpoints carry the spline's real elevation, not z = 0.
+                    self.push(handle, 0, xform(s.eval3(lo)), mode::END, "Endpoint");
+                    self.push(handle, 1, xform(s.eval3(hi)), mode::END, "Endpoint");
                 }
                 if osmode & mode::MID != 0
-                    && let Some(m) = curves::spline_mid(s)
+                    && let Some(m) = curves::spline_mid3(s)
                 {
-                    self.push(handle, 2, xform(Vec3::new(m.x, m.y, 0.0)), mode::MID, "Midpoint");
+                    self.push(handle, 2, xform(m), mode::MID, "Midpoint");
                 }
                 if osmode & mode::GCEN != 0 && s.closed {
-                    let pts = s.tessellate(1e-3);
-                    if let Some(c) = centroid(&pts) {
-                        self.push(handle, 3, xform(Vec3::new(c.x, c.y, 0.0)), mode::GCEN, "Geometric Center");
+                    // The XY centroid of the 3D tessellation at its mean elevation (a planar
+                    // spline keeps z = 0 exactly).
+                    let pts = s.tessellate3(1e-3);
+                    let xy: Vec<Vec2> = pts.iter().map(|p| p.xy()).collect();
+                    if let Some(c) = centroid(&xy) {
+                        let z = pts.iter().map(|p| p.z).sum::<f64>() / pts.len().max(1) as f64;
+                        self.push(handle, 3, xform(Vec3::new(c.x, c.y, z)), mode::GCEN, "Geometric Center");
                     }
                 }
                 if let Some(base) = self.base3

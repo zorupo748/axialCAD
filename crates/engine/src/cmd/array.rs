@@ -127,7 +127,7 @@ pub(crate) fn make_assoc(s: &mut Session, objs: &[Handle], base: Vec2, mut p: Ar
     let to_local = Mat3::translate(-base);
     for mut e in ents {
         e.handle = d.new_handle();
-        e.kind.transform(&to_local);
+        e.kind.transform(&to_local, e.common.extrusion);
         src.entities.push(e);
     }
     d.blocks.insert(src_name.clone(), Arc::new(src));
@@ -197,7 +197,7 @@ pub(crate) fn explode_array(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
 /// taken from the reference (as EXPLODE does).
 fn placed(parent: &Entity, child: &Entity, m: &Mat3) -> Entity {
     let mut ne = child.clone();
-    ne.kind.transform(m);
+    ne.kind.transform(m, ne.common.extrusion);
     if ne.common.layer == "0" {
         ne.common.layer = parent.common.layer.clone();
     }
@@ -251,18 +251,19 @@ fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) ->
 /// The objects transformed by each matrix, for the preview.
 fn preview_copies(s: &Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) -> Vec<EntityKind> {
     let Ok(d) = s.doc() else { return Vec::new() };
-    let src: Vec<EntityKind> = hs.iter().take(PREVIEW_LIMIT).filter_map(|h| d.entity(*h)).map(|e| e.kind.clone()).collect();
+    let src: Vec<(EntityKind, Vec3)> =
+        hs.iter().take(PREVIEW_LIMIT).filter_map(|h| d.entity(*h)).map(|e| (e.kind.clone(), e.common.extrusion)).collect();
     if src.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
     for m in mats {
-        for k in &src {
+        for (k, ext) in &src {
             if out.len() >= PREVIEW_LIMIT {
                 return out;
             }
             let mut k = k.clone();
-            k.transform(&m);
+            k.transform(&m, *ext);
             out.push(k);
         }
     }
