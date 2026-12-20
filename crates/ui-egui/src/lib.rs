@@ -123,6 +123,12 @@ pub struct UiState {
     /// The ribbon tab to return to when the 3D modeling workspace is re-entered.
     #[serde(skip)]
     pub last_tab_modeling: String,
+    /// Visual style remembered for the 2D drafting workspace.
+    #[serde(default = "default_visual_style_drafting")]
+    pub visual_style_drafting: String,
+    /// Visual style remembered for the 3D modeling workspace.
+    #[serde(default = "default_visual_style_modeling")]
+    pub visual_style_modeling: String,
     #[serde(default = "default_true")]
     pub show_history_bar: bool,
     pub docking: docking::Workspace,
@@ -229,6 +235,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_visual_style_drafting() -> String {
+    "2dWireframe".into()
+}
+
+fn default_visual_style_modeling() -> String {
+    "Shaded with Edges".into()
+}
+
 /// A DXF/DWG file version (2000 … 2018).
 pub use cadcraft_engine::cmd::file::Version as SaveVersion;
 
@@ -282,6 +296,8 @@ impl Default for UiState {
             workspace_mode: WorkspaceMode::default(),
             last_tab_drafting: "Home".into(),
             last_tab_modeling: "Modeling3D".into(),
+            visual_style_drafting: default_visual_style_drafting(),
+            visual_style_modeling: default_visual_style_modeling(),
             show_history_bar: true,
             show_model_browser: false,
             model_browser: browser::BrowserState::default(),
@@ -555,8 +571,14 @@ impl CadApp {
             return;
         }
         match self.ui.workspace_mode {
-            WorkspaceMode::Modeling3D => self.ui.last_tab_modeling = self.ui.ribbon_tab.clone(),
-            _ => self.ui.last_tab_drafting = self.ui.ribbon_tab.clone(),
+            WorkspaceMode::Modeling3D => {
+                self.ui.last_tab_modeling = self.ui.ribbon_tab.clone();
+                self.ui.visual_style_modeling = self.session.settings.vscurrent.clone();
+            }
+            _ => {
+                self.ui.last_tab_drafting = self.ui.ribbon_tab.clone();
+                self.ui.visual_style_drafting = self.session.settings.vscurrent.clone();
+            }
         }
         let restore = match mode {
             WorkspaceMode::Modeling3D => self.ui.last_tab_modeling.clone(),
@@ -564,6 +586,13 @@ impl CadApp {
         };
         if ribbon::tab_visible_in_workspace(&restore, mode) {
             self.ui.ribbon_tab = restore;
+        }
+        let restore_vs = match mode {
+            WorkspaceMode::Modeling3D => self.ui.visual_style_modeling.clone(),
+            _ => self.ui.visual_style_drafting.clone(),
+        };
+        if !restore_vs.trim().is_empty() {
+            self.session.settings.vscurrent = restore_vs;
         }
         self.ui.workspace_mode = mode;
         // Entering 3D modeling opens the object browser unless the user closed it before (persisted
@@ -749,6 +778,18 @@ impl CadApp {
         }
         if let Some(dir) = v.get("templatesDir").and_then(Value::as_str).filter(|d| !d.is_empty()) {
             self.ui.default_templates_dir = Some(dir.to_string());
+        }
+        if let Some(vs) = v.get("visualStyleDrafting").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            self.ui.visual_style_drafting = vs.to_string();
+            if self.ui.workspace_mode != WorkspaceMode::Modeling3D {
+                self.session.settings.vscurrent = vs.to_string();
+            }
+        }
+        if let Some(vs) = v.get("visualStyleModeling").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            self.ui.visual_style_modeling = vs.to_string();
+            if self.ui.workspace_mode == WorkspaceMode::Modeling3D {
+                self.session.settings.vscurrent = vs.to_string();
+            }
         }
         if let Some(r) = v.get("showRibbon").and_then(Value::as_bool) {
             self.ui.show_ribbon = r;
@@ -1512,6 +1553,38 @@ mod tests {
         assert_eq!(a.ui.workspace_mode, WorkspaceMode::Drafting2D, "Electrical never activates");
         // Hidden everywhere in the interface: no menu entry, no selectable UI command.
         assert!(!crate::menus::is_ui_command("ui.workspace.electrical"), "no Electrical menu entry exists");
+    }
+
+    #[test]
+    fn workspace_switch_keeps_each_space_visual_style_and_respects_manual_choice() {
+        let mut a = app();
+        assert_eq!(a.session.settings.vscurrent, "2dWireframe");
+
+        // Entering 3D Modeling defaults to Shaded with Edges without touching camera.
+        let dir_before = a.session.camera().view_dir();
+        a.set_workspace_mode(WorkspaceMode::Modeling3D);
+        assert_eq!(a.session.settings.vscurrent, "Shaded with Edges");
+        assert_eq!(a.session.camera().view_dir(), dir_before);
+
+        // User manually picks Conceptual in 3D Modeling and X-Ray in 2D Drafting.
+        a.session.settings.vscurrent = "Conceptual".into();
+        a.set_workspace_mode(WorkspaceMode::Drafting2D);
+        assert_eq!(a.session.settings.vscurrent, "2dWireframe");
+
+        a.session.settings.vscurrent = "X-Ray".into();
+        a.set_workspace_mode(WorkspaceMode::Modeling3D);
+        assert_eq!(a.session.settings.vscurrent, "Conceptual");
+
+        // Switching back to 2D Drafting restores X-Ray (does not overwrite manual choice).
+        a.set_workspace_mode(WorkspaceMode::Drafting2D);
+        assert_eq!(a.session.settings.vscurrent, "X-Ray");
+
+        // Persistence round-trip preserves both workspace visual styles.
+        let saved = serde_json::to_string(&a.ui).unwrap();
+        let mut b = app();
+        b.load_prefs(&saved);
+        assert_eq!(b.ui.visual_style_drafting, "X-Ray");
+        assert_eq!(b.ui.visual_style_modeling, "Conceptual");
     }
 
     #[test]
