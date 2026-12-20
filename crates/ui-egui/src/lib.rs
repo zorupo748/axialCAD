@@ -50,6 +50,7 @@ pub mod palettes;
 pub mod parametric;
 pub mod plotstyles;
 pub mod quick;
+pub mod render3d;
 pub mod ribbon;
 pub mod shortcut_menus;
 pub mod theme;

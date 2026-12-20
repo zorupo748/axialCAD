@@ -88,7 +88,11 @@ impl ViewCubeWireframe {
                 filled_solids.push(entity.handle);
                 bounds.add_point(solid.bbox.min);
                 bounds.add_point(solid.bbox.max);
-                if filled_outlines.len() + 12 <= MAX_WIREFRAME_SEGMENTS {
+                let before = filled_outlines.len();
+                solid_edges(solid, &mut filled_outlines);
+                if filled_outlines.len() == before && filled_outlines.len() + 12 <= MAX_WIREFRAME_SEGMENTS {
+                    // No crease or boundary edges (e.g. a fully smooth sphere):
+                    // keep the bounding-box outline as a last-resort fallback.
                     add_bbox_edges(solid.bbox, &mut filled_outlines);
                 }
             } else {
@@ -192,9 +196,9 @@ impl ViewCubeWireframe {
         let project = |point: Vec3| project_normalized((point - center) * scale);
 
         let mut remaining_tests = MAX_PIXEL_TESTS;
-        let mut raster = PreviewRaster::new();
-        let mut exterior =
-            (!self.transparent_exteriors.is_empty() || manual.is_some_and(|handle| self.filled_solids.contains(&handle))).then(PreviewRaster::new);
+        let mut raster = PreviewRaster::new(PREVIEW_SIZE, PREVIEW_SIZE);
+        let mut exterior = (!self.transparent_exteriors.is_empty() || manual.is_some_and(|handle| self.filled_solids.contains(&handle)))
+            .then(|| PreviewRaster::new(PREVIEW_SIZE, PREVIEW_SIZE));
         for &handle in &self.filled_solids {
             let Some(entity) = doc.entity(handle) else { continue };
             let EntityKind::Solid3d(solid) = &entity.kind else { continue };
@@ -297,28 +301,33 @@ fn on_box_boundary(bounds: Bounds3, corners: [Vec3; 4]) -> bool {
         .any(|(axis, low, high)| [low, high].into_iter().any(|side| corners.iter().all(|corner| (corner.dot(axis) - side).abs() <= margin)))
 }
 
-struct PreviewRaster {
-    pixels: Vec<egui::Color32>,
-    depth: Vec<f64>,
+/// Z-buffered software rasterizer shared by the ViewCube miniature and the
+/// headless MCP `ui.render` path. Pixels are `egui::Color32`; `depth` keeps the
+/// largest view-direction coordinate per pixel (nearest sample wins).
+pub(crate) struct PreviewRaster {
+    pub(crate) pixels: Vec<egui::Color32>,
+    pub(crate) depth: Vec<f64>,
+    width: usize,
+    height: usize,
 }
 
 impl PreviewRaster {
-    fn new() -> Self {
-        Self { pixels: vec![egui::Color32::TRANSPARENT; PREVIEW_SIZE * PREVIEW_SIZE], depth: vec![f64::NEG_INFINITY; PREVIEW_SIZE * PREVIEW_SIZE] }
+    pub(crate) fn new(width: usize, height: usize) -> Self {
+        Self { pixels: vec![egui::Color32::TRANSPARENT; width * height], depth: vec![f64::NEG_INFINITY; width * height], width, height }
     }
 
-    fn line(&mut self, a: Vec3, b: Vec3, color: egui::Color32) {
+    pub(crate) fn line(&mut self, a: Vec3, b: Vec3, color: egui::Color32) {
         if !a.is_finite() || !b.is_finite() {
             return;
         }
         let delta = b - a;
-        let steps = delta.x.abs().max(delta.y.abs()).ceil().clamp(1.0, PREVIEW_SIZE as f64) as usize;
+        let steps = delta.x.abs().max(delta.y.abs()).ceil().clamp(1.0, self.width.max(self.height) as f64) as usize;
         for i in 0..=steps {
             let p = a + delta * (i as f64 / steps as f64);
-            if !(0.0..PREVIEW_SIZE as f64).contains(&p.x) || !(0.0..PREVIEW_SIZE as f64).contains(&p.y) {
+            if p.x < 0.0 || p.x >= self.width as f64 || p.y < 0.0 || p.y >= self.height as f64 {
                 continue;
             }
-            let index = p.y as usize * PREVIEW_SIZE + p.x as usize;
+            let index = p.y as usize * self.width + p.x as usize;
             if p.z >= self.depth[index] - 1e-8 {
                 self.depth[index] = p.z;
                 self.pixels[index] = color;
@@ -326,17 +335,19 @@ impl PreviewRaster {
         }
     }
 
-    fn overlay_exterior(&mut self, exterior: &Self) {
+    pub(crate) fn overlay_exterior(&mut self, exterior: &Self) {
         for (index, &front) in exterior.depth.iter().enumerate() {
             if front <= self.depth[index] {
                 continue;
             }
-            let (x, y) = (index % PREVIEW_SIZE, index / PREVIEW_SIZE);
+            let (x, y) = (index % self.width, index / self.width);
             let edge = x == 0
                 || y == 0
-                || x + 1 == PREVIEW_SIZE
-                || y + 1 == PREVIEW_SIZE
-                || [index - 1, index + 1, index - PREVIEW_SIZE, index + PREVIEW_SIZE].into_iter().any(|i| !exterior.depth[i].is_finite());
+                || x + 1 == self.width
+                || y + 1 == self.height
+                || [index.wrapping_sub(1), index + 1, index.wrapping_sub(self.width), index + self.width]
+                    .into_iter()
+                    .any(|i| i >= exterior.depth.len() || !exterior.depth[i].is_finite());
             let alpha = if edge { 215 } else { 96 };
             let front = exterior.pixels[index];
             let front = egui::Color32::from_rgba_unmultiplied(front.r(), front.g(), front.b(), alpha);
@@ -351,20 +362,20 @@ impl PreviewRaster {
         }
     }
 
-    fn triangle(&mut self, [a, b, c]: [Vec3; 3], color: egui::Color32, remaining_tests: &mut usize) -> Option<()> {
+    pub(crate) fn triangle(&mut self, [a, b, c]: [Vec3; 3], color: egui::Color32, remaining_tests: &mut usize) -> Option<()> {
         let edge = |p: Vec3, q: Vec3, x: f64, y: f64| (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
         let area = edge(a, b, c.x, c.y);
         if !area.is_finite() || area.abs() < 1e-10 || ![a, b, c].iter().all(|p| p.is_finite()) {
             return Some(());
         }
         let inverse_area = area.recip();
-        let range = |a: f64, b: f64, c: f64| {
-            let lo = a.min(b).min(c).floor().clamp(0.0, PREVIEW_SIZE as f64) as usize;
-            let hi = a.max(b).max(c).ceil().clamp(0.0, PREVIEW_SIZE as f64) as usize;
+        let range = |a: f64, b: f64, c: f64, max: f64| {
+            let lo = a.min(b).min(c).floor().clamp(0.0, max) as usize;
+            let hi = a.max(b).max(c).ceil().clamp(0.0, max) as usize;
             lo..hi
         };
-        let xs = range(a.x, b.x, c.x);
-        let ys = range(a.y, b.y, c.y);
+        let xs = range(a.x, b.x, c.x, self.width as f64);
+        let ys = range(a.y, b.y, c.y, self.height as f64);
         *remaining_tests = remaining_tests.checked_sub(xs.len() * ys.len())?;
         for y in ys {
             for x in xs.clone() {
@@ -374,7 +385,7 @@ impl PreviewRaster {
                     continue;
                 }
                 let z = a.z * weights[0] + b.z * weights[1] + c.z * weights[2];
-                let index = y * PREVIEW_SIZE + x;
+                let index = y * self.width + x;
                 if z > self.depth[index] {
                     self.depth[index] = z;
                     self.pixels[index] = color;
@@ -423,7 +434,11 @@ fn extract_entity_segments(entity: &Entity, out: &mut Vec<WireSegment>) {
             }
         }
         EntityKind::Solid3d(s) => {
-            if !s.bbox.is_empty() {
+            let before = out.len();
+            if !s.faces.is_empty() {
+                solid_edges(s, out);
+            }
+            if out.len() == before && !s.bbox.is_empty() {
                 add_bbox_edges(s.bbox, out);
             }
         }
@@ -500,6 +515,50 @@ fn extract_entity_segments(entity: &Entity, out: &mut Vec<WireSegment>) {
         | EntityKind::Region(_)
         | EntityKind::MLine(_)
         | EntityKind::Unknown(_) => {}
+    }
+}
+
+/// Real wireframe edges of a tessellated solid: boundary edges (a single
+/// adjacent face) and crease edges whose dihedral angle exceeds 30°, so the
+/// smooth tessellation of curved faces does not flood the miniature. Uses the
+/// cached `solid.faces`; no kernel access and no re-tessellation.
+pub(crate) fn solid_edges(solid: &Solid3d, out: &mut Vec<WireSegment>) {
+    const CREASE_DOT: f64 = 0.866_025_403_784_438_6; // cos(30°), same heuristic as the canvas
+    let quantize = |v: Vec3| ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64);
+    // Quantized edge -> (original a, original b, first normal, second normal, face count).
+    let mut edges: BTreeMap<((i64, i64, i64), (i64, i64, i64)), (Vec3, Vec3, Vec3, Option<Vec3>, u8)> = BTreeMap::new();
+    for face in &solid.faces {
+        let c = &face.corners;
+        let normal = (c[1] - c[0]).cross(c[2] - c[0]);
+        if normal.len() < 1e-12 {
+            continue; // degenerate face: no orientation contribution
+        }
+        let normal = normal.normalized();
+        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[3], c[0])] {
+            if a.near(b, 1e-12) {
+                continue;
+            }
+            let (qa, qb) = (quantize(a), quantize(b));
+            let key = if qa <= qb { (qa, qb) } else { (qb, qa) };
+            edges
+                .entry(key)
+                .and_modify(|e| {
+                    e.4 = e.4.saturating_add(1);
+                    if e.3.is_none() {
+                        e.3 = Some(normal);
+                    }
+                })
+                .or_insert((a, b, normal, None, 1));
+        }
+    }
+    for (_, (a, b, n1, n2, count)) in edges {
+        if out.len() >= MAX_WIREFRAME_SEGMENTS {
+            break;
+        }
+        let keep = count == 1 || count > 2 || n2.is_none_or(|n| n1.dot(n) < CREASE_DOT);
+        if keep {
+            out.push(WireSegment::new(a, b));
+        }
     }
 }
 
@@ -940,6 +999,60 @@ mod tests {
         assert_eq!(wf.bounds.min.z, 0.0);
         assert_eq!(wf.bounds.max.z, 25.0, "Elevated lwpolyline must contribute true Z elevation to bounding box");
         assert!(!wf.is_2d, "Drawing with 25 units in Z over 10 in XY is 3D");
+    }
+
+    #[test]
+    fn solid_edges_are_real_geometry_edges_not_bbox() {
+        use cadcraft_engine::Session;
+        use serde_json::json;
+
+        // Vertical cylinder: smooth side (no crease edges), two discretized
+        // rim loops. Bounding-box edges would sit at the bbox corners instead.
+        let mut session = Session::new();
+        session.execute("solid.cylinder", &json!({"center":[0,0,0],"radius":10.0,"height":20.0,"axis":[0,0,1]})).unwrap();
+        let doc = session.doc().unwrap();
+        let solid = doc
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::Solid3d(s) => Some(s),
+                _ => None,
+            })
+            .unwrap();
+        let mut edges = Vec::new();
+        solid_edges(solid, &mut edges);
+        assert!(edges.len() > 12, "two discretized rim loops, got {}", edges.len());
+        for seg in &edges {
+            for p in [seg.a, seg.b] {
+                let r = (p.x * p.x + p.y * p.y).sqrt();
+                assert!((r - 10.0).abs() < 1e-6, "edge endpoint off the cylinder surface: r={r}");
+                assert!(p.z.abs() < 1e-9 || (p.z - 20.0).abs() < 1e-9, "rim edge off the cap planes: z={}", p.z);
+            }
+        }
+
+        // A box keeps exactly its 12 real edges (face diagonals are smooth).
+        let mut session = Session::new();
+        session.execute("solid.box", &json!({"size":[60,40,5]})).unwrap();
+        let doc = session.doc().unwrap();
+        let solid = doc
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::Solid3d(s) => Some(s),
+                _ => None,
+            })
+            .unwrap();
+        let mut edges = Vec::new();
+        solid_edges(solid, &mut edges);
+        assert_eq!(edges.len(), 12, "box edges: {}", edges.len());
+
+        // A fully smooth sphere yields no crease edges; the wireframe builder
+        // falls back to the bounding-box outline.
+        let mut session = Session::new();
+        session.execute("solid.sphere", &json!({"center":[0,0,0],"radius":5})).unwrap();
+        let doc = session.doc().unwrap();
+        let wf = ViewCubeWireframe::build(doc, &doc.model);
+        assert_eq!(wf.filled_outlines.len(), 12, "sphere fallback outlines");
     }
 
     #[test]

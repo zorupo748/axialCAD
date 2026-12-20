@@ -637,18 +637,32 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             let Ok(st) = app.session.state() else { return err("no drawing") };
             // `window`: just that area, at the size given or matching its shape.
             let window = render_window(p);
-            let opts = cadcraft_render::Options { view: window, transparency: app.session.settings.transparency_display, ..Default::default() };
+            let fit = p.get("fit").and_then(Value::as_bool).unwrap_or(true);
+            // Drawings with solids get a camera-oriented 3D render of the real
+            // tessellated geometry (BUG-007); windowed and non-fitted requests
+            // keep the plain 2D pipeline unchanged.
+            let spatial = window.is_none() && fit && crate::render3d::has_solids(&st.doc);
+            let opts = cadcraft_render::Options {
+                view: window,
+                transparency: app.session.settings.transparency_display,
+                skip_solids: spatial,
+                ..Default::default()
+            };
             let list = cadcraft_render::build(&st.doc, &st.space, &opts);
             let v = st.view();
-            let fit = p.get("fit").and_then(Value::as_bool).unwrap_or(true);
             let view = match &window {
                 Some(win) => cadcraft_render::raster::View::of_window(win, f("width").map(|x| x as u32), f("height").map(|x| x as u32)),
                 None => render_view(&list.bounds, v.center, v.height, fit, w, h),
             };
             let (w, h) = (view.width, view.height);
-            let Some(png) = cadcraft_render::raster::render_png(&list, &view, &cadcraft_render::raster::RasterOptions::default()) else {
-                return err("render failed");
+            let png = if spatial {
+                let camera = app.session.camera();
+                let mode = crate::canvas::visual_3d_mode(&app.session.settings.vscurrent);
+                crate::render3d::render_spatial(&st.doc, &list, &camera, mode, w, h).and_then(|pm| pm.encode_png().ok())
+            } else {
+                cadcraft_render::raster::render_png(&list, &view, &cadcraft_render::raster::RasterOptions::default())
             };
+            let Some(png) = png else { return err("render failed") };
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(path) = s("path") {
                 if let Err(e) = std::fs::write(path, &png) {

@@ -782,6 +782,8 @@ fn paint_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: &Layout, c
     let up = camera.up_dir();
     let center = l.center;
 
+    // Shaded solid texture first; the real edges (and any 2D wireframe) are
+    // drawn on top so the miniature reads as the actual part in every view.
     if let Some(texture) = &texture {
         p.image(
             texture.id(),
@@ -789,7 +791,6 @@ fn paint_model(app: &CadApp, ui: &mut egui::Ui, p: &egui::Painter, l: &Layout, c
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        return;
     }
 
     for seg in wireframe.segments.iter().chain(&wireframe.filled_outlines) {

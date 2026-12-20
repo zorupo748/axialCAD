@@ -77,6 +77,13 @@ pub fn render(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Pixm
     }
     let mut pm = Pixmap::new(view.width, view.height)?;
     pm.fill(tiny_skia::Color::from_rgba8(o.background.0, o.background.1, o.background.2, 255));
+    render_into(&mut pm, list, view, o);
+    Some(pm)
+}
+
+/// Draw `list` onto an existing pixmap without touching its background, so a
+/// 3D pass rendered beforehand shows through. The view must match the pixmap size.
+pub fn render_into(pm: &mut Pixmap, list: &DisplayList, view: &View, o: &RasterOptions) {
     let vis = view.world_bounds();
     for p in &list.prims {
         let c = p.display_rgb(o.background);
@@ -152,7 +159,6 @@ pub fn render(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Pixm
             }
         }
     }
-    Some(pm)
 }
 
 /// Render and encode as PNG.

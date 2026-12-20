@@ -410,6 +410,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         view: None,
         skip_viewport: None,
         skip_spatial: false,
+        skip_solids: false,
         skip_points: false,
         cancel: None,
     };

@@ -609,6 +609,7 @@ fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], ctx: &egui::
         transparency: app.session.settings.transparency_display,
         skip_viewport: split,
         skip_spatial: true,
+        skip_solids: false,
         skip_points: overlay_points,
         cancel: None,
     };
@@ -772,6 +773,7 @@ fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Context) -> Op
             skip_viewport: None,
             transparency,
             skip_spatial: true,
+            skip_solids: false,
             skip_points: false,
             cancel: None,
         };

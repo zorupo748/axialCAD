@@ -222,6 +222,9 @@ pub struct Options {
     /// When true, lines with non-zero Z coordinates (spatial lines) are omitted from the 2D
     /// display list (the canvas draws them directly via its spatial line pass).
     pub skip_spatial: bool,
+    /// When true, 3D solids are omitted from the 2D display list entirely (their
+    /// bounding-box primitives must not be drawn where a real 3D pass renders them).
+    pub skip_solids: bool,
     /// When true, omit every POINT marker so the canvas can draw spatial points in its 3D pass.
     pub skip_points: bool,
     /// A layout viewport whose model-space contents are left out (its border is still drawn):
@@ -254,6 +257,7 @@ impl Default for Options {
             skip_viewport: None,
             transparency: false,
             skip_spatial: false,
+            skip_solids: false,
             skip_points: false,
             cancel: None,
         }
@@ -1302,7 +1306,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         EntityKind::Circle(c) if b.opts.skip_spatial && (c.center.z.abs() > 1e-6 || !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6)) => {}
         EntityKind::Arc(a) if b.opts.skip_spatial && (a.center.z.abs() > 1e-6 || !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6)) => {}
         EntityKind::Face3d(_) if b.opts.skip_spatial => {}
-        EntityKind::Solid3d(_) if b.opts.skip_spatial => {}
+        EntityKind::Solid3d(_) if b.opts.skip_spatial || b.opts.skip_solids => {}
         kind => {
             for prim in kind.prims() {
                 match prim {
