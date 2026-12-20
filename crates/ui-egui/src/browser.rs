@@ -1,4 +1,4 @@
-//! Collapsible, virtualized Model Browser (`Navegador`) side panel with a hybrid organization:
+//! Collapsible, virtualized Model Browser side panel with a hybrid organization:
 //! three alternative views of the SAME document entities — by entity type, by layer, and by the
 //! user's own folders — plus a name/type/handle search. None of the views duplicates or modifies
 //! the drawing; folders are pure document organization (see `cadcraft_doc::FolderNode`).
@@ -735,7 +735,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             // Title row: name, new-folder button (folder mode) and hide button.
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(crate::tl!("Navegador")).strong().color(t.text));
+                ui.label(egui::RichText::new(crate::tl!("Model Browser")).strong().color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("×").on_hover_text(crate::tl!("Hide Model Browser")).clicked() {
                         // Persist the user's choice: entering the modeling workspace later keeps

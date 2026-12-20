@@ -5952,7 +5952,7 @@ fn viewport_label(p: &egui::Painter, rect: Rect, direction: Vec3, style: &str) {
     p.text(
         help_at,
         egui::Align2::LEFT_TOP,
-        crate::tl!("Dos dedos: desplazar · Shift + dos dedos: orbitar · Ctrl + dos dedos o pinza: zoom"),
+        crate::tl!("Two fingers: pan · Shift + two fingers: orbit · Ctrl + two fingers or pinch: zoom"),
         crate::theme::small(),
         t.text_dim,
     );
