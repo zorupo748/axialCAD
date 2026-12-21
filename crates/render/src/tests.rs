@@ -1020,6 +1020,36 @@ fn skip_spatial_skips_3d_polyline3d_but_keeps_ground_polyline3d() {
 }
 
 #[test]
+fn skip_spatial_skips_spatial_spline_but_keeps_planar_spline() {
+    let mut d = Drawing::new_imperial();
+    // Same XY shape as the planar one, but with z varying: a spatial spline must be drawn by
+    // the 3D pass with its real XYZ, never flattened into the 2D display list.
+    let spatial = cadcraft_geom::Spline::from_control(
+        vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(5.0, 5.0, 10.0), Vec3::new(10.0, 5.0, 10.0), Vec3::new(15.0, 0.0, 0.0)],
+        3,
+    );
+    let planar = cadcraft_geom::Spline::from_control(
+        vec![
+            cadcraft_geom::Vec2::new(20.0, 0.0),
+            cadcraft_geom::Vec2::new(25.0, 5.0),
+            cadcraft_geom::Vec2::new(30.0, 5.0),
+            cadcraft_geom::Vec2::new(35.0, 0.0),
+        ],
+        3,
+    );
+    let h_spatial = d.add(&Space::Model, Common::default(), EntityKind::Spline(spatial)).unwrap();
+    let h_planar = d.add(&Space::Model, Common::default(), EntityKind::Spline(planar)).unwrap();
+
+    let with_skip = build(&d, &Space::Model, &Options { skip_spatial: true, ..Options::default() });
+    assert!(!with_skip.prims.iter().any(|p| p.handle == h_spatial), "Spatial spline must not be flattened into the 2D DisplayList");
+    assert!(with_skip.prims.iter().any(|p| p.handle == h_planar), "Planar (z = 0) spline remains in the 2D DisplayList");
+
+    let without_skip = build(&d, &Space::Model, &Options { skip_spatial: false, ..Options::default() });
+    assert!(without_skip.prims.iter().any(|p| p.handle == h_spatial));
+    assert!(without_skip.prims.iter().any(|p| p.handle == h_planar));
+}
+
+#[test]
 fn lwpolyline_with_tilted_extrusion_draws_at_wcs_projection() {
     let mut d = Drawing::new_imperial();
     let n = Vec3::new(0.3420201433256686, -0.3647221155338528, 0.8660254037844387);

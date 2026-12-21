@@ -552,6 +552,30 @@ fn zoom_extents_fits_drawing() {
 }
 
 #[test]
+fn zoom_extents_in_a_3d_view_fits_the_z_height_and_centres_on_the_3d_extents() {
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 500.0);
+    // Short in XY, tall in Z: in a front view (looking along Y, Z up) the projected vertical
+    // span is the Z span, so the camera height must be driven by Z, not by the flat XY extents.
+    s.execute("line", &json!({"points": [[0, 0, 0], [10, 0, 100]]})).unwrap();
+    s.execute("view.front", &json!({})).unwrap();
+    s.execute("zoom.extents", &json!({})).unwrap();
+    let st = s.state().unwrap();
+    assert!(!st.camera.is_plan(), "the front view must use the 3D camera");
+    assert!(st.camera.height >= 100.0, "camera height must fit the Z span of 100, got {}", st.camera.height);
+    assert!(st.camera.height <= 240.0, "camera height must not be driven by the small XY span, got {}", st.camera.height);
+    assert!((st.camera.target.z - 50.0).abs() < 1.0, "camera target must centre on the 3D extents, got {:?}", st.camera.target);
+
+    // The 2D behaviour is unchanged: back to plan, the same drawing fits its XY extents.
+    s.execute("view.top", &json!({})).unwrap();
+    s.execute("zoom.extents", &json!({})).unwrap();
+    let st = s.state().unwrap();
+    assert!(st.camera.is_plan(), "the top view must use the plan camera");
+    let v = st.view();
+    assert!(v.height <= 20.0, "in plan the fit follows the XY extents (10 wide), got {}", v.height);
+}
+
+#[test]
 fn setvar_point_variables_take_point_objects() {
     let mut s = Session::new();
     for name in ["SNAPBASE", "LIMMIN", "LIMMAX", "INSBASE"] {

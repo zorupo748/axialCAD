@@ -1101,6 +1101,12 @@ fn screen_entity_polylines(doc: &cadcraft_doc::Drawing, entity: &cadcraft_doc::E
         cadcraft_doc::EntityKind::Polyline3d(pl) if pl.is_spatial() => {
             vec![pl.path_3d().into_iter().map(|p| xf.to_screen3(p)).collect()]
         }
+        // Pick on the spline's real 3D curve, not its flattened XY projection: in a 3D view the
+        // two differ wherever the spline leaves the z = 0 plane.
+        cadcraft_doc::EntityKind::Spline(s) if !s.is_planar() => {
+            let tol = (0.5 / xf.scale.max(1e-12)).max(1e-9);
+            vec![s.tessellate3(tol).into_iter().map(|p| xf.to_screen3(p)).collect()]
+        }
         cadcraft_doc::EntityKind::Text(text) if !entity.common.extrusion.near(Vec3::Z, 1e-6) || text.insert.z.abs() > 1e-6 => {
             let strokes = cadcraft_render::text_strokes_3d(doc, text, entity.common.extrusion);
             strokes.into_iter().map(|s| s.into_iter().map(|p| xf.to_screen3(p)).collect()).collect()
@@ -1355,6 +1361,12 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
             }
             cadcraft_doc::EntityKind::Polyline3d(pl) if pl.is_spatial() => {
                 draw_spatial_polyline(painter, xf, &pl.path_3d(), stroke, look.is_some_and(|l| l.dashed));
+            }
+            // Spatial splines (any control/fit point off the XY plane) are tessellated in 3D and
+            // projected with the camera; planar ones stay in the 2D display list only.
+            cadcraft_doc::EntityKind::Spline(s) if !s.is_planar() => {
+                let tol = (0.5 / xf.scale.max(1e-12)).max(1e-9);
+                draw_spatial_polyline(painter, xf, &s.tessellate3(tol), stroke, look.is_some_and(|l| l.dashed));
             }
             cadcraft_doc::EntityKind::Text(text) if text.insert.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let strokes = cadcraft_render::text_strokes_3d(&st.doc, text, e.common.extrusion);
@@ -1869,6 +1881,13 @@ pub(crate) fn build_3d_mesh(
             }
             cadcraft_doc::EntityKind::Polyline3d(pl) if pl.is_spatial() => {
                 push_3d_polyline(&mut m.lines, origin, &pl.path_3d(), edge_col);
+            }
+            // Spatial splines are meshed with their real XYZ, like the other spatial entities
+            // (this is the GPU path; the CPU path in `draw_spatial_lines` has its own arm).
+            // Planar ones stay in the 2D display list only.
+            cadcraft_doc::EntityKind::Spline(s) if !s.is_planar() => {
+                let tol = (0.5 * session.pixel_size()).max(1e-9);
+                push_3d_polyline(&mut m.lines, origin, &s.tessellate3(tol), edge_col);
             }
             cadcraft_doc::EntityKind::Text(text) if text.insert.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let strokes = cadcraft_render::text_strokes_3d(&st.doc, text, e.common.extrusion);
@@ -2679,6 +2698,119 @@ mod grip_projection_tests {
         assert!(output.shapes.iter().any(|shape| {
             matches!(&shape.shape, Shape::LineSegment { points, stroke } if *points == [after.to_screen3(Vec3::new(1.0, 2.0, 4.0)), after.to_screen3(Vec3::new(8.0, 5.0, 10.0))] && stroke.width == 1.0)
         }));
+    }
+
+    #[test]
+    fn spatial_spline_uses_its_real_3d_curve_for_pick_draw_and_grips_without_double_render() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        // Same XY shape as the planar one, but with z varying: a spatial spline.
+        let spatial = cadcraft_geom::Spline::from_control(
+            vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 10.0, 20.0), Vec3::new(20.0, 10.0, 20.0), Vec3::new(30.0, 0.0, 0.0)],
+            3,
+        );
+        let planar = cadcraft_geom::Spline::from_control(
+            vec![
+                cadcraft_geom::Vec2::new(40.0, 0.0),
+                cadcraft_geom::Vec2::new(50.0, 10.0),
+                cadcraft_geom::Vec2::new(60.0, 10.0),
+                cadcraft_geom::Vec2::new(70.0, 0.0),
+            ],
+            3,
+        );
+        let h_spatial = app
+            .session
+            .doc_mut()
+            .unwrap()
+            .add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Spline(spatial.clone()))
+            .unwrap();
+        let h_planar = app
+            .session
+            .doc_mut()
+            .unwrap()
+            .add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Spline(planar.clone()))
+            .unwrap();
+
+        let mut camera = cadcraft_geom::OrbitCamera::default();
+        camera.set_preset("swiso");
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0));
+        let xf = Xf { rect, center: camera.target.xy(), scale: 30.0, camera: Some(camera) };
+        let doc = app.session.doc().unwrap();
+        let ent = doc.entity(h_spatial).unwrap();
+
+        // 1. Picking: the screen polylines come from the real 3D tessellation, not the XY projection.
+        let paths = super::screen_entity_polylines(doc, ent, &xf);
+        assert_eq!(paths.len(), 1);
+        let expected: Vec<Pos2> = spatial.tessellate3(0.5 / xf.scale).into_iter().map(|p| xf.to_screen3(p)).collect();
+        assert_eq!(paths[0].len(), expected.len());
+        for (a, b) in paths[0].iter().zip(expected.iter()) {
+            assert!(a.distance(*b) < 1e-3, "pick path must follow the 3D curve: {a:?} vs {b:?}");
+        }
+        let mid3 = xf.to_screen3(spatial.eval3(0.5));
+        let mid_flat = xf.to_screen3(Vec3::new(spatial.eval(0.5).x, spatial.eval(0.5).y, 0.0));
+        assert!(paths[0].iter().any(|p| p.distance(mid3) < 2.0), "pick path must pass through the curve's true 3D midpoint");
+        assert!(mid3.distance(mid_flat) > 5.0, "the 3D midpoint must not collapse onto the z = 0 projection in a 3D view");
+
+        // 2. No double render: the 2D display list omits the spatial spline and keeps the planar one.
+        let opts = cadcraft_render::Options { skip_spatial: true, ..Default::default() };
+        let spatial_list = cadcraft_render::build_entities(doc, std::iter::once(ent.as_ref()), &opts);
+        assert!(spatial_list.prims.is_empty(), "spatial spline must be omitted from the 2D display list");
+        let pent = doc.entity(h_planar).unwrap();
+        let planar_list = cadcraft_render::build_entities(doc, std::iter::once(pent.as_ref()), &opts);
+        assert!(!planar_list.prims.is_empty(), "planar spline stays in the 2D display list");
+
+        // 3. The spatial pass paints the spatial spline along its 3D projection.
+        let ctx = egui::Context::default();
+        let draw = |app: &CadApp| {
+            let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| draw_spatial_lines(app, ui.painter(), &xf));
+            out.textures_delta.clear();
+            out
+        };
+        let out = draw(&app);
+        assert!(
+            out.shapes.iter().any(|s| matches!(&s.shape, Shape::Path(l) if l.points.iter().any(|p| p.distance(mid3) < 2.0))),
+            "the spatial pass must paint the spline through its true 3D midpoint: {:?}",
+            out.shapes
+        );
+
+        // A planar spline alone is not painted by the spatial pass (it lives in the 2D list only).
+        let mut app2 = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app2.session
+            .doc_mut()
+            .unwrap()
+            .add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Spline(planar.clone()))
+            .unwrap();
+        let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+        let mut out2 = ctx.run_ui(input, |ui| draw_spatial_lines(&app2, ui.painter(), &xf));
+        out2.textures_delta.clear();
+        assert!(out2.shapes.is_empty(), "planar spline must not be drawn by the spatial pass");
+
+        // 4. Grips sit on the control points' real elevations, and stay clickable there.
+        let grips = screen_grips(&cadcraft_doc::EntityKind::Spline(spatial.clone()), Vec3::Z, &xf);
+        assert_eq!(grips.len(), spatial.control.len());
+        for (g, c) in grips.iter().zip(spatial.control.iter()) {
+            assert!(g.distance(xf.to_screen3(*c)) < 1e-3, "grip must sit on the control point's 3D position");
+        }
+        app.session.set_selection(vec![h_spatial]);
+        let clickable = grip_rect(&cadcraft_doc::EntityKind::Spline(spatial.clone()), grips.len(), 1, grips[1], 6.0).expand(3.0);
+        assert!(clickable.contains(grips[1]));
+        assert_eq!(grip_at(&app, &xf, Some(grips[1])), Some((h_spatial, 1)));
+
+        // 5. GPU path: the app runs the GPU renderer, where `draw_spatial_lines` is not called;
+        //    `build_3d_mesh` must mesh the spatial spline with its real Z and leave the planar
+        //    one to the 2D display list.
+        let mut camera2 = cadcraft_geom::OrbitCamera::default();
+        camera2.set_preset("swiso");
+        let origin = camera2.target;
+        let mesh = super::build_3d_mesh(&app.session, origin, camera2.view_dir(), super::Visual3dMode::Wireframe, None);
+        assert!(!mesh.lines.is_empty(), "the GPU spatial mesh must contain the spatial spline");
+        let zs: Vec<f32> = mesh.lines.as_chunks::<16>().0.iter().map(|c| f32::from_le_bytes([c[8], c[9], c[10], c[11]]) + origin.z as f32).collect();
+        let z_max = zs.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        // Control z = 0, 20, 20, 0: the cubic curve peaks at z = 15 (t = 0.5). The mesh must
+        // carry that real elevation, not the flattened z = 0 of the old 2D path.
+        assert!((z_max - 15.0).abs() < 0.5, "the meshed spline must reach its real elevation z ≈ 15, got max z {z_max}");
+        let mesh2 = super::build_3d_mesh(&app2.session, origin, camera2.view_dir(), super::Visual3dMode::Wireframe, None);
+        assert!(mesh2.lines.is_empty(), "the planar spline must not be meshed by the GPU spatial path");
     }
 }
 

@@ -719,3 +719,35 @@ fn transform_of_a_spatial_spline_keeps_its_elevations() {
     let EntityKind::Spline(sp) = kind else { panic!("expected Spline") };
     assert_eq!(sp.control, [Vec3::new(3.0, 4.0, 5.0), Vec3::new(13.0, 4.0, 7.0)]);
 }
+
+#[test]
+fn spline_grips3_keep_the_real_elevations_of_control_and_fit_points() {
+    // Before, `grips3` fell through to `lift(grips(), 0.0)`: the grips of a spatial spline were
+    // shown and hit at z = 0 in 3D views. They must sit on the control (or fit) points' own z.
+    let kind = EntityKind::Spline(cadcraft_geom::Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        control: vec![Vec3::new(0.0, 0.0, 5.0), Vec3::new(10.0, 0.0, -3.0), Vec3::new(20.0, 0.0, 7.0)],
+        ..Default::default()
+    });
+    let g = kind.grips3();
+    assert_eq!(g.len(), 3);
+    assert_eq!(g[0].z, 5.0);
+    assert_eq!(g[1].z, -3.0);
+    assert_eq!(g[2].z, 7.0);
+
+    // Fit points take over the grips when the spline was built from them.
+    let kind = EntityKind::Spline(cadcraft_geom::Spline {
+        degree: 3,
+        knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        control: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 5.0), Vec3::new(20.0, 0.0, 5.0), Vec3::new(30.0, 0.0, 0.0)],
+        fit: vec![Vec3::new(1.0, 2.0, 3.0), Vec3::new(29.0, 2.0, -4.0)],
+        ..Default::default()
+    });
+    let g = kind.grips3();
+    assert_eq!(g, vec![Vec3::new(1.0, 2.0, 3.0), Vec3::new(29.0, 2.0, -4.0)]);
+
+    // A planar spline keeps z = 0 exactly (its 2D behaviour is unchanged).
+    let kind = EntityKind::Spline(cadcraft_geom::Spline::from_control(vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 5.0), Vec2::new(20.0, 0.0)], 2));
+    assert!(kind.grips3().iter().all(|p| p.z == 0.0));
+}

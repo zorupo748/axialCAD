@@ -1324,6 +1324,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         EntityKind::Polyline3d(p) if b.opts.skip_spatial && p.is_spatial() => {}
         EntityKind::Circle(c) if b.opts.skip_spatial && (c.center.z.abs() > 1e-6 || !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6)) => {}
         EntityKind::Arc(a) if b.opts.skip_spatial && (a.center.z.abs() > 1e-6 || !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6)) => {}
+        // A spatial spline (any control/fit point off the XY plane) is drawn by the 3D pass with
+        // its real XYZ; keeping it here would flatten it to its XY projection at z = 0.
+        // DXF spline control points are stored in WCS (see `spline_bounds3`), so the entity
+        // extrusion does not apply to them.
+        EntityKind::Spline(s) if b.opts.skip_spatial && !s.is_planar() => {}
         EntityKind::Face3d(_) if b.opts.skip_spatial => {}
         EntityKind::Solid3d(_) if b.opts.skip_spatial || b.opts.skip_solids => {}
         kind => {

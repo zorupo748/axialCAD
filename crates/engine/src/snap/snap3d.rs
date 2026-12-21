@@ -621,8 +621,15 @@ impl<'a> Collector<'a> {
                         self.push(handle, 3, xform(Vec3::new(c.x, c.y, z)), mode::GCEN, "Geometric Center");
                     }
                 }
+                // PER/TAN on a spline is solved on its XY projection (`spline_perpendiculars`/
+                // `spline_tangents` work in 2D). That is exact for a planar spline (every point
+                // has z = 0, so the lifted point lies on the curve); for a spatial spline it would
+                // return z = 0 points that do not lie on the 3D curve, so the snap is rejected
+                // explicitly instead: no PER/TAN candidates are offered for a non-planar spline
+                // (a true 3D solve is not available yet).
                 if let Some(base) = self.base3
                     && osmode & (mode::PER | mode::TAN) != 0
+                    && s.is_planar()
                 {
                     let o_w = xform(Vec3::ZERO);
                     let ax_w = xform(Vec3::X) - o_w;
@@ -1195,5 +1202,51 @@ mod tests {
         let app_hit = snap_3d_endpoints_with_base_and_deferred(&doc, &Space::Model, &cam, cursor_q, 1.0, mode::APP, None, false, 0)
             .expect("skew 3D lines should produce APP snap");
         assert_eq!(app_hit.mode, mode::APP);
+    }
+
+    #[test]
+    fn per_tan_on_a_spatial_spline_are_rejected_while_a_planar_spline_keeps_them() {
+        // A planar spline (every point at z = 0): the PER solve on the XY projection is exact and
+        // the lifted point lies on the curve.
+        let planar = cadcraft_geom::Spline::from_control(
+            vec![
+                cadcraft_geom::Vec2::new(0.0, 0.0),
+                cadcraft_geom::Vec2::new(10.0, 10.0),
+                cadcraft_geom::Vec2::new(20.0, 10.0),
+                cadcraft_geom::Vec2::new(30.0, 0.0),
+            ],
+            3,
+        );
+        let mut doc = Drawing::new_imperial();
+        doc.add(&Space::Model, Common::default(), EntityKind::Spline(planar.clone())).unwrap();
+        let cam = OrbitCamera::plan(Vec3::ZERO, 100.0);
+        let base = Vec3::new(15.0, -20.0, 0.0);
+        let feet = curves::spline_perpendiculars(&planar, base.xy());
+        assert!(!feet.is_empty(), "the planar spline must offer perpendicular feet");
+        let foot = feet[0];
+        let cursor_q = cam.project_point(Vec3::new(foot.x, foot.y, 0.0));
+        let hit = snap_3d_endpoints_with_base_and_deferred(&doc, &Space::Model, &cam, cursor_q, 5.0, mode::PER, Some(base), false, 0)
+            .expect("a planar spline keeps its PER snap");
+        assert_eq!(hit.mode, mode::PER);
+        assert_eq!(hit.point3.map(|p| p.z), Some(0.0), "a planar spline lies at z = 0 exactly");
+
+        // A spatial spline (same XY, z varying): PER/TAN are rejected explicitly instead of
+        // answering with z = 0 points that do not lie on the 3D curve.
+        let spatial = cadcraft_geom::Spline::from_control(
+            vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 10.0, 20.0), Vec3::new(20.0, 10.0, 20.0), Vec3::new(30.0, 0.0, 0.0)],
+            3,
+        );
+        let mut doc2 = Drawing::new_imperial();
+        doc2.add(&Space::Model, Common::default(), EntityKind::Spline(spatial)).unwrap();
+        let base3 = Vec3::new(15.0, -20.0, 10.0);
+        let cursor_q = cam.project_point(Vec3::new(foot.x, foot.y, 0.0));
+        assert!(
+            snap_3d_endpoints_with_base_and_deferred(&doc2, &Space::Model, &cam, cursor_q, 5.0, mode::PER, Some(base3), false, 0).is_none(),
+            "PER on a spatial spline must be rejected, not answered with a z = 0 point"
+        );
+        assert!(
+            snap_3d_endpoints_with_base_and_deferred(&doc2, &Space::Model, &cam, cursor_q, 5.0, mode::TAN, Some(base3), false, 0).is_none(),
+            "TAN on a spatial spline must be rejected, not answered with a z = 0 point"
+        );
     }
 }

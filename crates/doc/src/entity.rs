@@ -1852,6 +1852,13 @@ impl EntityKind {
             EntityKind::Ellipse(e) => lift(self.grips(), e.center.z),
             EntityKind::LwPolyline(p) => lift(self.grips(), p.elevation),
             EntityKind::Polyline3d(p) => p.points.clone(),
+            // Spline grips are the control (or fit) points at their real elevations: lifting the
+            // 2D grips to z = 0 would show and hit them at the wrong height in 3D views (a drag
+            // still moves xy only and keeps each point's z, see the grip edit).
+            EntityKind::Spline(s) => {
+                let pts = if s.fit.is_empty() { &s.control } else { &s.fit };
+                pts.clone()
+            }
             EntityKind::Helix(h) => vec![h.center, h.start_point(), h.end_point()],
             EntityKind::Ray(r) | EntityKind::XLine(r) => vec![r.base, r.base + r.dir],
             EntityKind::Dimension(d) => vec![d.p13, d.p14, d.defpt, d.text_mid],
