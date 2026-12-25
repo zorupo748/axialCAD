@@ -619,11 +619,11 @@ struct InFlightGuard {
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.sessions.lock() {
-            if let Some(sess) = map.get_mut(&self.session_id) {
-                sess.in_flight = sess.in_flight.saturating_sub(1);
-                sess.last_activity = Instant::now();
-            }
+        if let Ok(mut map) = self.sessions.lock()
+            && let Some(sess) = map.get_mut(&self.session_id)
+        {
+            sess.in_flight = sess.in_flight.saturating_sub(1);
+            sess.last_activity = Instant::now();
         }
     }
 }
@@ -857,10 +857,10 @@ fn handle_post(mut stream: TcpStream, req: ParsedRequest, config: GatewayConfig,
         if sess.in_flight == 0 && now.duration_since(sess.last_activity) >= config.session_timeout {
             let expired_child = map.remove(session_id).map(|s| s.child);
             drop(map);
-            if let Some(child_arc) = expired_child {
-                if let Ok(mut ch) = child_arc.lock() {
-                    ch.terminate();
-                }
+            if let Some(child_arc) = expired_child
+                && let Ok(mut ch) = child_arc.lock()
+            {
+                ch.terminate();
             }
             let body = json!({"error": "session expired due to inactivity"}).to_string();
             write_http_response(&mut stream, 404, "Not Found", &[("Content-Type", "application/json")], body.as_bytes());
