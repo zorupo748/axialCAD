@@ -12,3 +12,6 @@
 /scratch/
 /.axialcad-pilot/
 /geom/occt-helper/occt-helper
+
+# STL written by an STLOUT unit test
+/crates/ui-egui/ALL

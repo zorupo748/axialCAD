@@ -1,8 +1,8 @@
 # Changelog axialCAD
 
-## [Unreleased] — candidata consolidada `candidate/next-release`
+## [Unreleased] — `main`
 
-Rama que reúne todo lo desarrollado desde la última publicación (`v0.12.0-preview.2`): separación de workspaces 2D/3D, modelado de sólidos, navegador de objetos, historial interactivo, correcciones BUG-001/003/004/005/006, persistencia OAuth/MCP y las correcciones de `development/next`.
+Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing Preview 1 y 2. Resumen respecto a la última versión publicada: [NOVEDADES.md](NOVEDADES.md).
 
 ### Añadido
 
@@ -14,6 +14,9 @@ Rama que reúne todo lo desarrollado desde la última publicación (`v0.12.0-pre
 - **Catálogo persistente de dibujos** en la página de inicio con carpetas virtuales, favoritos, búsqueda, selección múltiple y arrastrar y soltar; tutorial MCP opcional de siete pasos.
 - **Captura y seguimiento 3D ampliados**: coordenadas XYZ conservadas en capturas y comandos ID/DIST/POINT con Z distinta de cero, bajo UCS mundo o personalizado.
 - Supervisión de un proceso local de puente OAuth para MCP y panel MCP unificado; packs de comandos revisados del MCP nativo.
+- **Kernel OCCT opcional** (`AXIALCAD_KERNEL=occt`) en un proceso aislado, con `query.kernel` para consultar el activo; Truck sigue siendo el predeterminado ([ADR 0002](docs/adr/0002-occt-kernel.md)).
+- `mcp-gateway --session-timeout`; las sesiones con peticiones en curso no caducan.
+- `LENGTHEN` y `LINE Continue` sobre la dirección espacial de la línea, commit de compilación en Acerca de y paquete Preview para Fedora (ya publicados en Drawing Preview 1 y 2).
 
 ### Cambiado
 
@@ -23,6 +26,11 @@ Rama que reúne todo lo desarrollado desde la última publicación (`v0.12.0-pre
 
 ### Corregido
 
+- Elipses inclinadas: dibujo, grips, `MOVE`, `ROTATE`, `SCALE` y `MIRROR` conservan su plano. Las operaciones que solo trabajan en el plano XY las rechazan.
+- `ELLIPSE` respeta la elevación manual con coordenadas escritas sin Z.
+- La selección de arcos en 3D usa el espacio activo y el recorrido real del arco.
+- **BUG-008**: splines con XYZ real, polilíneas OCS/WCS coherentes y aviso de entidades no admitidas al abrir.
+- **BUG-007**: el ViewCube y el render de MCP muestran la geometría real de los sólidos.
 - **BUG-006**: booleanas con superficies curvas robustas — uniones con costuras coincidentes, ajuste de curvas por longitud de arco, huecos anidados y costura de shells. La unión base+pedestal+cilindro horizontal que fallaba con «non-transversal intersection» ahora devuelve volumen 160831 (teórico 160838,37; error 0,005 %); el alojamiento ciego (counterbore) 131196,76 (teórico 131195,58).
 - **BUG-005**: las guías de seguimiento (OTRACK, PAR, EXT, POLAR) se construyen desde el punto base 3D real a cualquier altura (positiva, negativa, UCS vertical/inclinado/desplazado) en lugar de proyectarse sobre Z=0; el MOVE por pinzamiento conserva las tres componentes del desplazamiento (BUG-005-a); cursor, guía, vista previa, entrada dinámica y coordenadas almacenadas coherentes.
 - **BUG-004**: intersecciones OSNAP 3D analíticas para círculos, arcos, elipses y líneas.
@@ -39,6 +47,6 @@ Rama que reúne todo lo desarrollado desde la última publicación (`v0.12.0-pre
 - Rendimiento de booleanas: sólidos de entrada fragmentados en muchas facetas coplanares → coste O(caras₀×caras₁); un counterbore tarda ~3 s. Pendiente fusionar facetas coplanares en el fast-path de caja.
 - El aislamiento de perfil vía `CADCRAFT_CONFIG_DIR` es parcial: el almacenamiento de eframe (preferencias, archivos recientes, catálogo) vive en el directorio de datos XDG y no se redirige con esa variable.
 - Los chips del historial elipsan etiquetas largas («Union Soli…»); el nombre completo está en el tooltip y el desplegable.
-- `INT` 3D cubre intersecciones segmento-segmento; las intersecciones 3D curva-curva siguen limitadas. `Spline` sigue siendo planar en `cadcraft_geom`. La cámara de órbita es ortográfica.
+- `INT` 3D cubre intersecciones segmento-segmento; las intersecciones 3D curva-curva siguen limitadas. Las operaciones planas rechazan las splines no planas. La cámara de órbita es ortográfica.
 - El túnel OAuth externo es un prototipo opt-in no verificado; el MCP local es la vía validada. La sesión OAuth externa real requiere verificación interactiva.
 - Windows y macOS: arquitectura implementada, empaquetado y validación de ejecución pendientes; solo Linux (x86_64) está validado.
