@@ -28,6 +28,7 @@ pub fn pick_at(s: &Session, p: Vec2) -> Option<Handle> {
 /// within `pick_aperture(s)` of `p_wcs`, avoiding WCS-XY collapse on vertical/tilted planes.
 pub fn pick_at_3d(s: &Session, p_wcs: cadcraft_geom::Vec3) -> Option<Handle> {
     let doc = s.doc().ok()?;
+    let entities = doc.space(&s.space())?;
     let tol = pick_aperture(s);
     let mut best: Option<(f64, Handle)> = None;
     let mut consider = |d: f64, h: Handle| {
@@ -35,7 +36,7 @@ pub fn pick_at_3d(s: &Session, p_wcs: cadcraft_geom::Vec3) -> Option<Handle> {
             best = Some((d, h));
         }
     };
-    for e in doc.model.iter() {
+    for e in entities.iter() {
         match &e.kind {
             EntityKind::Line(l) => {
                 let ab = l.b - l.a;
@@ -65,7 +66,8 @@ pub fn pick_at_3d(s: &Session, p_wcs: cadcraft_geom::Vec3) -> Option<Handle> {
                 let ocs_p = cadcraft_geom::Mat4::wcs_to_ocs(n, p_wcs);
                 let ocs_c = cadcraft_geom::Mat4::wcs_to_ocs(n, a.center);
                 let dz = ocs_p.z - ocs_c.z;
-                let dr = (ocs_p.xy().dist(ocs_c.xy()) - a.radius).abs();
+                // Distance to the drawn sweep, not to the full circle it lies on.
+                let dr = Arc::new(ocs_c.xy(), a.radius, a.start, a.end).closest(ocs_p.xy()).dist(ocs_p.xy());
                 consider((dz * dz + dr * dr).sqrt(), e.handle);
             }
             EntityKind::LwPolyline(pl) => {
@@ -749,5 +751,31 @@ mod tests {
         assert_eq!(r[2].bulge, 0.0);
         let r2 = reverse_vertices(&r, false);
         assert_eq!(r2, vs);
+    }
+
+    /// The pick measures the drawn sweep: the undrawn half of an arc's circle is not the arc.
+    #[test]
+    fn spatial_pick_ignores_the_undrawn_part_of_an_arc() {
+        let mut s = Session::new();
+        let arc = s
+            .add_entity(EntityKind::Arc(cadcraft_doc::Arc { center: cadcraft_geom::Vec3::ZERO, radius: 5.0, start: 0.0, end: std::f64::consts::PI }))
+            .unwrap();
+        assert_eq!(pick_at_3d(&s, cadcraft_geom::Vec3::new(0.0, 5.0, 0.0)), Some(arc));
+        assert_eq!(pick_at_3d(&s, cadcraft_geom::Vec3::new(0.0, -5.0, 0.0)), None);
+    }
+
+    /// The pick looks in the current space only: a layout does not pick hidden model geometry.
+    #[test]
+    fn spatial_pick_uses_the_current_space() {
+        let mut s = Session::new();
+        let segment =
+            |x: f64| EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(x, 0.0, 0.0), b: cadcraft_geom::Vec3::new(x, 4.0, 0.0) });
+        let model = s.add_entity(segment(1.0)).unwrap();
+        s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+        let paper = s.add_entity(segment(3.0)).unwrap();
+        assert_eq!(pick_at_3d(&s, cadcraft_geom::Vec3::new(1.0, 2.0, 0.0)), None);
+        assert_eq!(pick_at_3d(&s, cadcraft_geom::Vec3::new(3.0, 2.0, 0.0)), Some(paper));
+        s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+        assert_eq!(pick_at_3d(&s, cadcraft_geom::Vec3::new(1.0, 2.0, 0.0)), Some(model));
     }
 }
