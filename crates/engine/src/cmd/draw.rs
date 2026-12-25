@@ -1678,6 +1678,13 @@ impl Interactive for EllipseM {
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let ucs = s.ucs();
+        // Typed coordinates without a Z lie at the elevation of the ellipse, not at zero.
+        let i = match i {
+            Input::Point3(p3) if s.input_is_explicit && !s.input_has_explicit_z && ucs.to_local(p3).z.abs() < 1e-9 => {
+                Input::Point(ucs.to_local(p3).xy())
+            }
+            other => other,
+        };
         if let Some((e, z)) = self.ellipse {
             let ge = Ellipse { start: 0.0, end: cadcraft_geom::TAU, ..e };
             let ang = match i {
@@ -1738,7 +1745,9 @@ impl Interactive for EllipseM {
                 self.pts.push(p3);
             }
             Input::Point(p) if self.pts.len() < 2 => {
-                let z = self.pts.first().map(|&first| ucs.to_local(first).z).unwrap_or(0.0);
+                // A free first point takes the manual elevation, which only the XY plane measures along Z.
+                let elevation = if s.drawing_plane() == cadcraft_geom::DrawingPlane::XY { s.effective_drawing_plane_offset() } else { 0.0 };
+                let z = self.pts.first().map_or(elevation, |&first| ucs.to_local(first).z);
                 self.pts.push(ucs.to_world(Vec3::new(p.x, p.y, z)));
             }
             Input::Point3(p3) if self.rotation => {

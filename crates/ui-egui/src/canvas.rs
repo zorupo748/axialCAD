@@ -1090,6 +1090,10 @@ fn screen_entity_polylines(doc: &cadcraft_doc::Drawing, entity: &cadcraft_doc::E
             let pts = c.sample_points_3d(entity.common.extrusion, 64);
             vec![pts.into_iter().map(|p| xf.to_screen3(p)).collect()]
         }
+        cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(entity.common.extrusion) => {
+            let points = el.sample_points_3d(entity.common.extrusion, 128);
+            vec![points.into_iter().map(|p| xf.to_screen3(p)).collect()]
+        }
         cadcraft_doc::EntityKind::Arc(arc) if arc.center.z != 0.0 || !entity.common.extrusion.near(Vec3::Z, 1e-6) => {
             let points = arc.sample_points_3d(entity.common.extrusion, 64);
             vec![points.into_iter().map(|p| xf.to_screen3(p)).collect()]
@@ -1339,6 +1343,10 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                 } else {
                     painter.line_segment([p1, p2], stroke);
                 }
+            }
+            cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(e.common.extrusion) => {
+                let points = el.sample_points_3d(e.common.extrusion, 128);
+                draw_spatial_polyline(painter, xf, &points, stroke, look.is_some_and(|look| look.dashed));
             }
             cadcraft_doc::EntityKind::Arc(arc) if arc.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let points = arc.sample_points_3d(e.common.extrusion, 64);
@@ -1870,6 +1878,10 @@ pub(crate) fn build_3d_mesh(
                     crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
                     crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
                 }
+            }
+            cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(e.common.extrusion) => {
+                let points = el.sample_points_3d(e.common.extrusion, 128);
+                push_3d_polyline(&mut m.lines, origin, &points, edge_col);
             }
             cadcraft_doc::EntityKind::Arc(arc) if arc.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
                 let points = arc.sample_points_3d(e.common.extrusion, 64);
@@ -4988,6 +5000,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                     let ext = e.common.extrusion;
                     let points = match &e.kind {
                         cadcraft_doc::EntityKind::Line(line) if line.a.z != 0.0 || line.b.z != 0.0 => vec![line.a, line.b],
+                        cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(ext) => el.sample_points_3d(ext, 128),
                         cadcraft_doc::EntityKind::Arc(arc) if arc.center.z != 0.0 || !ext.near(Vec3::Z, 1e-6) => arc.sample_points_3d(ext, 64),
                         cadcraft_doc::EntityKind::Circle(circle) if circle.center.z != 0.0 || !ext.near(Vec3::Z, 1e-6) => {
                             let mut points = circle.sample_points_3d(ext, 64);

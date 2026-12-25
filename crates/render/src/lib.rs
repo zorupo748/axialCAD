@@ -1323,6 +1323,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         EntityKind::Line(l) if b.opts.skip_spatial && (l.a.z != 0.0 || l.b.z != 0.0) => {}
         EntityKind::Polyline3d(p) if b.opts.skip_spatial && p.is_spatial() => {}
         EntityKind::Circle(c) if b.opts.skip_spatial && (c.center.z.abs() > 1e-6 || !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6)) => {}
+        EntityKind::Ellipse(el) if b.opts.skip_spatial && el.is_spatial(e.common.extrusion) => {}
+        EntityKind::Ellipse(el) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
+            let points = el.sample_points_3d(e.common.extrusion, 128).into_iter().map(cadcraft_geom::Vec3::xy).collect::<Vec<_>>();
+            stroke(b, &points);
+        }
         EntityKind::Arc(a) if b.opts.skip_spatial && (a.center.z.abs() > 1e-6 || !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6)) => {}
         // A spatial spline (any control/fit point off the XY plane) is drawn by the 3D pass with
         // its real XYZ; keeping it here would flatten it to its XY projection at z = 0.

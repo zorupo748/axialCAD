@@ -137,6 +137,15 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    // A planar rotation, mirror or scale rebuilds the axes from their XY projection, which would
+    // flatten an inclined ellipse: refuse it instead of damaging the object.
+    if m.apply_vec(Vec2::X) != Vec2::X || m.apply_vec(Vec2::Y) != Vec2::Y {
+        let doc = s.doc()?;
+        let inclined = |h: &Handle| doc.entity(*h).is_some_and(|e| matches!(&e.kind, EntityKind::Ellipse(el) if el.is_inclined(e.common.extrusion)));
+        if hs.iter().any(inclined) {
+            return Err(EngineError::Other("This transform requires an ellipse parallel to world XY.".into()));
+        }
+    }
     let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
@@ -227,9 +236,19 @@ fn rotate_point_3d(p: Vec3, pivot: Vec3, unit_axis: Vec3, cos_a: f64, sin_a: f64
     pivot + v * cos_a + unit_axis.cross(v) * sin_a + unit_axis * (unit_axis.dot(v) * (1.0 - cos_a))
 }
 
-fn rotate_kind_3d(kind: &mut EntityKind, extrusion: Vec3, pivot: Vec3, axis: Vec3, angle_rad: f64) {
+fn rotate_kind_3d(kind: &mut EntityKind, extrusion: &mut Vec3, pivot: Vec3, axis: Vec3, angle_rad: f64) {
+    if let EntityKind::Ellipse(e) = kind
+        && (e.is_inclined(*extrusion) || !is_wcs_z_axis(axis))
+    {
+        let unit_axis = axis.normalized();
+        let (sin_a, cos_a) = angle_rad.sin_cos();
+        e.center = rotate_point_3d(e.center, pivot, unit_axis, cos_a, sin_a);
+        e.major = rotate_point_3d(e.major, Vec3::ZERO, unit_axis, cos_a, sin_a);
+        *extrusion = rotate_point_3d(*extrusion, Vec3::ZERO, unit_axis, cos_a, sin_a);
+        return;
+    }
     if is_wcs_z_axis(axis) {
-        kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad), extrusion);
+        kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad), *extrusion);
         return;
     }
     let unit_axis = axis.normalized();
@@ -253,7 +272,7 @@ fn rotate_kind_3d(kind: &mut EntityKind, extrusion: Vec3, pivot: Vec3, axis: Vec
             x.base = rot(x.base);
             x.dir = (end - x.base).normalized();
         }
-        _ => kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad), extrusion),
+        _ => kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad), *extrusion),
     }
 }
 
@@ -291,7 +310,7 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
             if let Some(rotated) = rotated_solids.get(&h) {
                 ne.kind = EntityKind::Solid3d(rotated.clone());
             } else {
-                rotate_kind_3d(&mut ne.kind, ne.common.extrusion, pivot, axis, angle_rad);
+                rotate_kind_3d(&mut ne.kind, &mut ne.common.extrusion, pivot, axis, angle_rad);
             }
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
@@ -306,7 +325,7 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
                 let rotated = rotated.clone();
                 d.modify_entity(h, |e| e.kind = EntityKind::Solid3d(rotated.clone()))?;
             } else {
-                d.modify_entity(h, |e| rotate_kind_3d(&mut e.kind, e.common.extrusion, pivot, axis, angle_rad))?;
+                d.modify_entity(h, |e| rotate_kind_3d(&mut e.kind, &mut e.common.extrusion, pivot, axis, angle_rad))?;
             }
             out.push(h);
         }
@@ -397,9 +416,19 @@ fn mirror_point_3d(p: Vec3, origin: Vec3, unit_normal: Vec3) -> Vec3 {
     p - unit_normal * (2.0 * (p - origin).dot(unit_normal))
 }
 
-fn mirror_kind_3d(kind: &mut EntityKind, extrusion: Vec3, origin: Vec3, unit_normal: Vec3, m2d: &Mat3) {
+fn mirror_kind_3d(kind: &mut EntityKind, extrusion: &mut Vec3, origin: Vec3, unit_normal: Vec3, m2d: &Mat3) {
+    if let EntityKind::Ellipse(e) = kind
+        && (e.is_inclined(*extrusion) || unit_normal.z.abs() > 1e-12)
+    {
+        e.center = mirror_point_3d(e.center, origin, unit_normal);
+        e.major = mirror_point_3d(e.major, Vec3::ZERO, unit_normal);
+        // A reflection reverses the sense of the sweep: the opposite normal keeps the arc's
+        // start and end parameters.
+        *extrusion = -mirror_point_3d(*extrusion, Vec3::ZERO, unit_normal);
+        return;
+    }
     if unit_normal.z.abs() <= 1e-12 {
-        kind.transform(m2d, extrusion);
+        kind.transform(m2d, *extrusion);
         return;
     }
     let mir = |p: Vec3| mirror_point_3d(p, origin, unit_normal);
@@ -421,7 +450,7 @@ fn mirror_kind_3d(kind: &mut EntityKind, extrusion: Vec3, origin: Vec3, unit_nor
             x.base = mir(x.base);
             x.dir = (end - x.base).normalized();
         }
-        _ => kind.transform(m2d, extrusion),
+        _ => kind.transform(m2d, *extrusion),
     }
 }
 
@@ -437,7 +466,7 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
     };
     let origin = Vec3::new(a.x, a.y, 0.0);
     let m = mirror_mat3_from_plane(a, unit_normal);
-    let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
+    let mut prepared: std::collections::HashMap<Handle, (EntityKind, Vec3)> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
         for &h in hs {
@@ -448,17 +477,18 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
             if let EntityKind::Solid3d(solid) = &ent.kind {
                 let mut candidate = solid.clone();
                 super::solids::mirror_solid_3d(&mut candidate, origin, unit_normal, "mirror")?;
-                prepared.insert(h, EntityKind::Solid3d(candidate));
+                prepared.insert(h, (EntityKind::Solid3d(candidate), ent.common.extrusion));
             } else {
                 let mut candidate = ent.kind.clone();
-                mirror_kind_3d(&mut candidate, ent.common.extrusion, origin, unit_normal, &m);
+                let mut extrusion = ent.common.extrusion;
+                mirror_kind_3d(&mut candidate, &mut extrusion, origin, unit_normal, &m);
                 if !crate::finite::is_finite(&candidate) {
                     return Err(bad(
                         "mirror",
                         format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex()),
                     ));
                 }
-                prepared.insert(h, candidate);
+                prepared.insert(h, (candidate, extrusion));
             }
         }
     }
@@ -467,18 +497,22 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
     let mut out = Vec::new();
     for &h in hs {
         let Some(sp) = d.space_of(h) else { continue };
-        let Some(next_kind) = prepared.get(&h) else { continue };
+        let Some((next_kind, extrusion)) = prepared.get(&h) else { continue };
         if copy {
             let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
-            let ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
+            let mut ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
+            ne.common.extrusion = *extrusion;
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
             }
         } else {
-            let next_kind = next_kind.clone();
-            d.modify_entity(h, |e| e.kind = next_kind.clone())?;
+            let (next_kind, extrusion) = (next_kind.clone(), *extrusion);
+            d.modify_entity(h, |e| {
+                e.kind = next_kind.clone();
+                e.common.extrusion = extrusion;
+            })?;
             out.push(h);
         }
     }

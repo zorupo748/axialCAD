@@ -1199,3 +1199,91 @@ fn xline_spatial_3d_and_custom_ucs() {
         other => panic!("expected XLine, got {other:?}"),
     }
 }
+
+#[test]
+fn ellipse_full_respects_elevation_and_inclined_ucs() {
+    use cadcraft_geom::{UcsFrame, Vec3};
+
+    let mut s = Session::new();
+    s.set_drawing_plane_offset(7.0);
+    s.cmdline("ellipse -4,0 4,0 2").unwrap();
+    let EntityKind::Ellipse(el) = last(&s) else { panic!("expected ellipse") };
+    assert_eq!(el.center, Vec3::new(0.0, 0.0, 7.0));
+    assert_eq!(el.major, Vec3::new(4.0, 0.0, 0.0));
+    assert!((el.ratio - 0.5).abs() < 1e-10);
+
+    let origin = Vec3::new(1.0, 2.0, 3.0);
+    let frame = UcsFrame::from_3_points(origin, origin + Vec3::new(1.0, 0.0, 1.0), origin + Vec3::Y).unwrap();
+    s.set_drawing_plane_offset_automatic();
+    s.set_ucs(frame).unwrap();
+    s.cmdline("ellipse center 0,0 4,0 0,2").unwrap();
+    let entity = s.doc().unwrap().model.last().unwrap();
+    let EntityKind::Ellipse(el) = &entity.kind else { panic!("expected ellipse") };
+    assert!(el.center.near(origin, 1e-10));
+    assert!(el.major.near(frame.x_axis * 4.0, 1e-10));
+    assert!((el.ratio - 0.5).abs() < 1e-10);
+    assert_eq!(entity.common.extrusion, frame.z_axis);
+    for grip in entity.kind.grips3_wcs(entity.common.extrusion) {
+        assert!(frame.to_local(grip).z.abs() < 1e-10);
+    }
+
+    let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+    let reopened = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let saved = reopened.entity(entity.handle).unwrap();
+    let EntityKind::Ellipse(saved_ellipse) = &saved.kind else { panic!("expected ellipse in DXF") };
+    assert!(saved_ellipse.center.near(el.center, 1e-10));
+    assert!(saved_ellipse.major.near(el.major, 1e-10));
+    assert!(saved.common.extrusion.near(entity.common.extrusion, 1e-10));
+    assert!((saved_ellipse.ratio - el.ratio).abs() < 1e-10);
+}
+
+/// Editing an inclined ellipse keeps it in its plane: MOVE does not flatten the axes, a quadrant
+/// grip stretches along its own axis, ROTATE turns it rigidly, and planar-only transforms refuse it.
+#[test]
+fn inclined_ellipse_edits_stay_in_its_plane() {
+    use cadcraft_geom::{UcsFrame, Vec3};
+
+    let mut s = Session::new();
+    let frame = UcsFrame::from_3_points(Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0), Vec3::Y).unwrap();
+    s.set_ucs(frame).unwrap();
+    s.cmdline("ellipse center 0,0 4,0 0,2").unwrap();
+    s.set_ucs(UcsFrame::world()).unwrap();
+    let entity = |s: &Session| s.doc().unwrap().model.last().unwrap().as_ref().clone();
+    let ellipse = |s: &Session| match entity(s).kind {
+        EntityKind::Ellipse(el) => el,
+        other => panic!("expected ellipse, got {other:?}"),
+    };
+    let handle = entity(&s).handle.hex();
+
+    s.execute("move", &json!({ "handles": [handle], "from": [0, 0], "to": [10, 5] })).unwrap();
+    assert!(ellipse(&s).center.near(Vec3::new(10.0, 5.0, 0.0), 1e-9), "{:?}", ellipse(&s).center);
+    assert!(ellipse(&s).major.near(frame.x_axis * 4.0, 1e-9), "MOVE flattened the axis: {:?}", ellipse(&s).major);
+
+    let target = ellipse(&s).center + frame.x_axis * 6.0;
+    s.execute("grip.stretch", &json!({ "handle": handle, "index": 1, "to": [target.x, target.y, target.z] })).unwrap();
+    assert!(ellipse(&s).major.near(frame.x_axis * 6.0, 1e-9), "{:?}", ellipse(&s).major);
+
+    // ROTATE turns the ellipse rigidly in space.
+    s.execute("rotate", &json!({ "handles": [handle], "base": [0, 0], "angle": 90 })).unwrap();
+    let turned = frame.x_axis * 6.0;
+    assert!(ellipse(&s).major.near(Vec3::new(-turned.y, turned.x, turned.z), 1e-9), "{:?}", ellipse(&s).major);
+    assert!(ellipse(&s).major.dot(entity(&s).common.extrusion).abs() < 1e-9);
+
+    // SCALE and MIRROR (here across the YZ plane) are exact in space too; an arc keeps its ends.
+    let ends = |s: &Session| {
+        let e = entity(s);
+        let points = ellipse(s).sample_points_3d(e.common.extrusion, 8);
+        (points[1], points[7])
+    };
+    s.execute("scale", &json!({ "handles": [handle], "base": [0, 0], "factor": 0.5 })).unwrap();
+    assert!(ellipse(&s).major.near(Vec3::new(-turned.y, turned.x, turned.z) * 0.5, 1e-9), "{:?}", ellipse(&s).major);
+    let (a, b) = ends(&s);
+    s.execute("mirror", &json!({ "handles": [handle], "p1": [0, 0], "p2": [0, 1], "erase": true })).unwrap();
+    let (ma, mb) = ends(&s);
+    assert!(ma.near(Vec3::new(-a.x, a.y, a.z), 1e-9) && mb.near(Vec3::new(-b.x, b.y, b.z), 1e-9), "{a:?} {b:?} -> {ma:?} {mb:?}");
+
+    // Transforms that only work in world XY refuse it instead of flattening it.
+    let before = entity(&s);
+    assert!(s.execute("grip.rotate", &json!({ "handles": [handle], "base": [0, 0], "angle": 30 })).is_err());
+    assert_eq!(entity(&s).kind, before.kind);
+}

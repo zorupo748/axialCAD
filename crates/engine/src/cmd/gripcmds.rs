@@ -35,6 +35,24 @@ fn index_param(cmd: &str, p: &Value) -> Result<usize> {
     usize::try_from(i).map_err(|_| bad(cmd, "index out of range"))
 }
 
+/// Stretch a grip of an ellipse in its own plane (inclined and elevated ellipses).
+fn stretch_ellipse(el: &cadcraft_doc::Ellipse, normal: Vec3, index: usize, to: Vec3) -> Option<EntityKind> {
+    let x = el.major.normalized();
+    let y = normal.normalized().cross(x);
+    if x == Vec3::ZERO || y == Vec3::ZERO || !to.is_finite() || index > 4 {
+        return None;
+    }
+    if index == 0 {
+        return Some(EntityKind::Ellipse(cadcraft_doc::Ellipse { center: to, ..el.clone() }));
+    }
+    let offset = to - el.center;
+    let planar = EntityKind::Ellipse(cadcraft_doc::Ellipse { center: Vec3::ZERO, major: Vec3::X * el.major.len(), ..el.clone() });
+    let EntityKind::Ellipse(mut result) = stretch_grip(&planar, index, Vec2::new(offset.dot(x), offset.dot(y)))? else { return None };
+    result.center = el.center;
+    result.major = x * result.major.x + y * result.major.y;
+    result.major.is_finite().then_some(EntityKind::Ellipse(result))
+}
+
 fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     let h = curves::handle_param(p, "handle")
         .or_else(|| targets(s, p).ok().and_then(|t| t.first().copied()))
@@ -45,7 +63,16 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("The object is on a locked layer.".into()));
     }
     let e = curves::entity(s, h)?;
-    let k = stretch_grip(&e.kind, i, to).ok_or_else(|| bad(cmd, "no such grip, or the result would be degenerate"))?;
+    let k = match &e.kind {
+        EntityKind::Ellipse(el) if el.is_spatial(e.common.extrusion) => {
+            // A target without a z component stays at the ellipse's elevation.
+            let has_z = p.get("to").is_some_and(|v| v.get(2).is_some() || v.get("z").is_some());
+            let to3 = if has_z { point3_req(cmd, p, "to")? } else { to.to3(el.center.z) };
+            stretch_ellipse(el, e.common.extrusion, i, to3)
+        }
+        kind => stretch_grip(kind, i, to),
+    }
+    .ok_or_else(|| bad(cmd, "no such grip, or the result would be degenerate"))?;
     let mut edits = vec![(h, k)];
     // The other `handles` with a grip on the same point stretch with it (connected objects stay
     // connected); locked ones and edits that would be degenerate are left alone.
@@ -207,6 +234,14 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
                     _ => continue,
                 }
                 changed = true;
+            } else if let EntityKind::Ellipse(el) = &k
+                && el.is_spatial(e.common.extrusion)
+            {
+                let Some(from) = el.grips_3d(e.common.extrusion).get(i).copied() else { continue };
+                if let Some(nk) = stretch_ellipse(el, e.common.extrusion, i, from + delta) {
+                    k = nk;
+                    changed = true;
+                }
             } else if let Some(nk) = stretch_grip(&k, i, to) {
                 k = nk;
                 changed = true;

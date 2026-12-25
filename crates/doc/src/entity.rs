@@ -215,6 +215,42 @@ pub struct Ellipse {
     pub start: f64,
     pub end: f64,
 }
+
+impl Ellipse {
+    /// Whether the ellipse lies off the WCS XY plane (elevated, or drawn in an inclined plane).
+    pub fn is_spatial(&self, normal: Vec3) -> bool {
+        self.center.z.abs() > 1e-6 || self.is_inclined(normal)
+    }
+
+    /// Whether the plane of the ellipse is not parallel to WCS XY.
+    pub fn is_inclined(&self, normal: Vec3) -> bool {
+        self.major.z.abs() > 1e-6 || !normal.near(Vec3::Z, 1e-6)
+    }
+
+    /// The WCS semiaxis perpendicular to the stored major axis in the entity's plane.
+    pub fn minor(&self, normal: Vec3) -> Vec3 {
+        normal.normalized().cross(self.major) * self.ratio
+    }
+
+    /// Sample the CCW sweep in WCS, including both endpoints.
+    pub fn sample_points_3d(&self, normal: Vec3, segments: usize) -> Vec<Vec3> {
+        let segments = segments.clamp(1, 4096);
+        let sweep = cadcraft_geom::ccw_sweep(self.start, self.end);
+        let minor = self.minor(normal);
+        (0..=segments)
+            .map(|step| {
+                let (sin, cos) = (self.start + sweep * step as f64 / segments as f64).sin_cos();
+                self.center + self.major * cos + minor * sin
+            })
+            .collect()
+    }
+
+    /// Center and quadrant grips in WCS, in the order of [`EntityKind::grips`].
+    pub fn grips_3d(&self, normal: Vec3) -> Vec<Vec3> {
+        let minor = self.minor(normal);
+        vec![self.center, self.center + self.major, self.center + minor, self.center - self.major, self.center - minor]
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LwPolyline {
     pub vertices: Vec<PolyVertex>,
@@ -1367,6 +1403,11 @@ impl EntityKind {
             let _ = s.scale(origin, factor);
             return;
         }
+        if let EntityKind::Ellipse(e) = self {
+            e.center = origin + (e.center - origin) * factor;
+            e.major = e.major * factor;
+            return;
+        }
         let m = Mat3::scale_about(origin.xy(), factor);
         self.transform(&m, extrusion);
         let z0 = origin.z;
@@ -1382,7 +1423,8 @@ impl EntityKind {
             EntityKind::Point(p) => scaled_z(&mut p.p),
             EntityKind::Circle(c) => scaled_z(&mut c.center),
             EntityKind::Arc(a) => scaled_z(&mut a.center),
-            EntityKind::Ellipse(e) => scaled_z(&mut e.center),
+            // Scaled exactly above.
+            EntityKind::Ellipse(_) => {}
             EntityKind::LwPolyline(p) => {
                 // The affine transform already moved the vertices and scaled the widths; the plane's
                 // height is the elevation.
@@ -1510,6 +1552,12 @@ impl EntityKind {
                 }
             }
             EntityKind::Ellipse(e) => {
+                // A pure translation keeps the plane: rebuilding the major axis from its XY
+                // projection would flatten an inclined ellipse.
+                if m.apply_vec(Vec2::X) == Vec2::X && m.apply_vec(Vec2::Y) == Vec2::Y {
+                    t3(&mut e.center);
+                    return;
+                }
                 let sp = m.apply(e.center.xy() + e.major.xy() * e.start.cos() + e.major.xy().perp() * (e.ratio * e.start.sin()));
                 let ep = m.apply(e.center.xy() + e.major.xy() * e.end.cos() + e.major.xy().perp() * (e.ratio * e.end.sin()));
                 t3(&mut e.center);
@@ -1829,7 +1877,7 @@ impl EntityKind {
     }
 
     /// Grip points of a kind in WCS, given the entity's extrusion. Kinds that store OCS geometry
-    /// (LwPolyline) are mapped through it; every other kind's [`grips3`](Self::grips3) is already
+    /// (LwPolyline) or whose plane it defines (Ellipse) are mapped through it; every other kind's [`grips3`](Self::grips3) is already
     /// WCS.
     pub fn grips3_wcs(&self, extrusion: Vec3) -> Vec<Vec3> {
         match self {
@@ -1837,6 +1885,7 @@ impl EntityKind {
                 let mat = cadcraft_geom::Mat4::ocs(extrusion);
                 self.grips().into_iter().map(|g| mat.apply(Vec3::new(g.x, g.y, p.elevation))).collect()
             }
+            EntityKind::Ellipse(e) if e.is_spatial(extrusion) => e.grips_3d(extrusion),
             _ => self.grips3(),
         }
     }
