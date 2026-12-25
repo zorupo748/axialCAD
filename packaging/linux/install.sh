@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# The legacy lock path is read through `eval`, traps call the cleanup functions, and the manifest
+# loop only prints the name of the file it reads.
+# shellcheck disable=SC2034,SC2094,SC2329
 # install.sh — Installs, updates, or rolls back axialCAD for the current Linux user.
 #
 # Default installation prefix: $HOME/.local (no root privileges needed)

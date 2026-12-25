@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Subshells limit the exported test hooks on purpose, and `trap` calls cleanup.
+# shellcheck disable=SC2030,SC2031,SC2329
 # test-install.sh — Isolated test suite for CADCraft Linux installer (Etapa A - Bloque 1)
 #
 # Tests pre-validation, strict 40-character hex SHA metadata, no fallbacks,
@@ -11,7 +13,6 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 INSTALL_SRC="$SCRIPT_DIR/install.sh"
 UNINSTALL_SRC="$SCRIPT_DIR/uninstall.sh"
 DESKTOP_SRC="$SCRIPT_DIR/ai.storyteller.cadcraft.desktop"
@@ -1202,8 +1203,7 @@ touch "$ESCAPE_MAN_PREFIX/share/axialcad/uninstall.sh"
 chmod 755 "$ESCAPE_MAN_PREFIX/share/axialcad/uninstall.sh"
 cp "$UNINSTALL_SRC" "$ESCAPE_MAN_PREFIX/share/axialcad/uninstall.sh"
 
-RET_ESC_UNINST=0
-"$ESCAPE_MAN_PREFIX/share/axialcad/uninstall.sh" --prefix "$ESCAPE_MAN_PREFIX" -y >/dev/null 2>&1 || RET_ESC_UNINST=$?
+"$ESCAPE_MAN_PREFIX/share/axialcad/uninstall.sh" --prefix "$ESCAPE_MAN_PREFIX" -y >/dev/null 2>&1 || true
 assert_file_exists "$CANARY_FILE" "Archivo externo fuera del ámbito NO fue borrado por desinstalador con manifiesto malicioso"
 assert_eq "canary_alive" "$(cat "$CANARY_FILE")" "Contenido del archivo externo permanece intacto"
 
