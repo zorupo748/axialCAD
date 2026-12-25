@@ -920,23 +920,6 @@ enum PlanStage {
     UcsName,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::normalize_visual_style;
-
-    #[test]
-    fn visual_style_aliases_cover_supported_3d_modes() {
-        assert_eq!(normalize_visual_style("wireframe"), Some(("2dWireframe", true)));
-        assert_eq!(normalize_visual_style("conceptual"), Some(("Conceptual", true)));
-        assert_eq!(normalize_visual_style("Hidden"), Some(("", false)));
-        assert_eq!(normalize_visual_style("SHADED"), Some(("Shaded", true)));
-        assert_eq!(normalize_visual_style("shaded with edges"), Some(("Shaded with Edges", true)));
-        assert_eq!(normalize_visual_style("shades of gray"), Some(("Shades of Gray", true)));
-        assert_eq!(normalize_visual_style("realistic"), Some(("", false)));
-        assert_eq!(normalize_visual_style("bogus"), None);
-    }
-}
-
 #[derive(Default)]
 struct PlanM {
     stage: PlanStage,
@@ -1106,5 +1089,22 @@ impl Interactive for OrbitM {
             }
             _ => Ok(Step::Continue),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_visual_style;
+
+    #[test]
+    fn visual_style_aliases_cover_supported_3d_modes() {
+        assert_eq!(normalize_visual_style("wireframe"), Some(("2dWireframe", true)));
+        assert_eq!(normalize_visual_style("conceptual"), Some(("Conceptual", true)));
+        assert_eq!(normalize_visual_style("Hidden"), Some(("", false)));
+        assert_eq!(normalize_visual_style("SHADED"), Some(("Shaded", true)));
+        assert_eq!(normalize_visual_style("shaded with edges"), Some(("Shaded with Edges", true)));
+        assert_eq!(normalize_visual_style("shades of gray"), Some(("Shades of Gray", true)));
+        assert_eq!(normalize_visual_style("realistic"), Some(("", false)));
+        assert_eq!(normalize_visual_style("bogus"), None);
     }
 }

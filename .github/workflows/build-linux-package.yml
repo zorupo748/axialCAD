@@ -467,7 +467,8 @@ jobs:
 
           # Helper to extract version
           extract_pkg_version() {
-            local filename="$(basename "$1")"
+            local filename
+            filename="$(basename "$1")"
             if [[ "$filename" =~ ^axialcad-([0-9]+(\.[0-9]+)*(-[a-zA-Z0-9.-]+)?)-linux-x86_64\..+$ ]]; then
               echo "${BASH_REMATCH[1]}"
             else
