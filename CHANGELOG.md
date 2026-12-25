@@ -1,6 +1,6 @@
 # Changelog axialCAD
 
-## [Unreleased] — `main`
+## [0.13.0-preview.1] — sin publicar
 
 Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing Preview 1 y 2. Resumen respecto a la última versión publicada: [NOVEDADES.md](NOVEDADES.md).
 
