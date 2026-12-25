@@ -780,11 +780,64 @@ fn mcp(args: &[String]) -> Result<(), String> {
             Ok(r) => Box::new(r),
             Err(e) => return Err(format!("cadcraft-cli: cannot connect to {addr}: {e}")),
         },
-        McpTarget::Headless => Box::new(cadcraft_mcp::Headless::default()),
+        McpTarget::Headless => {
+            load_qnew_template_from_user_profile();
+            Box::new(cadcraft_mcp::Headless::default())
+        }
     };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     cadcraft_mcp::Server::new(backend).read_only(read_only).serve(stdin.lock(), stdout.lock()).map_err(|e| e.to_string())
+}
+
+/// Reads `qnew_template` from the user's eframe storage (`app.ron`) in read-only mode so
+/// headless `cadcraft-cli mcp` uses the same default template as the GUI without mutating user prefs.
+fn load_qnew_template_from_user_profile() {
+    let data_dir = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")));
+    let Some(base) = data_dir else {
+        return;
+    };
+    for app_dir in ["axialcad", "cadcraft"] {
+        let ron_path = base.join(app_dir).join("app.ron");
+        if let Ok(contents) = std::fs::read_to_string(&ron_path)
+            && let Some(tmpl) = extract_qnew_template_from_eframe_ron(&contents)
+        {
+            cadcraft_engine::cmd::file::set_qnew_template(&tmpl);
+            return;
+        }
+    }
+}
+
+fn extract_qnew_template_from_eframe_ron(ron: &str) -> Option<String> {
+    let key = "\"cadcraft.profile\"";
+    let pos = ron.find(key)?;
+    let after = &ron[pos + key.len()..];
+    let q1 = after.find('"')?;
+    let mut escaped = false;
+    let mut raw = String::new();
+    for ch in after[q1 + 1..].chars() {
+        if escaped {
+            match ch {
+                'n' => raw.push('\n'),
+                'r' => raw.push('\r'),
+                't' => raw.push('\t'),
+                '\\' => raw.push('\\'),
+                '"' => raw.push('"'),
+                other => raw.push(other),
+            }
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            break;
+        } else {
+            raw.push(ch);
+        }
+    }
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    v.get("qnew_template")?.as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 fn mcp_gateway(args: &[String]) -> Result<(), String> {
@@ -887,6 +940,14 @@ mod mcp_args_tests {
         assert!(parse_mcp_args(&args(&["--conect", "127.0.0.1:7979"])).is_err());
         assert!(parse_mcp_args(&args(&["127.0.0.1:7979"])).is_err());
         assert!(parse_mcp_args(&args(&["--connect", "127.0.0.1:1", "--connect", "127.0.0.1:2"])).is_err());
+    }
+
+    #[test]
+    fn extract_qnew_template_from_eframe_ron_reads_profile_json() {
+        let ron = r#"("cadcraft.profile": "{\"qnew_template\":\"/home/user/acad_custom.dwt\",\"gridmode\":false}")"#;
+        assert_eq!(extract_qnew_template_from_eframe_ron(ron).as_deref(), Some("/home/user/acad_custom.dwt"));
+        let empty = r#"("cadcraft.profile": "{\"qnew_template\":\"\"}")"#;
+        assert_eq!(extract_qnew_template_from_eframe_ron(empty), None);
     }
 }
 

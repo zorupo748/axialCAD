@@ -93,6 +93,110 @@ fn test_extreme_zoom_out_and_zoom_in_is_multiplicative() {
 }
 
 #[test]
+fn test_zoom_factor_acceptance_2d_3d_scales_and_speeds() {
+    use cadcraft_geom::OrbitCamera;
+    use std::f64::consts::{FRAC_PI_4, FRAC_PI_6};
+
+    let cases: &[(&str, f64, bool, MouseWheelUnit, f32)] = &[
+        ("2D_scale_0.01_line_1", 0.01, false, MouseWheelUnit::Line, 1.0),
+        ("2D_scale_100_line_1", 100.0, false, MouseWheelUnit::Line, 1.0),
+        ("2D_scale_100000_line_1", 100_000.0, false, MouseWheelUnit::Line, 1.0),
+        ("3D_iso_scale_100_line_1", 100.0, true, MouseWheelUnit::Line, 1.0),
+        ("3D_iso_scale_100000_line_3", 100_000.0, true, MouseWheelUnit::Line, 3.0),
+        ("2D_scale_100_line_0.5", 100.0, false, MouseWheelUnit::Line, 0.5),
+        ("3D_iso_scale_100_line_2", 100.0, true, MouseWheelUnit::Line, 2.0),
+    ];
+
+    for &(label, doc_scale, is_3d, unit, step_dy) in cases {
+        let mut session = Session::empty();
+        let mut doc = Drawing::new_metric();
+        doc.add(
+            &cadcraft_doc::Space::Model,
+            cadcraft_doc::Common::default(),
+            cadcraft_doc::EntityKind::Line(cadcraft_doc::Line {
+                a: Vec3::new(0.0, 0.0, 0.0),
+                b: Vec3::new(doc_scale, doc_scale, if is_3d { doc_scale * 0.5 } else { 0.0 }),
+            }),
+        )
+        .unwrap();
+        session.open_drawing(doc, label, None);
+        session.viewport_px = (1200.0, 800.0);
+        if is_3d {
+            session.set_camera(OrbitCamera {
+                target: Vec3::new(doc_scale * 0.5, doc_scale * 0.5, 0.0),
+                azimuth: -3.0 * FRAC_PI_4,
+                elevation: FRAC_PI_6,
+                height: doc_scale * 1.5,
+            });
+        } else {
+            let mut cam = session.camera();
+            cam.height = doc_scale * 1.5;
+            session.set_camera(cam);
+        }
+
+        let mut app = CadApp::new(session, Services::default());
+        app.canvas.zoom_pending = false;
+        let ctx = egui::Context::default();
+
+        run_frame(&mut app, &ctx, vec![Event::PointerMoved(egui::pos2(600.0, 400.0))]);
+        let center = app.canvas.rect.expect("canvas rect").center();
+
+        let line_speed = ctx.options(|o| o.input_options.line_scroll_speed);
+        let wheel_pts = match unit {
+            MouseWheelUnit::Line => step_dy * line_speed,
+            MouseWheelUnit::Point => step_dy,
+            MouseWheelUnit::Page => step_dy * 800.0,
+        };
+        let expected_factor = app.session.wheel_zoom_factor(f64::from(wheel_pts));
+
+        // 1. Measure effective factor BEFORE zooming out
+        let h_before_0 = app.session.camera().height;
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::PointerMoved(center),
+                Event::MouseWheel { unit, delta: vec2(0.0, step_dy), modifiers: Modifiers::default(), phase: TouchPhase::Move },
+            ],
+        );
+        let h_after_0 = app.session.camera().height;
+        let ratio_before = h_before_0 / h_after_0;
+
+        // 2. Zoom way out (50 steps)
+        for _ in 0..50 {
+            run_frame(
+                &mut app,
+                &ctx,
+                vec![
+                    Event::PointerMoved(center),
+                    Event::MouseWheel { unit, delta: vec2(0.0, -step_dy), modifiers: Modifiers::default(), phase: TouchPhase::Move },
+                ],
+            );
+        }
+
+        // 3. Measure effective factor AFTER zooming way out
+        let h_before_1 = app.session.camera().height;
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::PointerMoved(center),
+                Event::MouseWheel { unit, delta: vec2(0.0, step_dy), modifiers: Modifiers::default(), phase: TouchPhase::Move },
+            ],
+        );
+        let h_after_1 = app.session.camera().height;
+        let ratio_after = h_before_1 / h_after_1;
+
+        eprintln!(
+            "[ZOOM_ACCEPT] {label}: expected={expected_factor:.6} | before: {h_before_0:.4e} -> {h_after_0:.4e} (ratio={ratio_before:.6}) | after: {h_before_1:.4e} -> {h_after_1:.4e} (ratio={ratio_after:.6})"
+        );
+
+        assert!((ratio_before - expected_factor).abs() < 1e-6, "{label}: ratio_before {ratio_before} != expected {expected_factor}");
+        assert!((ratio_after - expected_factor).abs() < 1e-6, "{label}: ratio_after {ratio_after} != expected {expected_factor}");
+    }
+}
+
+#[test]
 fn test_zoomfactor_scales_wheel_step_proportionally() {
     let mut s = Session::empty();
     s.open_drawing(Drawing::new_metric(), "zf_test", None);
