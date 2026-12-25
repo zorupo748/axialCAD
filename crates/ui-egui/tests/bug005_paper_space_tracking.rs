@@ -180,7 +180,7 @@ fn pspace_polar_guide_passes_through_paper_grip_base() {
     click(&mut h, xf.to_screen3(base3));
     assert_eq!(
         h.state().session.running.as_ref().map(|r| r.id.as_str()),
-        Some("grip"),
+        Some("grip.stretch"),
         "clicking a paper-space grip must start grip editing in PSPACE"
     );
     // Drag along +X (paper units), at the base's own elevation.

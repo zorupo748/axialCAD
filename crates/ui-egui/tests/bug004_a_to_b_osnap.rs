@@ -150,7 +150,7 @@ fn all_eight_combinations_acquire_int_and_preserve_xyz_across_zooms_and_cursor_o
             for (target_name, target_world) in [("B", b_world), ("C", c_world)] {
                 for (zoom_height, px_offset) in [(600.0, egui::vec2(0.0, 0.0)), (250.0, egui::vec2(3.0, -2.0))] {
                     let (mut app, ctx) = build_app();
-                    let mut cam = app.session.camera().clone();
+                    let mut cam = app.session.camera();
                     cam.height = zoom_height;
                     app.session.set_camera(cam);
                     step_events(&mut app, &ctx, vec![]);

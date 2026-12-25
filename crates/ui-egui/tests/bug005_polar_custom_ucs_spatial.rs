@@ -108,7 +108,7 @@ fn grab_grip(h: &mut Harness<'static, CadApp>, base3: Vec3) {
     click(h, xf.to_screen3(base3));
     assert_eq!(
         h.state().session.running.as_ref().map(|r| r.id.as_str()),
-        Some("grip"),
+        Some("grip.stretch"),
         "clicking a grip of the selected line must start grip editing"
     );
 }

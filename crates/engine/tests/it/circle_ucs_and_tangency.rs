@@ -208,3 +208,111 @@ fn point_2d_respects_custom_ucs() {
     };
     assert!(pt.p.near(ucs.to_world2(Vec2::new(5.0, 7.0)), 1e-9));
 }
+
+#[test]
+fn circle_ttr_and_ttt_interactive_all_planes_preview_and_tangency() {
+    use cadcraft_engine::Input;
+    use cadcraft_geom::UcsFrame as Ucs;
+
+    let make_ucs = |origin: Vec3, x_axis: Vec3, y_axis: Vec3| Ucs { origin, x_axis, y_axis, z_axis: x_axis.cross(y_axis).normalized() };
+    let planes = [
+        ("wcs_xy", make_ucs(Vec3::ZERO, Vec3::X, Vec3::Y)),
+        ("elevated_xy", make_ucs(Vec3::new(0.0, 0.0, 50.0), Vec3::X, Vec3::Y)),
+        ("xz_plane", make_ucs(Vec3::new(0.0, 10.0, 0.0), Vec3::X, Vec3::Z)),
+        ("yz_plane", make_ucs(Vec3::new(10.0, 0.0, 0.0), Vec3::Y, Vec3::Z)),
+        ("tilted_displaced", make_ucs(Vec3::new(15.0, -7.0, 23.0), Vec3::new(1.0, 1.0, 0.5).normalized(), Vec3::new(-1.0, 1.0, 0.0).normalized())),
+    ];
+
+    for (label, ucs) in planes {
+        let mut s = Session::new();
+        s.set_ucs(ucs).unwrap();
+
+        s.cmdline("line 0,0 10,0 ").unwrap();
+        s.cmdline("line 0,0 0,10 ").unwrap();
+        s.cmdline("line 4,0 4,10 ").unwrap();
+        let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+        let l1_h = handles[0];
+        let l2_h = handles[1];
+
+        // JSON/MCP baseline
+        let json_ttr = s
+            .execute("circle.ttr", &json!({ "h1": l1_h.0, "p1": [2.0, 0.0], "h2": l2_h.0, "p2": [0.0, 2.0], "radius": 2.0 }))
+            .unwrap_or_else(|e| panic!("{label} json ttr: {e}"));
+        let EntityKind::Circle(ref json_c) = s.doc().unwrap().entity(handle_of(&json_ttr)).unwrap().kind else {
+            panic!("{label}: expected Circle");
+        };
+        let (json_center, json_radius) = (json_c.center, json_c.radius);
+
+        // Interactive TTR using Input::Point3 (WCS 3D picks)
+        s.start("circle.ttr").unwrap();
+        s.input(Input::Point3(ucs.to_world2(Vec2::new(2.0, 0.0)))).unwrap();
+        s.input(Input::Point3(ucs.to_world2(Vec2::new(0.0, 2.0)))).unwrap();
+        let prev = s.preview(Vec2::new(0.0, 4.0));
+        if let Some(prev_ent) = prev.first() {
+            let EntityKind::Circle(ref prev_c) = prev_ent.kind else {
+                panic!("{label}: expected Circle preview");
+            };
+            assert!(ucs.to_local(prev_c.center).z.abs() < 1e-9, "{label}: preview center not coplanar with UCS");
+            assert!(prev_c.radius > 0.0, "{label}: preview radius must be positive");
+        }
+
+        s.input(Input::Text("2.0".into())).unwrap();
+        assert!(s.running.is_none(), "{label}: TTR should be done");
+        let e_ttr = s.doc().unwrap().model.last().unwrap();
+        assert!(e_ttr.common.extrusion.near(ucs.z_axis, 1e-9), "{label}: TTR extrusion mismatch");
+        let EntityKind::Circle(ref c_ttr) = e_ttr.kind else {
+            panic!("{label}: expected Circle");
+        };
+        assert!(c_ttr.center.near(json_center, 1e-9), "{label}: TTR interactive vs JSON center");
+        assert!((c_ttr.radius - json_radius).abs() < 1e-9, "{label}: TTR interactive vs JSON radius");
+        assert!(ucs.to_local(c_ttr.center).z.abs() < 1e-9, "{label}: TTR center not coplanar with UCS");
+
+        // Real 3D tangency distances
+        let w0 = ucs.to_world2(Vec2::new(0.0, 0.0));
+        let wx = ucs.to_world2(Vec2::new(10.0, 0.0));
+        let wy = ucs.to_world2(Vec2::new(0.0, 10.0));
+        let w3a = ucs.to_world2(Vec2::new(4.0, 0.0));
+        let w3b = ucs.to_world2(Vec2::new(4.0, 10.0));
+        assert!((dist_point_to_line_3d(c_ttr.center, w0, wx) - 2.0).abs() < 1e-9, "{label}: TTR dist to l1");
+        assert!((dist_point_to_line_3d(c_ttr.center, w0, wy) - 2.0).abs() < 1e-9, "{label}: TTR dist to l2");
+
+        // Interactive TTT using Input::Point3 (WCS 3D picks)
+        s.start("circle.ttt").unwrap();
+        s.input(Input::Point3(ucs.to_world2(Vec2::new(2.0, 0.0)))).unwrap();
+        s.input(Input::Point3(ucs.to_world2(Vec2::new(0.0, 2.0)))).unwrap();
+        s.input(Input::Point3(ucs.to_world2(Vec2::new(4.0, 2.0)))).unwrap();
+        assert!(s.running.is_none(), "{label}: TTT should be done");
+        let e_ttt = s.doc().unwrap().model.last().unwrap();
+        assert!(e_ttt.common.extrusion.near(ucs.z_axis, 1e-9), "{label}: TTT extrusion mismatch");
+        let EntityKind::Circle(ref c_ttt) = e_ttt.kind else {
+            panic!("{label}: expected Circle");
+        };
+        assert!(c_ttt.center.near(json_center, 1e-9), "{label}: TTT center mismatch");
+        assert!((c_ttt.radius - 2.0).abs() < 1e-9, "{label}: TTT radius mismatch");
+        assert!(ucs.to_local(c_ttt.center).z.abs() < 1e-9, "{label}: TTT center not coplanar with UCS");
+        assert!((dist_point_to_line_3d(c_ttt.center, w0, wx) - 2.0).abs() < 1e-9, "{label}: TTT dist to l1");
+        assert!((dist_point_to_line_3d(c_ttt.center, w0, wy) - 2.0).abs() < 1e-9, "{label}: TTT dist to l2");
+        assert!((dist_point_to_line_3d(c_ttt.center, w3a, w3b) - 2.0).abs() < 1e-9, "{label}: TTT dist to l3");
+    }
+}
+
+#[test]
+fn circle_ttr_rejects_non_coplanar_entities() {
+    use cadcraft_geom::UcsFrame as Ucs;
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+    let h_z0 = s.doc().unwrap().model.iter().last().unwrap().handle;
+
+    // Switch to elevated XY (Z=50)
+    s.set_ucs(Ucs { origin: Vec3::new(0.0, 0.0, 50.0), x_axis: Vec3::X, y_axis: Vec3::Y, z_axis: Vec3::Z }).unwrap();
+    s.cmdline("line 0,0 0,10 ").unwrap();
+    let h_z50 = s.doc().unwrap().model.iter().last().unwrap().handle;
+
+    let err = s.execute("circle.ttr", &json!({ "h1": h_z0.0, "p1": [2.0, 0.0], "h2": h_z50.0, "p2": [0.0, 2.0], "radius": 2.0 })).unwrap_err();
+    assert!(err.to_string().contains("coplanar"), "expected coplanar error, got: {err}");
+}
+
+fn dist_point_to_line_3d(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let ab = b - a;
+    (p - a).cross(ab).len() / ab.len()
+}
