@@ -1,6 +1,6 @@
 # Changelog axialCAD
 
-## [0.13.0-preview.1] — sin publicar
+## [0.13.0-preview.2] — sin publicar
 
 Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing Preview 1 y 2. Resumen respecto a la última versión publicada: [NOVEDADES.md](NOVEDADES.md).
 
@@ -14,7 +14,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 - **Catálogo persistente de dibujos** en la página de inicio con carpetas virtuales, favoritos, búsqueda, selección múltiple y arrastrar y soltar; tutorial MCP opcional de siete pasos.
 - **Captura y seguimiento 3D ampliados**: coordenadas XYZ conservadas en capturas y comandos ID/DIST/POINT con Z distinta de cero, bajo UCS mundo o personalizado.
 - Supervisión de un proceso local de puente OAuth para MCP y panel MCP unificado; packs de comandos revisados del MCP nativo.
-- **Kernel OCCT opcional** (`AXIALCAD_KERNEL=occt`) en un proceso aislado, con `query.kernel` para consultar el activo; Truck sigue siendo el predeterminado ([ADR 0002](docs/adr/0002-occt-kernel.md)).
+- **Kernel OCCT 7.9.3**, en un proceso aislado y predeterminado en el escritorio; los paquetes de Linux lo incluyen. `query.kernel` indica el activo, su versión y su ruta. La web usa Truck, y `AXIALCAD_KERNEL=truck` lo fuerza en el escritorio ([ADR 0002](docs/adr/0002-occt-kernel.md)).
 - `mcp-gateway --session-timeout`; las sesiones con peticiones en curso no caducan.
 - `LENGTHEN` y `LINE Continue` sobre la dirección espacial de la línea, commit de compilación en Acerca de y paquete Preview para Fedora (ya publicados en Drawing Preview 1 y 2).
 
@@ -26,7 +26,16 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
-- Elipses inclinadas: dibujo, grips, `MOVE`, `ROTATE`, `SCALE` y `MIRROR` conservan su plano. Las operaciones que solo trabajan en el plano XY las rechazan.
+- Elipses inclinadas: dibujo, grips, `MOVE`, `ROTATE`, `SCALE`, `MIRROR`, `ARRAY` y `ALIGN` conservan su plano.
+- Transformaciones 3D: círculos, arcos y polilíneas en planos inclinados, rayos y líneas auxiliares se mueven, giran, escalan y reflejan en el espacio en vez de aplanarse. `ROTATE` y `MIRROR` usan siempre el eje Z y la elevación del UCS activo. El texto de una línea también se gira con su plano. Párrafos, cotas y bloques, que solo existen paralelos a XY, dan un error claro si se intenta sacarlos de ese plano.
+- `MIRROR` de texto multilínea, cotas lineales y sombreados; `ALIGN` y grips con el punto base a otra altura; `COPY`, `MOVE` y las transformaciones rechazan resultados con coordenadas infinitas.
+- DXF: las recetas de sólidos de más de 16 KB ya no se pierden al guardar, los sólidos sin malla conservan la suya, y las recetas de una versión futura se devuelven intactas. Los arcos en planos inclinados se guardaban planos, y los textos inclinados se leían en otro sitio y se guardaban planos.
+- La pasarela MCP cierra la sesión si su proceso deja de responder, en vez de esperar para siempre.
+- Sólidos: `tools` admite varias herramientas (antes solo restaba la primera), las capas bloqueadas protegen los operandos, y las mallas conservan la precisión lejos del origen.
+- Selección en vistas 3D: el clic, la ventana de selección y el resaltado encuentran los sólidos y las caras 3D donde se ven (antes, su silueta aplastada en Z = 0). Con un estilo sombreado basta con pulsar sobre una cara.
+- Los sólidos combinados con esferas ya se pueden girar, escalar y reflejar, y la caja envolvente de una esfera transformada es exacta.
+- El diálogo de guardar de `STLOUT` ya no congela la ventana.
+- Un ayudante de OCCT que no responde ya no congela la aplicación.
 - `ELLIPSE` respeta la elevación manual con coordenadas escritas sin Z.
 - La selección de arcos en 3D usa el espacio activo y el recorrido real del arco.
 - **BUG-008**: splines con XYZ real, polilíneas OCS/WCS coherentes y aviso de entidades no admitidas al abrir.
