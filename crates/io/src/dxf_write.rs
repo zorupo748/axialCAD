@@ -166,6 +166,24 @@ impl Ctx {
     }
 }
 
+/// A solid's recipe cut into XDATA strings, grouped by the entity that carries them: a string
+/// holds 255 bytes at most and an entity's XDATA 16,383, which leaves room for the solid's other
+/// tags and its name.
+fn recipe_xdata_parts(json: &str) -> Vec<Vec<&str>> {
+    const STRING_BYTES: usize = 250;
+    const STRINGS_PER_ENTITY: usize = 56;
+    let mut strings = Vec::new();
+    let mut rest = json;
+    while !rest.is_empty() {
+        // A character is four bytes at most, so this always finds a boundary above zero.
+        let end = (1..=STRING_BYTES.min(rest.len())).rev().find(|i| rest.is_char_boundary(*i)).unwrap_or(rest.len());
+        let (head, tail) = rest.split_at(end);
+        strings.push(head);
+        rest = tail;
+    }
+    strings.chunks(STRINGS_PER_ENTITY).map(<[&str]>::to_vec).collect()
+}
+
 /// The persistent reactors of boundary objects: each source object of an associative hatch in
 /// the same space or block → the hatches it bounds (AutoCAD links the two both ways; without the
 /// reactor the hatch no longer follows its boundary there).
@@ -569,6 +587,19 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
     if q.is_finite() { Vec3::new(q.x, q.y, a.z) } else { t.insert }
 }
 
+/// Text as DXF stores it: in an inclined plane, its points are in the plane's own axes and the
+/// extrusion (written here) says which plane that is.
+fn text_in_its_plane(w: &mut W, e: &Entity, t: &Text) -> Text {
+    let mut t = t.clone();
+    let n = e.common.extrusion;
+    if !n.near(Vec3::Z, 1e-6) {
+        w.p(210, n);
+        t.insert = cadcraft_geom::Mat4::wcs_to_ocs(n, t.insert);
+        t.align_pt = t.align_pt.map(|a| cadcraft_geom::Mat4::wcs_to_ocs(n, a));
+    }
+    t
+}
+
 fn text_tags(w: &mut W, d: &Drawing, t: &Text, attrib: Option<(&Attrib, Version)>, attdef_prompt: Option<&str>) {
     w.p(10, text_insert(d, t));
     w.f(40, t.height);
@@ -665,7 +696,12 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
             w.s(0, "ARC");
             common(w, e, owner, paper, "AcDbCircle");
             thickness(w, e);
-            w.p(10, a.center);
+            if e.common.extrusion.near(Vec3::Z, 1e-9) {
+                w.p(10, a.center);
+            } else {
+                w.p(10, cadcraft_geom::Mat4::wcs_to_ocs(e.common.extrusion, a.center));
+                w.p(210, e.common.extrusion);
+            }
             w.f(40, a.radius);
             w.s(100, "AcDbArc");
             w.f(50, a.start.to_degrees());
@@ -817,7 +853,8 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
             w.s(0, "TEXT");
             common(w, e, owner, paper, "AcDbText");
             thickness(w, e);
-            text_tags(w, d, t, None, None);
+            let t = text_in_its_plane(w, e, t);
+            text_tags(w, d, &t, None, None);
         }
         // Closed polylines, one per loop (`dxf_region`): REGION's own data is ACIS.
         EntityKind::Region(r) => {
@@ -837,7 +874,8 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
         EntityKind::AttDef(a) => {
             w.s(0, "ATTDEF");
             common(w, e, owner, paper, "AcDbText");
-            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt));
+            let t = text_in_its_plane(w, e, &a.text);
+            text_tags(w, d, &t, Some((a, cx.target)), Some(&a.prompt));
             if cx.target >= Version::R2007 {
                 multiline_tags(w, a, true);
             }
@@ -1264,35 +1302,22 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
             // Blender, QCAD, FreeCAD, etc.).
             // The first 3DFACE carries CADCraft XDATA with the parametric recipe so CADCraft
             // reconstructs the Solid3d on read without duplicate geometry.
-            let faces: Vec<Face3d> = if !s.faces.is_empty() {
+            let mut faces: Vec<Face3d> = if !s.faces.is_empty() {
                 s.faces.clone()
-            } else if let Ok(solid_eval) = cadcraft_brep::kernel::evaluate(&s.recipe) {
-                solid_eval.faces(0.05)
             } else {
-                Vec::new()
+                cadcraft_brep::kernel::evaluate(&s.recipe).and_then(|solid| solid.faces(0.05)).unwrap_or_default()
             };
 
-            let recipe_json = serde_json::to_string(&s.recipe).ok();
-            let recipe_chunks: Vec<String> = if let Some(json) = &recipe_json {
-                // XDATA per entity is strictly capped at 16,383 bytes in AutoCAD/DXF.
-                if json.len() <= 16_000 {
-                    let mut chunks = Vec::new();
-                    let mut start = 0;
-                    while start < json.len() {
-                        let mut end = (start + 255).min(json.len());
-                        while !json.is_char_boundary(end) {
-                            end = end.saturating_sub(1);
-                        }
-                        chunks.push(json[start..end].to_string());
-                        start = end;
-                    }
-                    chunks
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            };
+            let recipe_json = s.unread_recipe.clone().unwrap_or_else(|| serde_json::to_string(&s.recipe).unwrap_or_default());
+            let recipe_parts = recipe_xdata_parts(&recipe_json);
+            // A recipe longer than one entity's XDATA goes on over the following faces, and over
+            // faces of no size (which draw nothing and the reader drops) once those run out. The
+            // same kind of face carries the recipe of a solid the kernel could not tessellate.
+            let drawn = faces.len();
+            if faces.len() < recipe_parts.len() {
+                let at = faces.first().map_or(if s.bbox.is_finite() { s.bbox.min } else { Vec3::ZERO }, |f| f.corners[0]);
+                faces.resize(recipe_parts.len(), Face3d { corners: [at; 4], hidden_edges: 0 });
+            }
 
             for (idx, face) in faces.iter().enumerate() {
                 w.s(0, "3DFACE");
@@ -1313,11 +1338,9 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
                 w.p(13, face.corners[3]);
                 w.i(70, i64::from(face.hidden_edges));
 
-                if idx == 0 && !recipe_chunks.is_empty() {
+                if idx == 0 && !recipe_parts.is_empty() {
                     let mut xdata_tags = vec![Tag::s(1001, dxf_ext::APP), Tag::s(1000, "SOLID3D_BEGIN"), Tag::i(1070, i64::from(s.schema_version))];
-                    for chunk in &recipe_chunks {
-                        xdata_tags.push(Tag::s(1000, chunk.as_str()));
-                    }
+                    xdata_tags.extend(recipe_parts.iter().take(1).flatten().map(|chunk| Tag::s(1000, *chunk)));
                     // Exact solid bbox (kernel bounds when the OCCT backend is
                     // active). Without it a roundtrip degrades the bbox to the
                     // tessellation chord error of the stored faces. Readers
@@ -1331,8 +1354,10 @@ fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx
                         xdata_tags.push(Tag::f(1040, s.bbox.max.z));
                     }
                     w.xdata(xdata_tags);
-                } else if !recipe_chunks.is_empty() {
-                    let xdata_tags = vec![Tag::s(1001, dxf_ext::APP), Tag::s(1000, "SOLID3D_PART")];
+                } else if !recipe_parts.is_empty() {
+                    let marker = if idx < drawn { "SOLID3D_PART" } else { "SOLID3D_RECIPE" };
+                    let mut xdata_tags = vec![Tag::s(1001, dxf_ext::APP), Tag::s(1000, marker)];
+                    xdata_tags.extend(recipe_parts.get(idx).into_iter().flatten().map(|chunk| Tag::s(1000, *chunk)));
                     w.xdata(xdata_tags);
                 }
             }

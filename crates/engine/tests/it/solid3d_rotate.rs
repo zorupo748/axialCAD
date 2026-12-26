@@ -641,7 +641,7 @@ fn hybrid_sphere_recipe_duplicate_ids_and_max_id_rejected() {
 }
 
 #[test]
-fn tilted_ucs_mixed_selection_rejected_and_point_pick_preview_coherent() {
+fn tilted_ucs_mixed_selection_turns_together_and_point_pick_preview_coherent() {
     use cadcraft_engine::prompt::Input;
     use cadcraft_geom::{UcsFrame, Vec3};
 
@@ -657,9 +657,8 @@ fn tilted_ucs_mixed_selection_rejected_and_point_pick_preview_coherent() {
     s.set_ucs(UcsFrame::new(pivot, Vec3::Y, Vec3::Z, Vec3::X)).expect("set tilted UCS");
 
     let box_before = get_solid(&s, box_h);
-    let line_before = s.doc().expect("doc").entity(line_h).expect("line").kind.clone();
 
-    // 1. Mixed selection (Solid3d + Line) under tilted UCS: empty preview and atomic rejection on point pick.
+    // 1. Mixed selection (Solid3d + Line) under tilted UCS: both turn about the UCS Z axis.
     s.set_selection(vec![box_h, line_h]);
     s.cmdline("ROTATE").expect("start rotate mixed");
     s.input(Input::Point3(pivot)).expect("base point");
@@ -668,17 +667,16 @@ fn tilted_ucs_mixed_selection_rejected_and_point_pick_preview_coherent() {
     s.cursor3 = target3;
     s.cursor3_valid = true;
     s.cursor3_base = Some(pivot);
-    assert!(s.preview(s.cursor).is_empty(), "tilted-UCS mixed selection must not render split-axis preview");
-    s.input(Input::Point3(target3)).expect("interactive feed reports error without panicking");
-    assert!(s.running.is_some(), "tilted-UCS mixed selection must not commit or finish ROTATE");
-    assert!(
-        s.log.last().is_some_and(|m| m.contains("cannot mix 3D solids")),
-        "expected mixed-selection rejection in command log, got {:?}",
-        s.log.last()
-    );
-    s.cancel();
-    assert_eq!(get_solid(&s, box_h), box_before, "solid must remain intact after mixed-selection rejection");
-    assert_eq!(s.doc().expect("doc").entity(line_h).expect("line").kind, line_before, "line must remain intact after mixed-selection rejection");
+    let line_end = |k: &EntityKind| if let EntityKind::Line(l) = k { Some(l.b) } else { None };
+    let turned = Vec3::new(10.0, 0.0, 30.0);
+    let preview = s.preview(s.cursor);
+    assert!(preview.iter().filter_map(|e| line_end(&e.kind)).any(|b| b.near(turned, 1e-9)), "the preview turns the line with the solid: {preview:?}");
+    s.input(Input::Point3(target3)).expect("confirm mixed selection");
+    assert!(s.running.is_none());
+    assert!(line_end(&s.doc().expect("doc").entity(line_h).expect("line").kind).expect("line").near(turned, 1e-9));
+    assert_bbox_near(get_solid(&s, box_h).bbox, [10.0, -10.0, 0.0], [20.0, 0.0, 30.0], 0.15);
+    s.undo().expect("undo");
+    assert_eq!(get_solid(&s, box_h), box_before);
 
     // 2. Pure Solid3d selection under non-origin tilted UCS: preview and point-pick confirmation agree.
     s.set_selection(vec![box_h]);
@@ -762,34 +760,39 @@ fn small_valid_sphere_rotates_cleanly_while_far_pivot_collapses() {
 }
 
 #[test]
-fn planar_only_rotate_by_point_under_tilted_ucs_preserves_wcs_xy_semantics() {
+fn planar_only_rotate_by_point_under_tilted_ucs_turns_about_the_ucs_axis() {
     use cadcraft_engine::prompt::Input;
     use cadcraft_geom::{UcsFrame, Vec3};
 
     let mut s = Session::new();
-    // Line along WCS +X from (0,0) to (10,0).
-    let line_res = s.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).expect("line");
+    // Line along WCS +Y from (0,0) to (0,10).
+    let line_res = s.execute("line", &json!({ "points": [[0.0, 0.0], [0.0, 10.0]] })).expect("line");
     let line_h = Handle::parse_hex(line_res["handles"][0].as_str().expect("line handle")).expect("line handle");
 
     // Tilted UCS whose normal is WCS +X (X_ucs=+Y, Y_ucs=+Z, Z_ucs=+X).
     s.set_ucs(UcsFrame::new(Vec3::ZERO, Vec3::Y, Vec3::Z, Vec3::X)).expect("set tilted UCS");
 
-    // Interactive ROTATE of planar-only line by cursor point (0, 10) -> +90 deg in WCS XY!
-    // (In UCS local, (0,10,0) is +X_ucs = 0 deg, so using UCS angle with WCS Mat3 would wrongly give 0 deg.)
+    // Picking a point on +Z, which is +Y_ucs, turns the line 90 degrees about WCS +X, as the
+    // JSON form and solids do.
+    let up = Vec3::new(0.0, 0.0, 10.0);
     s.set_selection(vec![line_h]);
     s.cmdline("ROTATE").expect("start rotate planar");
     s.input(Input::Point3(Vec3::ZERO)).expect("base");
-    let preview = s.preview(Vec2::new(0.0, 10.0));
+    s.cursor = Vec2::ZERO;
+    s.cursor3 = up;
+    s.cursor3_valid = true;
+    s.cursor3_base = Some(Vec3::ZERO);
+    let preview = s.preview(s.cursor);
     let prev_line = preview
         .iter()
         .find_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.clone()) } else { None })
         .expect("planar preview must include rotated line");
-    assert!(prev_line.b.x.abs() < 1e-6 && (prev_line.b.y - 10.0).abs() < 1e-6, "planar preview must rotate to (0,10), got {:?}", prev_line.b);
+    assert!(prev_line.b.near(up, 1e-6), "planar preview must rotate to {up:?}, got {:?}", prev_line.b);
 
-    s.input(Input::Point3(Vec3::new(0.0, 10.0, 0.0))).expect("confirm planar point pick");
+    s.input(Input::Point3(up)).expect("confirm planar point pick");
     assert!(s.running.is_none());
     let EntityKind::Line(confirmed) = &s.doc().expect("doc").entity(line_h).expect("line").kind else {
         panic!("expected Line");
     };
-    assert!(confirmed.b.x.abs() < 1e-6 && (confirmed.b.y - 10.0).abs() < 1e-6, "planar commit must rotate to (0,10), got {:?}", confirmed.b);
+    assert!(confirmed.b.near(up, 1e-6), "planar commit must rotate to {up:?}, got {:?}", confirmed.b);
 }

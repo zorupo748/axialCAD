@@ -1078,25 +1078,38 @@ fn run_align(s: &mut Session, p: &Value) -> Result<Value> {
     let s1 = point3_or_2(p, "s1").ok_or_else(|| bad("align", "`s1` ([x, y] or [x, y, z]) is required"))?;
     let d1 = point3_or_2(p, "d1").ok_or_else(|| bad("align", "`d1` ([x, y] or [x, y, z]) is required"))?;
     let pair2 = point3_or_2(p, "s2").zip(point3_or_2(p, "d2"));
-    let r = if let Some((s2, d2)) = pair2 {
-        let m = align_matrix(s1.xy(), d1.xy(), Some((s2.xy(), d2.xy())), bool_or(p, "scale", false));
-        let moved = super::modify::transform_entities(s, &hs, &m, false)?;
-        let dz = d1.z - s1.z;
-        if dz.abs() > 1e-12 {
-            super::modify::translate_entities_3d(s, &hs, cadcraft_geom::Vec3::new(0.0, 0.0, dz), false)?;
-        }
-        moved
-    } else {
-        super::modify::translate_entities_3d(s, &hs, d1 - s1, false)?
-    };
+    let r = align_entities(s, &hs, (s1, d1), pair2, bool_or(p, "scale", false))?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
+}
+
+/// Bring the first source point onto its destination (in height too) and, with a second pair, turn
+/// (and scale) the objects in plan so that the second one follows.
+fn align_entities(s: &mut Session, hs: &[Handle], (s1, d1): (Vec3, Vec3), pair2: Option<(Vec3, Vec3)>, scale: bool) -> Result<Vec<Handle>> {
+    let Some((s2, d2)) = pair2 else { return super::modify::translate_entities_3d(s, hs, d1 - s1, false) };
+    let before = s.state()?.doc.clone();
+    let mut steps = || {
+        let (source, destination) = ((s2 - s1).xy().len(), (d2 - d1).xy().len());
+        if scale && source > 1e-12 && destination > 1e-12 {
+            // In space: heights grow with the rest.
+            super::modify::scale_entities_3d(s, hs, s1, destination / source, false)?;
+        }
+        let m = align_matrix(s1.xy(), d1.xy(), Some((s2.xy(), d2.xy())), false);
+        let moved = super::modify::transform_entities_at(s, hs, &m, s1.z, false)?;
+        super::modify::translate_entities_3d(s, hs, Vec3::new(0.0, 0.0, d1.z - s1.z), false)?;
+        Ok(moved)
+    };
+    let result = steps();
+    if result.is_err() {
+        s.state_mut()?.doc = before;
+    }
+    result
 }
 
 #[derive(Default)]
 struct AlignM {
     sel: SelectPhase,
     objs: Vec<Handle>,
-    pts: Vec<Vec2>,
+    pts: Vec<Vec3>,
     ask_scale: bool,
 }
 
@@ -1104,8 +1117,7 @@ impl AlignM {
     fn finish(&self, s: &mut Session, scale: bool) -> Result<Step> {
         let (Some(s1), Some(d1)) = (self.pts.first().copied(), self.pts.get(1).copied()) else { return Ok(Step::Cancel) };
         let pair2 = self.pts.get(2).copied().zip(self.pts.get(3).copied());
-        let m = align_matrix(s1, d1, pair2, scale);
-        super::modify::transform_entities(s, &self.objs, &m, false)?;
+        align_entities(s, &self.objs, (s1, d1), pair2, scale)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -1130,11 +1142,11 @@ impl Interactive for AlignM {
             return Prompt::new("Scale objects based on alignment points?", curves::KW).kw(&["Yes", "No"]).default("N");
         }
         match self.pts.len() {
-            0 => Prompt::new("Specify first source point", Accept::POINT),
-            1 => Prompt::new("Specify first destination point", Accept::POINT).base_opt(self.pts.first().copied()),
-            2 => Prompt::new("Specify second source point", Accept::POINT),
-            3 => Prompt::new("Specify second destination point", Accept::POINT).base_opt(self.pts.get(2).copied()),
-            _ => Prompt::new("Specify third source point or <continue>", Accept::POINT),
+            0 => Prompt::new("Specify first source point", Accept::POINT).spatial_point(),
+            1 => Prompt::new("Specify first destination point", Accept::POINT).spatial_point().base_opt(self.pts.first().map(|p| p.xy())),
+            2 => Prompt::new("Specify second source point", Accept::POINT).spatial_point(),
+            3 => Prompt::new("Specify second destination point", Accept::POINT).spatial_point().base_opt(self.pts.get(2).map(|p| p.xy())),
+            _ => Prompt::new("Specify third source point or <continue>", Accept::POINT).spatial_point(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -1153,9 +1165,9 @@ impl Interactive for AlignM {
             return self.finish(s, yes);
         }
         match i {
-            Input::Point(p) => {
+            Input::Point(_) | Input::Point3(_) => {
                 if self.pts.len() < 4 {
-                    self.pts.push(p);
+                    self.pts.extend(i.point3());
                 } else {
                     s.echo("Third pair ignored (2D align).");
                     self.ask_scale = true;
@@ -1178,8 +1190,7 @@ impl Interactive for AlignM {
     }
     fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
         match self.pts.as_slice() {
-            [a] => vec![line(*a, c)],
-            [_, _, a] => vec![line(*a, c)],
+            [a] | [_, _, a] => vec![line(a.xy(), c)],
             _ => Vec::new(),
         }
     }
@@ -1509,7 +1520,7 @@ fn chspace(s: &mut Session, hs: &[Handle], to: Option<&str>, vp: Option<Handle>)
             continue;
         }
         let mut e = e;
-        e.kind.transform(&m, e.common.extrusion);
+        e.transform(&m);
         d.remove_entity(*h);
         if let Some(st) = d.space_mut(&target) {
             st.push(e);

@@ -586,4 +586,6 @@ mod anno;
 pub use anno::*;
 
 #[cfg(test)]
+mod spatial_tests;
+#[cfg(test)]
 mod tests;

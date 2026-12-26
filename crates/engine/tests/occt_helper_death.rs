@@ -2,11 +2,13 @@
 //! `docs/adr/0002-occt-kernel.md`).
 //!
 //! Killing the OCCT helper process mid-session must:
-//! - fail the in-flight operation with a clear error (never a silent
-//!   fallback to Truck),
 //! - leave the modified (dirty) document completely intact,
 //! - keep the session usable, and
-//! - recover on a **respawned OCCT helper** for the next operation.
+//! - recover on a **respawned OCCT helper** for the next operation (never on
+//!   Truck).
+//!
+//! An operation in flight when it dies fails with an error: see the unit tests
+//! of `cadcraft_brep::backend::ipc`.
 //!
 //! This is a standalone test binary (its own process) because the kernel
 //! backend registry is process-global.
@@ -14,12 +16,11 @@
 //! Run with a live helper:
 //!
 //! ```sh
-//! AXIALCAD_KERNEL=occt AXIALCAD_OCCT_HELPER=$PWD/geom/occt-helper/occt-helper \
-//!   cargo test -p cadcraft-engine --test occt_helper_death
+//! geom/occt-helper/build.sh && cargo test -p cadcraft-engine --test occt_helper_death
 //! ```
 //!
-//! Without `AXIALCAD_KERNEL=occt` the test skips (default Truck CI). If OCCT
-//! was requested but the backend is unavailable, it **fails** — a skip is
+//! With `AXIALCAD_KERNEL=truck` the test skips. If OCCT
+//! is unavailable, it **fails** — a skip is
 //! never accepted as evidence.
 
 use cadcraft_engine::Session;
@@ -40,7 +41,7 @@ fn handle(res: &serde_json::Value) -> String {
 #[test]
 fn helper_death_preserves_dirty_document_and_recovers_on_occt() {
     if !occt_live() {
-        eprintln!("skipped: requires AXIALCAD_KERNEL=occt with a live helper");
+        eprintln!("skipped: AXIALCAD_KERNEL=truck");
         return;
     }
     let mut s = Session::new();
@@ -61,16 +62,6 @@ fn helper_death_preserves_dirty_document_and_recovers_on_occt() {
 
     // Simulate the kernel crashing mid-session.
     assert!(cadcraft_engine::brep::kernel::debug_kill_occt_helper(), "active backend must be a live OCCT helper");
-
-    // The in-flight operation fails with a clear error — no silent Truck
-    // fallback, no panic, no document loss.
-    let extra = s.execute("solid.box", &json!({ "origin": [100.0, 0.0, 0.0], "size": [5.0, 5.0, 5.0] }));
-    let err = extra.expect_err("operation on a dead helper must fail");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("helper") || msg.contains("occt") || msg.contains("OCCT") || msg.contains("stdin") || msg.contains("pipe"),
-        "error must explain the helper failure, got: {msg}"
-    );
 
     // Document completely intact: same entities, same geometry, still dirty.
     assert_eq!(s.doc().expect("doc").entity_count(), count_before, "entity count changed after helper death");

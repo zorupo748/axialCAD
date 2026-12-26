@@ -129,7 +129,7 @@ fn run_box(s: &mut Session, p: &Value) -> Result<Value> {
 
     let evaluated = kernel::evaluate(&recipe).map_err(|e| bad("solid.box", format!("evaluation failed: {e}")))?;
     let bbox = evaluated.bbox;
-    let faces = evaluated.faces(0.05);
+    let faces = evaluated.faces(0.05).map_err(|e| bad("solid.box", e.to_string()))?;
 
     let solid = Solid3d::with_faces(recipe, bbox, faces);
     let handle = s.add_entity(EntityKind::Solid3d(solid))?;
@@ -226,8 +226,11 @@ fn create_and_add_cylinder(s: &mut Session, center: Vec3, radius: f64, height: f
     let bbox = evaluated.bbox;
     // Visualization comes from the active backend: OCCT tessellates its own
     // B-rep; the Truck path keeps the historical analytical faces untouched.
-    let faces =
-        if evaluated.backend == "occt" { evaluated.faces(0.05) } else { cadcraft_doc::solid3d::cylinder_faces(center, radius, height, axis, 32) };
+    let faces = if evaluated.backend == "occt" {
+        evaluated.faces(0.05).map_err(|e| bad("cylinder", e.to_string()))?
+    } else {
+        cadcraft_doc::solid3d::cylinder_faces(center, radius, height, axis, 32)
+    };
 
     let solid = Solid3d::with_faces(recipe, bbox, faces);
     s.add_entity(EntityKind::Solid3d(solid))
@@ -242,7 +245,7 @@ fn create_and_add_sphere(s: &mut Session, center: Vec3, radius: f64) -> Result<H
     // its own B-rep and reports exact bounds; the Truck path keeps the
     // historical analytical sphere untouched.
     let (bbox, faces) = if evaluated.backend == "occt" {
-        (evaluated.bbox, evaluated.faces(0.05))
+        (evaluated.bbox, evaluated.faces(0.05).map_err(|e| bad("sphere", e.to_string()))?)
     } else {
         let r_vec = Vec3::new(radius, radius, radius);
         (Bounds3::new(center - r_vec, center + r_vec), cadcraft_doc::solid3d::sphere_faces(center, radius, 16, 32))
@@ -501,7 +504,7 @@ fn extrude_profile_to_solid(s: &mut Session, profile: ExtrudeProfile, spec: Dire
 
     let evaluated = kernel::evaluate(&recipe).map_err(|e| bad(cmd, format!("evaluation failed: {e}")))?;
     let bbox = evaluated.bbox;
-    let faces = evaluated.faces(0.05);
+    let faces = evaluated.faces(0.05).map_err(|e| bad(cmd, e.to_string()))?;
 
     let solid = Solid3d::with_faces(recipe, bbox, faces);
     let handle = s.add_entity(EntityKind::Solid3d(solid))?;
@@ -553,6 +556,9 @@ fn collect_profile_handles(s: &Session, p: &Value, cmd: &'static str) -> Result<
 fn extrude_handles_atomic(s: &mut Session, handles: &[Handle], spec: DirectionSpec, delete_profile: bool, cmd: &'static str) -> Result<Value> {
     if handles.is_empty() {
         return Err(bad(cmd, "no profile entities selected"));
+    }
+    if delete_profile {
+        ensure_unlocked(s.doc()?, handles, cmd)?;
     }
     let mut profiles = Vec::with_capacity(handles.len());
     for h in handles {
@@ -664,7 +670,7 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
         if !eval_bbox.is_finite() || !eval_span.is_finite() || eval_span.x <= 0.0 || eval_span.y <= 0.0 || eval_span.z <= 0.0 {
             return Err(bad(cmd, "transformed solid evaluated to empty, non-finite, or degenerate bounds"));
         }
-        let mesh = eval.mesh(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
+        let mesh = eval.display_mesh(0.05).map_err(|e| bad(cmd, format!("mesh tessellation failed after transform: {e}")))?;
         mesh.validate_closed_manifold().map_err(|e| bad(cmd, format!("transformed solid failed closedness validation: {e}")))?;
         let faces = mesh.to_face3d_mesh();
         if faces.is_empty() {
@@ -716,7 +722,9 @@ fn validate_and_sync_solid(candidate: &mut Solid3d, cmd: &'static str) -> Result
         if !face_bbox.is_finite() || !face_span.is_finite() || face_span.x <= 0.0 || face_span.y <= 0.0 || face_span.z <= 0.0 {
             return Err(bad(cmd, "transformed sphere has invalid or degenerate bounds"));
         }
-        candidate.bbox = face_bbox;
+        // The faces are inside the sphere; its extents are known exactly.
+        let r = Vec3::new(radius, radius, radius);
+        candidate.bbox = Bounds3::new(center - r, center + r);
         candidate.status = Solid3dStatus::Evaluated;
         return Ok(());
     }
@@ -792,8 +800,9 @@ pub(super) fn mirror_solid_3d(solid: &mut Solid3d, origin: Vec3, normal: Vec3, c
 /// Apply a positive uniform 2D similarity matrix (orthogonal equal-length linear columns with
 /// `det = +s² > 0`, plus translation) to a `Solid3d` via the same validated atomic path as
 /// `ROTATE`/`SCALE` (used by `MOCORO` and `ALIGN`). Non-uniform scale, shear, and mirror/reflection
-/// leave the solid untouched without corrupting it.
-pub(super) fn apply_similarity_2d_transform_solid(solid: &mut Solid3d, m: &cadcraft_geom::Mat3, cmd: &'static str) -> Result<()> {
+/// leave the solid untouched without corrupting it. A solid scales in height too, about `pivot_z`,
+/// the elevation the matrix's base point stands at.
+pub(super) fn apply_similarity_2d_transform_solid(solid: &mut Solid3d, m: &cadcraft_geom::Mat3, pivot_z: f64, cmd: &'static str) -> Result<()> {
     let c0 = m.apply_vec(cadcraft_geom::Vec2::X);
     let c1 = m.apply_vec(cadcraft_geom::Vec2::Y);
     let t = m.apply(cadcraft_geom::Vec2::ZERO);
@@ -821,7 +830,7 @@ pub(super) fn apply_similarity_2d_transform_solid(solid: &mut Solid3d, m: &cadcr
 
     let angle = u0.y.atan2(u0.x);
     let mut candidate = solid.clone();
-    if (s0 - 1.0).abs() > 1e-15 && !candidate.scale(Vec3::ZERO, s0) {
+    if (s0 - 1.0).abs() > 1e-15 && !candidate.scale(Vec3::new(0.0, 0.0, pivot_z), s0) {
         return Err(bad(cmd, "invalid scale parameters, coordinate overflow, or precision collapse"));
     }
     if angle.abs() > 1e-15 && !candidate.rotate(Vec3::ZERO, Vec3::Z, angle) {
@@ -1462,7 +1471,8 @@ fn run_export_stl(s: &mut Session, p: &Value) -> Result<Value> {
 
 struct BooleanParams {
     target: Handle,
-    tool: Handle,
+    /// Solids combined with the target one after another; at least one, all distinct.
+    tools: Vec<Handle>,
     delete_operands: bool,
     oversized: bool,
 }
@@ -1484,19 +1494,21 @@ fn parse_boolean_params(cmd: &str, p: &Value) -> Result<BooleanParams> {
     }
 
     let mut tool = None;
+    let mut more_tools = Vec::new();
     if let Some(v) = p.get("tool") {
         tool = Some(parse_handle(v).ok_or_else(|| bad(cmd, "invalid `tool` handle"))?);
     }
     if let Some(v) = p.get("tools").or_else(|| p.get("remove")) {
         let tools_h = if let Some(arr) = v.as_array() {
-            if arr.is_empty() {
-                return Err(bad(cmd, "`tools` array cannot be empty"));
+            let mut listed = Vec::with_capacity(arr.len());
+            for v in arr {
+                listed.push(parse_handle(v).ok_or_else(|| bad(cmd, "invalid handle in `tools` array"))?);
             }
-            if let Some(first) = arr.first() {
-                parse_handle(first).ok_or_else(|| bad(cmd, "invalid handle in `tools` array"))?
-            } else {
+            let Some((first, rest)) = listed.split_first() else {
                 return Err(bad(cmd, "`tools` array cannot be empty"));
-            }
+            };
+            more_tools.extend_from_slice(rest);
+            *first
         } else {
             parse_handle(v).ok_or_else(|| bad(cmd, "invalid `tool` handle"))?
         };
@@ -1549,7 +1561,9 @@ fn parse_boolean_params(cmd: &str, p: &Value) -> Result<BooleanParams> {
     let target = target.ok_or_else(|| bad(cmd, "missing `target` operand handle (or `handles` array)"))?;
     let tool = tool.ok_or_else(|| bad(cmd, "missing `tool` operand handle (or `handles` array)"))?;
 
-    if target == tool {
+    let mut tools = vec![tool];
+    tools.append(&mut more_tools);
+    if tools.contains(&target) || tools.iter().enumerate().any(|(i, h)| tools[..i].contains(h)) {
         return Err(bad(cmd, "target and tool must be distinct entities"));
     }
 
@@ -1566,7 +1580,7 @@ fn parse_boolean_params(cmd: &str, p: &Value) -> Result<BooleanParams> {
         (None, None) => false,
     };
 
-    Ok(BooleanParams { target, tool, delete_operands, oversized })
+    Ok(BooleanParams { target, tools, delete_operands, oversized })
 }
 
 fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Recipe, kind: BooleanKind, oversized: bool) -> Result<Recipe> {
@@ -1693,9 +1707,25 @@ fn merge_recipes_for_boolean(cmd: &str, target_recipe: &Recipe, tool_recipe: &Re
 }
 
 fn boolean_recipe(s: &Session, params: &BooleanParams, cmd: &'static str, kind: BooleanKind) -> Result<Recipe> {
-    let target = solid_recipe(s, cmd, params.target)?;
-    let tool = solid_recipe(s, cmd, params.tool)?;
-    merge_recipes_for_boolean(cmd, target, tool, kind, params.oversized)
+    let mut recipe = solid_recipe(s, cmd, params.target)?.clone();
+    for tool in &params.tools {
+        recipe = merge_recipes_for_boolean(cmd, &recipe, solid_recipe(s, cmd, *tool)?, kind, params.oversized)?;
+    }
+    if params.delete_operands {
+        let operands: Vec<Handle> = std::iter::once(params.target).chain(params.tools.iter().copied()).collect();
+        ensure_unlocked(s.doc()?, &operands, cmd)?;
+    }
+    Ok(recipe)
+}
+
+/// Refuse to go on when a command is about to delete an object on a locked layer.
+fn ensure_unlocked(doc: &Drawing, handles: &[Handle], cmd: &str) -> Result<()> {
+    for h in handles {
+        if doc.entity(*h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked) {
+            return Err(bad(cmd, format!("entity {} is on a locked layer and cannot be deleted", h.hex())));
+        }
+    }
+    Ok(())
 }
 
 fn evaluate_boolean(cmd: &'static str, recipe: Recipe) -> Result<(Solid3d, Option<SolidMetrics>)> {
@@ -1704,12 +1734,12 @@ fn evaluate_boolean(cmd: &'static str, recipe: Recipe) -> Result<(Solid3d, Optio
         return Err(bad(cmd, "boolean operation produced an empty solid (no common volume)"));
     }
     let kernel_metrics = SolidMetrics::from_kernel(&evaluated);
-    if let Ok(mesh) = evaluated.mesh(0.02) {
+    if let Ok(mesh) = evaluated.display_mesh(0.02) {
         let metrics = kernel_metrics.unwrap_or_else(|| SolidMetrics::from_parts(&mesh, evaluated.boundaries));
         return Ok((Solid3d::with_faces(recipe, metrics.bbox, mesh.to_face3d_mesh()), Some(metrics)));
     }
     let bbox = evaluated.bbox;
-    let faces = evaluated.faces(0.05);
+    let faces = evaluated.faces(0.05).map_err(|e| bad(cmd, e.to_string()))?;
     Ok((Solid3d::with_faces(recipe, bbox, faces), kernel_metrics))
 }
 
@@ -1736,9 +1766,12 @@ fn apply_boolean(s: &mut Session, params: BooleanParams, cmd: &'static str, soli
     };
 
     if params.delete_operands {
-        let rm_target = s.doc_mut()?.remove_entity(params.target);
-        let rm_tool = s.doc_mut()?.remove_entity(params.tool);
-        if rm_target.is_none() || rm_tool.is_none() {
+        let doc = s.doc_mut()?;
+        let mut removed = doc.remove_entity(params.target).is_some();
+        for tool in &params.tools {
+            removed &= doc.remove_entity(*tool).is_some();
+        }
+        if !removed {
             // Revert changes if operand deletion failed
             s.state_mut()?.doc = doc_backup;
             return Err(bad(cmd, "failed to remove operand entities cleanly; document restored"));
@@ -1753,10 +1786,11 @@ fn apply_boolean(s: &mut Session, params: BooleanParams, cmd: &'static str, soli
         "handle": handle.hex(),
         "bbox": bbox_to_json(&bbox),
         "target": params.target.hex(),
-        "tool": params.tool.hex(),
+        "tool": params.tools.first().map(|h| h.hex()),
+        "tools": params.tools.iter().map(|h| h.hex()).collect::<Vec<_>>(),
     });
     if params.delete_operands {
-        resp["deleted"] = json!([params.target.hex(), params.tool.hex()]);
+        resp["deleted"] = std::iter::once(&params.target).chain(&params.tools).map(|h| h.hex()).collect();
     }
 
     Ok(resp)

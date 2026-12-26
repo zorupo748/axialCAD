@@ -17,12 +17,11 @@
 //! Run with a live helper:
 //!
 //! ```sh
-//! AXIALCAD_KERNEL=occt AXIALCAD_OCCT_HELPER=$PWD/geom/occt-helper/occt-helper \
-//!   cargo test --release -p cadcraft-engine --test occt_phase2_death_persistence
+//! geom/occt-helper/build.sh && cargo test --release -p cadcraft-engine --test occt_phase2_death_persistence
 //! ```
 //!
-//! Without `AXIALCAD_KERNEL=occt` the test skips (default Truck CI). If OCCT
-//! was requested but the backend is unavailable, it **fails** — a skip is
+//! With `AXIALCAD_KERNEL=truck` the test skips. If OCCT
+//! is unavailable, it **fails** — a skip is
 //! never accepted as evidence.
 
 use cadcraft_doc::EntityKind;
@@ -61,7 +60,7 @@ fn helper_death_then_save_close_open_preserves_geometry() {
     match cadcraft_engine::brep::kernel::backend_name() {
         "occt" => {}
         "truck" => {
-            eprintln!("skipped: requires AXIALCAD_KERNEL=occt with a live helper");
+            eprintln!("skipped: AXIALCAD_KERNEL=truck");
             return;
         }
         other => panic!("OCCT validation requested but the active backend is {other:?}; helper missing or failed — not skipping"),
@@ -90,15 +89,6 @@ fn helper_death_then_save_close_open_preserves_geometry() {
 
     // Kernel dies mid-session.
     assert!(cadcraft_engine::brep::kernel::debug_kill_occt_helper(), "active backend must be a live OCCT helper");
-
-    // The in-flight operation fails clearly; no silent fallback, no panic.
-    let extra = s.execute("solid.box", &json!({ "origin": [100.0, 0.0, 0.0], "size": [5.0, 5.0, 5.0] }));
-    let err = extra.expect_err("operation on a dead helper must fail");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("helper") || msg.contains("occt") || msg.contains("OCCT") || msg.contains("stdin") || msg.contains("pipe"),
-        "error must explain the helper failure, got: {msg}"
-    );
 
     // Document completely intact after the death.
     assert_eq!(s.doc().expect("doc").entity_count(), count_before, "entity count changed after helper death");

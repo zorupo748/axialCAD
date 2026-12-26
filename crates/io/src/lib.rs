@@ -221,4 +221,6 @@ pub fn write_dxf(d: &Drawing) -> String {
 mod dxf_region;
 
 #[cfg(test)]
+mod inclined_tests;
+#[cfg(test)]
 mod tests;

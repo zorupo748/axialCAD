@@ -1,7 +1,7 @@
 //! Modify commands: ERASE, MOVE, COPY, ROTATE, SCALE, MIRROR, OFFSET, TRIM, EXTEND, FILLET,
 //! CHAMFER, EXPLODE, STRETCH, BREAK, JOIN (arrays: `array`; draw order: `draworder`).
 
-use cadcraft_doc::{Entity, EntityKind, Handle, Prim};
+use cadcraft_doc::{Entity, EntityKind, Handle, Prim, Similarity};
 use cadcraft_geom::{
     Arc, Bounds2, Circle, Line, Mat3, PolyVertex, Polyline, Segment, TAU, Vec2, Vec3, angle_in_sweep, ccw_sweep, intersect_ext, line_line,
     line_line_infinite, norm_angle,
@@ -137,19 +137,17 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
-    // A planar rotation, mirror or scale rebuilds the axes from their XY projection, which would
-    // flatten an inclined ellipse: refuse it instead of damaging the object.
-    if m.apply_vec(Vec2::X) != Vec2::X || m.apply_vec(Vec2::Y) != Vec2::Y {
-        let doc = s.doc()?;
-        let inclined = |h: &Handle| doc.entity(*h).is_some_and(|e| matches!(&e.kind, EntityKind::Ellipse(el) if el.is_inclined(e.common.extrusion)));
-        if hs.iter().any(inclined) {
-            return Err(EngineError::Other("This transform requires an ellipse parallel to world XY.".into()));
-        }
-    }
-    let mut prepared: std::collections::HashMap<Handle, EntityKind> = std::collections::HashMap::new();
+    transform_entities_at(s, hs, m, 0.0, copy)
+}
+
+/// [`transform_entities`] for a matrix whose base point stands at elevation `pivot_z`, which a
+/// scaled solid keeps fixed.
+pub(crate) fn transform_entities_at(s: &mut Session, hs: &[Handle], m: &Mat3, pivot_z: f64, copy: bool) -> Result<Vec<Handle>> {
+    let mut prepared: std::collections::HashMap<Handle, (EntityKind, Vec3)> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
-        let has_solid = selection_has_solid(doc, hs, copy);
+        // Alone, flat objects are checked when the command ends (`crate::finite`).
+        let has_solid = hs.iter().filter_map(|h| doc.entity(*h)).any(|e| matches!(e.kind, EntityKind::Solid3d(_)));
         for &h in hs {
             let Some(ent) = doc.entity(h) else { continue };
             if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
@@ -157,18 +155,18 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
             }
             if let EntityKind::Solid3d(solid) = &ent.kind {
                 let mut candidate = solid.clone();
-                super::solids::apply_similarity_2d_transform_solid(&mut candidate, m, "transform")?;
-                prepared.insert(h, EntityKind::Solid3d(candidate));
+                super::solids::apply_similarity_2d_transform_solid(&mut candidate, m, pivot_z, "transform")?;
+                prepared.insert(h, (EntityKind::Solid3d(candidate), ent.common.extrusion));
             } else {
-                let mut candidate = ent.kind.clone();
-                candidate.transform(m, ent.common.extrusion);
-                if has_solid && !crate::finite::is_finite(&candidate) {
+                let mut candidate = (**ent).clone();
+                candidate.transform_at(m, pivot_z);
+                if has_solid && !crate::finite::is_finite(&candidate.kind) {
                     return Err(bad(
                         "transform",
                         format!("the result is too large: object {} would get infinite or undefined coordinates. Nothing was changed", h.hex()),
                     ));
                 }
-                prepared.insert(h, candidate);
+                prepared.insert(h, (candidate.kind, candidate.common.extrusion));
             }
         }
     }
@@ -177,18 +175,22 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
     let mut out = Vec::new();
     for &h in hs {
         let Some(sp) = d.space_of(h) else { continue };
-        let Some(next_kind) = prepared.get(&h) else { continue };
+        let Some((next_kind, extrusion)) = prepared.get(&h) else { continue };
         if copy {
             let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
-            let ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
+            let mut ne = Entity { handle: nh, kind: next_kind.clone(), ..e };
+            ne.common.extrusion = *extrusion;
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
             }
         } else {
-            let next_kind = next_kind.clone();
-            d.modify_entity(h, |e| e.kind = next_kind.clone())?;
+            let (next_kind, extrusion) = (next_kind.clone(), *extrusion);
+            d.modify_entity(h, |e| {
+                e.kind = next_kind.clone();
+                e.common.extrusion = extrusion;
+            })?;
             out.push(h);
         }
     }
@@ -204,88 +206,30 @@ fn is_wcs_z_axis(axis: Vec3) -> bool {
     len.is_finite() && len > 1e-12 && (axis * (1.0 / len)).near(Vec3::Z, 1e-9)
 }
 
-fn selection_has_solid(doc: &cadcraft_doc::Drawing, hs: &[Handle], copy: bool) -> bool {
-    hs.iter().any(|&h| {
-        doc.entity(h)
-            .is_some_and(|ent| (copy || !doc.layer(&ent.common.layer).is_some_and(|l| l.locked)) && matches!(ent.kind, EntityKind::Solid3d(_)))
-    })
-}
-
-fn has_mixed_solid_and_planar(doc: &cadcraft_doc::Drawing, hs: &[Handle], copy: bool) -> bool {
-    let mut has_solid = false;
-    let mut has_non_solid = false;
-    for &h in hs {
-        let Some(ent) = doc.entity(h) else { continue };
-        if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
-            continue;
-        }
-        if matches!(ent.kind, EntityKind::Solid3d(_)) {
-            has_solid = true;
-        } else {
-            has_non_solid = true;
-        }
-        if has_solid && has_non_solid {
-            return true;
-        }
-    }
-    false
-}
-
-fn rotate_point_3d(p: Vec3, pivot: Vec3, unit_axis: Vec3, cos_a: f64, sin_a: f64) -> Vec3 {
-    let v = p - pivot;
-    pivot + v * cos_a + unit_axis.cross(v) * sin_a + unit_axis * (unit_axis.dot(v) * (1.0 - cos_a))
-}
-
-fn rotate_kind_3d(kind: &mut EntityKind, extrusion: &mut Vec3, pivot: Vec3, axis: Vec3, angle_rad: f64) {
-    if let EntityKind::Ellipse(e) = kind
-        && (e.is_inclined(*extrusion) || !is_wcs_z_axis(axis))
-    {
-        let unit_axis = axis.normalized();
-        let (sin_a, cos_a) = angle_rad.sin_cos();
-        e.center = rotate_point_3d(e.center, pivot, unit_axis, cos_a, sin_a);
-        e.major = rotate_point_3d(e.major, Vec3::ZERO, unit_axis, cos_a, sin_a);
-        *extrusion = rotate_point_3d(*extrusion, Vec3::ZERO, unit_axis, cos_a, sin_a);
-        return;
-    }
-    if is_wcs_z_axis(axis) {
+/// Rotate `kind`, with the plane it lies in. `false` when it can't be: text, dimensions, block
+/// references and the like are only described parallel to world XY, so they turn about Z only.
+fn rotate_kind_3d(kind: &mut EntityKind, extrusion: &mut Vec3, pivot: Vec3, axis: Vec3, angle_rad: f64) -> bool {
+    let about_z = is_wcs_z_axis(axis);
+    if about_z && !kind.lies_off_xy(*extrusion) {
         kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad), *extrusion);
-        return;
+        return true;
     }
-    let unit_axis = axis.normalized();
-    let (sin_a, cos_a) = angle_rad.sin_cos();
-    let rot = |p: Vec3| rotate_point_3d(p, pivot, unit_axis, cos_a, sin_a);
-    match kind {
-        EntityKind::Line(l) => {
-            l.a = rot(l.a);
-            l.b = rot(l.b);
-        }
-        EntityKind::Circle(c) => c.center = rot(c.center),
-        EntityKind::Arc(a) => a.center = rot(a.center),
-        EntityKind::Point(p) => p.p = rot(p.p),
-        EntityKind::Ray(r) => {
-            let end = rot(r.base + r.dir);
-            r.base = rot(r.base);
-            r.dir = (end - r.base).normalized();
-        }
-        EntityKind::XLine(x) => {
-            let end = rot(x.base + x.dir);
-            x.base = rot(x.base);
-            x.dir = (end - x.base).normalized();
-        }
-        _ => kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad), *extrusion),
+    if kind.transform_spatial(extrusion, &Similarity::rotation(pivot, axis, angle_rad)) {
+        return true;
     }
+    if about_z {
+        kind.transform(&Mat3::rotate_about(pivot.xy(), angle_rad), *extrusion);
+    }
+    about_z
 }
 
 pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, axis: Vec3, angle_rad: f64, copy: bool) -> Result<Vec<Handle>> {
     if !pivot.is_finite() || !axis.is_finite() || !angle_rad.is_finite() || axis.len() <= 1e-12 {
         return Err(bad("rotate", "pivot, axis, and angle must be finite with a non-zero axis"));
     }
-    let mut rotated_solids: std::collections::HashMap<Handle, cadcraft_doc::Solid3d> = std::collections::HashMap::new();
+    let mut rotated: std::collections::HashMap<Handle, (EntityKind, Vec3)> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
-        if !is_wcs_z_axis(axis) && has_mixed_solid_and_planar(doc, hs, copy) {
-            return Err(bad("rotate", "cannot mix 3D solids and planar entities when rotating around a non-WCS-Z UCS axis"));
-        }
         for &h in hs {
             let Some(ent) = doc.entity(h) else { continue };
             if !copy && doc.layer(&ent.common.layer).is_some_and(|l| l.locked) {
@@ -294,7 +238,13 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
             if let EntityKind::Solid3d(solid) = &ent.kind {
                 let mut candidate = solid.clone();
                 super::solids::rotate_solid_3d(&mut candidate, pivot, axis, angle_rad, "rotate")?;
-                rotated_solids.insert(h, candidate);
+                rotated.insert(h, (EntityKind::Solid3d(candidate), ent.common.extrusion));
+            } else {
+                let (mut kind, mut extrusion) = (ent.kind.clone(), ent.common.extrusion);
+                if !rotate_kind_3d(&mut kind, &mut extrusion, pivot, axis, angle_rad) {
+                    return Err(flat_only("rotate", h));
+                }
+                rotated.insert(h, (kind, extrusion));
             }
         }
     }
@@ -303,30 +253,21 @@ pub(super) fn rotate_entities_3d(s: &mut Session, hs: &[Handle], pivot: Vec3, ax
     let mut out = Vec::new();
     for &h in hs {
         let Some(sp) = d.space_of(h) else { continue };
+        let Some((kind, extrusion)) = rotated.remove(&h) else { continue };
         if copy {
             let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
-            let mut ne = Entity { handle: nh, ..e };
-            if let Some(rotated) = rotated_solids.get(&h) {
-                ne.kind = EntityKind::Solid3d(rotated.clone());
-            } else {
-                rotate_kind_3d(&mut ne.kind, &mut ne.common.extrusion, pivot, axis, angle_rad);
-            }
+            let mut ne = Entity { handle: nh, kind, ..e };
+            ne.common.extrusion = extrusion;
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
             }
         } else {
-            let locked = d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
-            if locked {
-                continue;
-            }
-            if let Some(rotated) = rotated_solids.get(&h) {
-                let rotated = rotated.clone();
-                d.modify_entity(h, |e| e.kind = EntityKind::Solid3d(rotated.clone()))?;
-            } else {
-                d.modify_entity(h, |e| rotate_kind_3d(&mut e.kind, &mut e.common.extrusion, pivot, axis, angle_rad))?;
-            }
+            d.modify_entity(h, |e| {
+                e.kind = kind.clone();
+                e.common.extrusion = extrusion;
+            })?;
             out.push(h);
         }
     }
@@ -412,60 +353,37 @@ fn mirror_mat3_from_plane(origin: Vec2, unit_normal: Vec3) -> Mat3 {
     Mat3 { a: 1.0 - 2.0 * nx * nx, b: -2.0 * nx * ny, c: -2.0 * nx * ny, d: 1.0 - 2.0 * ny * ny, e: two_d * nx, f: two_d * ny }
 }
 
-fn mirror_point_3d(p: Vec3, origin: Vec3, unit_normal: Vec3) -> Vec3 {
-    p - unit_normal * (2.0 * (p - origin).dot(unit_normal))
-}
-
-fn mirror_kind_3d(kind: &mut EntityKind, extrusion: &mut Vec3, origin: Vec3, unit_normal: Vec3, m2d: &Mat3) {
-    if let EntityKind::Ellipse(e) = kind
-        && (e.is_inclined(*extrusion) || unit_normal.z.abs() > 1e-12)
-    {
-        e.center = mirror_point_3d(e.center, origin, unit_normal);
-        e.major = mirror_point_3d(e.major, Vec3::ZERO, unit_normal);
-        // A reflection reverses the sense of the sweep: the opposite normal keeps the arc's
-        // start and end parameters.
-        *extrusion = -mirror_point_3d(*extrusion, Vec3::ZERO, unit_normal);
-        return;
-    }
-    if unit_normal.z.abs() <= 1e-12 {
+/// Mirror `kind`, with the plane it lies in. `false` when it can't be (see [`rotate_kind_3d`]).
+fn mirror_kind_3d(kind: &mut EntityKind, extrusion: &mut Vec3, origin: Vec3, unit_normal: Vec3, m2d: &Mat3) -> bool {
+    let vertical = unit_normal.z.abs() <= 1e-12;
+    if vertical && !kind.lies_off_xy(*extrusion) {
         kind.transform(m2d, *extrusion);
-        return;
+        return true;
     }
-    let mir = |p: Vec3| mirror_point_3d(p, origin, unit_normal);
-    match kind {
-        EntityKind::Line(l) => {
-            l.a = mir(l.a);
-            l.b = mir(l.b);
-        }
-        EntityKind::Circle(c) => c.center = mir(c.center),
-        EntityKind::Arc(a) => a.center = mir(a.center),
-        EntityKind::Point(p) => p.p = mir(p.p),
-        EntityKind::Ray(r) => {
-            let end = mir(r.base + r.dir);
-            r.base = mir(r.base);
-            r.dir = (end - r.base).normalized();
-        }
-        EntityKind::XLine(x) => {
-            let end = mir(x.base + x.dir);
-            x.base = mir(x.base);
-            x.dir = (end - x.base).normalized();
-        }
-        _ => kind.transform(m2d, *extrusion),
+    if kind.transform_spatial(extrusion, &Similarity::reflection(origin, unit_normal)) {
+        return true;
     }
+    if vertical {
+        kind.transform(m2d, *extrusion);
+    }
+    vertical
 }
 
-/// Mirror `hs` across the vertical WCS plane passing through `(a.x, a.y, 0)` with unit normal
-/// `normal` (perpendicular to `a -> b`), preparing and validating every solid and planar candidate
+fn flat_only(cmd: &str, h: Handle) -> EngineError {
+    bad(cmd, format!("object {} can only stay parallel to world XY, so it can't be turned out of that plane. Nothing was changed", h.hex()))
+}
+
+/// Mirror `hs` across the plane through `a` with normal `normal` (perpendicular to `a -> b`), preparing and validating every solid and planar candidate
 /// atomically before mutating the drawing.
-pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec2, normal: Vec3, copy: bool) -> Result<Vec<Handle>> {
+pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec3, b: Vec3, normal: Vec3, copy: bool) -> Result<Vec<Handle>> {
     if !a.is_finite() || !b.is_finite() {
         return Err(bad("mirror", "mirror line points must be finite"));
     }
     let Some(unit_normal) = cadcraft_doc::solid3d::normalize_mirror_normal(normal) else {
         return Err(bad("mirror", "mirror line points coincide or overflow"));
     };
-    let origin = Vec3::new(a.x, a.y, 0.0);
-    let m = mirror_mat3_from_plane(a, unit_normal);
+    let origin = a;
+    let m = mirror_mat3_from_plane(a.xy(), unit_normal);
     let mut prepared: std::collections::HashMap<Handle, (EntityKind, Vec3)> = std::collections::HashMap::new();
     {
         let doc = s.doc()?;
@@ -481,7 +399,9 @@ pub(crate) fn mirror_entities_3d(s: &mut Session, hs: &[Handle], a: Vec2, b: Vec
             } else {
                 let mut candidate = ent.kind.clone();
                 let mut extrusion = ent.common.extrusion;
-                mirror_kind_3d(&mut candidate, &mut extrusion, origin, unit_normal, &m);
+                if !mirror_kind_3d(&mut candidate, &mut extrusion, origin, unit_normal, &m) {
+                    return Err(flat_only("mirror", h));
+                }
                 if !crate::finite::is_finite(&candidate) {
                     return Err(bad(
                         "mirror",
@@ -654,6 +574,15 @@ fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
+/// Normal of the plane that holds the mirror line `a -> b` and the UCS's `z_axis`.
+fn mirror_line_normal(a: Vec3, b: Vec3, z_axis: Vec3) -> Option<Vec3> {
+    if is_wcs_z_axis(z_axis) {
+        mirror_line_vertical_normal(a.xy(), b.xy())
+    } else {
+        cadcraft_doc::solid3d::normalize_mirror_normal((b - a).cross(z_axis))
+    }
+}
+
 fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let ucs = s.ucs();
@@ -661,21 +590,11 @@ fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
     let b_local = point3_opt_z_req("mirror", p, "p2")?;
     let a3 = ucs.to_world(a_local);
     let b3 = ucs.to_world(b_local);
-    let normal = if (ucs.z_axis - Vec3::Z).len() <= 1e-12 {
-        let Some(n) = mirror_line_vertical_normal(a3.xy(), b3.xy()) else {
-            return Err(bad("mirror", "mirror line points coincide or overflow"));
-        };
-        n
-    } else {
-        let d = b3 - a3;
-        let n = d.cross(ucs.z_axis);
-        let Some(n) = cadcraft_doc::solid3d::normalize_mirror_normal(n) else {
-            return Err(bad("mirror", "mirror line points coincide or overflow"));
-        };
-        n
+    let Some(normal) = mirror_line_normal(a3, b3, ucs.z_axis) else {
+        return Err(bad("mirror", "mirror line points coincide or overflow"));
     };
     let erase_src = bool_or(p, "erase", false);
-    let r = mirror_entities_3d(s, &hs, a3.xy(), b3.xy(), normal, !erase_src)?;
+    let r = mirror_entities_3d(s, &hs, a3, b3, normal, !erase_src)?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
@@ -726,10 +645,15 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec3) {
             mv(&mut l.b);
         }
         EntityKind::LwPolyline(pl) => {
-            for v in &mut pl.vertices {
-                if inside(v.p) {
-                    v.p += d.xy();
-                }
+            let normal = e.common.extrusion;
+            let picked: Vec<bool> = pl.vertices.iter().map(|v| inside(cadcraft_geom::Mat4::ocs_to_wcs(normal, v.p.to3(pl.elevation)).xy())).collect();
+            // The vertices share one plane: only all of them together can leave it.
+            let in_plane = cadcraft_geom::Mat4::wcs_to_ocs(normal, d);
+            if picked.iter().all(|p| *p) {
+                pl.elevation += in_plane.z;
+            }
+            for (v, _) in pl.vertices.iter_mut().zip(&picked).filter(|(_, picked)| **picked) {
+                v.p += in_plane.xy();
             }
         }
         EntityKind::MLine(m) => m.vertices.iter_mut().for_each(|v| mv(&mut v.p)),
@@ -1057,7 +981,7 @@ impl Interactive for StretchM {
                     .map(|e| {
                         let mut e = (**e).clone();
                         if self.whole.contains(&e.handle) {
-                            e.kind.transform(&m, e.common.extrusion);
+                            e.transform(&m);
                         } else {
                             stretch_entity(&mut e, &self.windows, delta.to3(0.0));
                         }
@@ -2399,7 +2323,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
                     .iter()
                     .map(|be| {
                         let mut ne = (**be).clone();
-                        ne.kind.transform(&m, ne.common.extrusion);
+                        ne.transform(&m);
                         if ne.common.layer == "0" {
                             ne.common.layer = e.common.layer.clone();
                         }
@@ -2963,8 +2887,7 @@ impl SelectThen {
     fn rotate_reference(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let Some(base3) = self.pts.first().copied() else { return Ok(Step::Done) };
         let ucs = s.ucs();
-        let use_ucs_plane = s.doc().is_ok_and(|d| selection_has_solid(d, &self.objs, self.copy_mode));
-        let proj = |p: Vec3| if use_ucs_plane { ucs.to_local(p).xy() } else { p.xy() };
+        let proj = |p: Vec3| ucs.to_local(p).xy();
         let base_local = proj(base3);
         let i = match i {
             Input::Point(p) => Input::Point3(p.to3(0.0)),
@@ -3004,7 +2927,7 @@ impl SelectThen {
             (true, Some(a), Input::Point3(p)) => two_points(a, p)?,
             _ => return Ok(Step::Continue),
         };
-        let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
+        let axis = ucs.z_axis;
         rotate_entities_3d(s, &self.objs, base3, axis, new - r, self.copy_mode)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
@@ -3029,16 +2952,10 @@ impl SelectThen {
     fn rotate_reference_preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let (Some(base), Ok(d)) = (self.pts.first().copied(), s.doc()) else { return Vec::new() };
         let ucs = s.ucs();
-        if !is_wcs_z_axis(ucs.z_axis) && has_mixed_solid_and_planar(d, &self.objs, self.copy_mode) {
-            return Vec::new();
-        }
-        let use_ucs_plane = selection_has_solid(d, &self.objs, self.copy_mode);
         match (self.ref_angle, self.ref_points, self.ref_from) {
             (Some(r), false, _) => {
                 let cursor3 = s.preview_point3(c, base);
-                let delta_angle =
-                    if use_ucs_plane { ucs.to_local(base).xy().angle_to(ucs.to_local(cursor3).xy()) - r } else { base.xy().angle_to(c) - r };
-                let m = Mat3::rotate_about(base.xy(), delta_angle);
+                let delta_angle = ucs.to_local(base).xy().angle_to(ucs.to_local(cursor3).xy()) - r;
                 let mut out: Vec<EntityKind> = self
                     .objs
                     .iter()
@@ -3049,7 +2966,7 @@ impl SelectThen {
                         if let EntityKind::Solid3d(sol) = &mut k {
                             let _ = sol.rotate(base, ucs.z_axis, delta_angle);
                         } else {
-                            k.transform(&m, e.common.extrusion);
+                            rotate_kind_3d(&mut k, &mut e.common.extrusion.clone(), base, ucs.z_axis, delta_angle);
                         }
                         k
                     })
@@ -3191,10 +3108,10 @@ impl Interactive for SelectThen {
             let yes = matches!(&i, Input::Keyword(k) if k == "Yes") || matches!(&i, Input::Text(t) if t.trim().to_ascii_lowercase().starts_with('y'));
             let Some(&a) = self.pts.first() else { return Ok(Step::Done) };
             let Some(&b) = self.pts.get(1) else { return Ok(Step::Done) };
-            let Some(normal) = mirror_line_vertical_normal(a.xy(), b.xy()) else {
+            let Some(normal) = mirror_line_normal(a, b, s.ucs().z_axis) else {
                 return Err(EngineError::Other("Mirror line points must differ.".into()));
             };
-            mirror_entities_3d(s, &self.objs, a.xy(), b.xy(), normal, !yes)?;
+            mirror_entities_3d(s, &self.objs, a, b, normal, !yes)?;
             s.set_selection(Vec::new());
             return Ok(Step::Done);
         }
@@ -3257,10 +3174,8 @@ impl Interactive for SelectThen {
             (Op::Rotate, 1, inp @ (Input::Point3(_) | Input::Text(_) | Input::Enter)) => {
                 let base3 = self.pts.first().copied().unwrap_or(Vec3::ZERO);
                 let ucs = s.ucs();
-                let use_ucs_plane = s.doc().is_ok_and(|d| selection_has_solid(d, &self.objs, self.copy_mode));
                 let a = match inp {
-                    Input::Point3(p) if use_ucs_plane => ucs.to_local(base3).xy().angle_to(ucs.to_local(p).xy()),
-                    Input::Point3(p) => base.angle_to(p.xy()),
+                    Input::Point3(p) => ucs.to_local(base3).xy().angle_to(ucs.to_local(p).xy()),
                     Input::Text(t) => s
                         .angle_settings()
                         .rotation(&t)
@@ -3269,8 +3184,7 @@ impl Interactive for SelectThen {
                     _ => s.last_used.rotate_angle,
                 };
                 s.last_used.rotate_angle = a;
-                let axis = if use_ucs_plane { ucs.z_axis } else { Vec3::Z };
-                rotate_entities_3d(s, &self.objs, base3, axis, a, self.copy_mode)?;
+                rotate_entities_3d(s, &self.objs, base3, ucs.z_axis, a, self.copy_mode)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
@@ -3289,7 +3203,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Done)
             }
             (Op::Mirror, 1, Input::Point3(p)) => {
-                if mirror_line_vertical_normal(base, p.xy()).is_none() {
+                if mirror_line_normal(self.pts.first().copied().unwrap_or(Vec3::ZERO), p, s.ucs().z_axis).is_none() {
                     return Err(EngineError::Other("Mirror line points must differ.".into()));
                 }
                 self.pts.push(p);
@@ -3311,12 +3225,7 @@ impl Interactive for SelectThen {
         let Ok(d) = s.doc() else { return Vec::new() };
         let cursor3 = s.preview_point3(c, base3);
         let ucs = s.ucs();
-        if self.op == Op::Rotate && !is_wcs_z_axis(ucs.z_axis) && has_mixed_solid_and_planar(d, &self.objs, self.copy_mode) {
-            return Vec::new();
-        }
-        let use_ucs_plane = self.op == Op::Rotate && selection_has_solid(d, &self.objs, self.copy_mode);
-        let rotate_angle = (self.op == Op::Rotate)
-            .then(|| if use_ucs_plane { ucs.to_local(base3).xy().angle_to(ucs.to_local(cursor3).xy()) } else { base3.xy().angle_to(c) });
+        let rotate_angle = (self.op == Op::Rotate).then(|| ucs.to_local(base3).xy().angle_to(ucs.to_local(cursor3).xy()));
         let base = base3.xy();
         let scale_factor = if self.op == Op::Scale {
             if !self.reference {
@@ -3337,16 +3246,16 @@ impl Interactive for SelectThen {
         let mirror_spec = if self.op == Op::Mirror {
             let p2 = if self.ask_erase {
                 match self.pts.get(1) {
-                    Some(p) => p.xy(),
+                    Some(p) => *p,
                     None => return Vec::new(),
                 }
             } else {
-                c
+                cursor3
             };
-            let Some(normal) = mirror_line_vertical_normal(base, p2) else {
+            let Some(normal) = mirror_line_normal(base3, p2, ucs.z_axis) else {
                 return Vec::new();
             };
-            Some((p2, normal))
+            Some(normal)
         } else {
             None
         };
@@ -3355,7 +3264,7 @@ impl Interactive for SelectThen {
             Op::Rotate => Mat3::rotate_about(base, rotate_angle.unwrap_or(0.0)),
             Op::Scale => Mat3::scale_about(base, scale_factor.unwrap_or(1.0)),
             Op::Mirror => match mirror_spec {
-                Some((_, normal)) => mirror_mat3_from_plane(base, normal),
+                Some(normal) => mirror_mat3_from_plane(base, normal),
                 None => return Vec::new(),
             },
             _ => return Vec::new(),
@@ -3379,8 +3288,16 @@ impl Interactive for SelectThen {
                 if !sol.scale(base3, factor) {
                     return Vec::new();
                 }
-            } else if let (Some((_, normal)), EntityKind::Solid3d(sol)) = (mirror_spec, &mut k) {
-                if !sol.mirror(Vec3::new(base.x, base.y, 0.0), normal) {
+            } else if let (Some(normal), EntityKind::Solid3d(sol)) = (mirror_spec, &mut k) {
+                if !sol.mirror(base3, normal) {
+                    return Vec::new();
+                }
+            } else if let Some(normal) = mirror_spec {
+                if !mirror_kind_3d(&mut k, &mut e.common.extrusion.clone(), base3, normal, &m) || !crate::finite::is_finite(&k) {
+                    return Vec::new();
+                }
+            } else if let Some(angle) = rotate_angle {
+                if !rotate_kind_3d(&mut k, &mut e.common.extrusion.clone(), base3, ucs.z_axis, angle) || !crate::finite::is_finite(&k) {
                     return Vec::new();
                 }
             } else {
@@ -3420,6 +3337,9 @@ impl Interactive for SelectThen {
             EntityKind::Face3d(_) | EntityKind::Solid3d(_) => true,
             _ => false,
         }) {
+            return None;
+        }
+        if matches!(self.op, Op::Rotate | Op::Mirror) && !is_wcs_z_axis(s.ucs().z_axis) {
             return None;
         }
         let base3 = self.pts.first().copied()?;

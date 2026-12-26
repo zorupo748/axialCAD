@@ -330,8 +330,9 @@ fn align_with_scale_and_undo_redo_dxf_roundtrip() {
 
     match &s.doc().unwrap().entity(f.line).unwrap().kind {
         EntityKind::Line(l) => {
-            assert!(approx3(l.a, Vec3::new(10.0, 10.0, 5.0)));
-            assert!(approx3(l.b, Vec3::new(10.0, 18.0, 5.0)));
+            // Scaled in space, like SCALE: the height doubles too.
+            assert!(approx3(l.a, Vec3::new(10.0, 10.0, 10.0)));
+            assert!(approx3(l.b, Vec3::new(10.0, 18.0, 10.0)));
         }
         _ => panic!("expected line"),
     }
@@ -354,8 +355,9 @@ fn align_with_scale_and_undo_redo_dxf_roundtrip() {
     assert!(s.redo().unwrap().is_some());
     match &s.doc().unwrap().entity(f.line).unwrap().kind {
         EntityKind::Line(l) => {
-            assert!(approx3(l.a, Vec3::new(10.0, 10.0, 5.0)));
-            assert!(approx3(l.b, Vec3::new(10.0, 18.0, 5.0)));
+            // Scaled in space, like SCALE: the height doubles too.
+            assert!(approx3(l.a, Vec3::new(10.0, 10.0, 10.0)));
+            assert!(approx3(l.b, Vec3::new(10.0, 18.0, 10.0)));
         }
         _ => panic!("expected line"),
     }

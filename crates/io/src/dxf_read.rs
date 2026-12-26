@@ -220,10 +220,19 @@ fn text_from(t: &T) -> Text {
         valign: v,
     };
     let n = Vec3::new(t.fd(210, 0.0), t.fd(220, 0.0), t.fd(230, 1.0));
-    if n.z < 0.0 {
+    if text_plane_is_tilted(n) {
+        text.insert = ocs_n(n, text.insert);
+        text.align_pt = text.align_pt.map(|a| ocs_n(n, a));
+    } else if n.z < 0.0 {
         mirror_text(&mut text, align.map(|a| ocs_n(n, a)), ocs_n(n, t.p(10)));
     }
     text
+}
+
+/// Whether text with extrusion `n` lies in a plane that is not parallel to world XY. Noise of up
+/// to 1e-3 still counts as parallel, as it does for block references.
+fn text_plane_is_tilted(n: Vec3) -> bool {
+    n.is_finite() && n.xy().len() > 1e-3 * n.len()
 }
 
 /// TEXT / ATTRIB / ATTDEF with extrusion (0,0,-1): the points are OCS and the text runs from its
@@ -268,7 +277,7 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
         return None;
     }
     let t = T(tags);
-    let c = common(&t);
+    let mut c = common(&t);
     let k = match kind {
         "LINE" => EntityKind::Line(Line { a: t.p(10), b: t.p(11) }),
         "POINT" => EntityKind::Point(Point { p: t.p(10), angle: t.fd(50, 0.0).to_radians() }),
@@ -276,8 +285,10 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
         "ARC" => {
             let mut a =
                 Arc { center: ocs(&c, t.p(10)), radius: t.fd(40, 1.0).abs(), start: t.fd(50, 0.0).to_radians(), end: t.fd(51, 360.0).to_radians() };
-            if c.extrusion.z < 0.0 {
-                // Mirrored OCS: angles run the other way.
+            if c.extrusion.near(-Vec3::Z, 1e-9) {
+                // Drawn from below, the angles run the other way: the same arc seen from above.
+                // In any other plane they stay relative to that plane's own axes.
+                c.extrusion = Vec3::Z;
                 let (s, e) = (std::f64::consts::PI - a.end, std::f64::consts::PI - a.start);
                 a.start = cadcraft_geom::norm_angle(s);
                 a.end = cadcraft_geom::norm_angle(e);
@@ -372,9 +383,18 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
         "HELIX" => EntityKind::Helix(helix(tags)),
         "RAY" => EntityKind::Ray(RayLine { base: t.p(10), dir: t.p(11) }),
         "XLINE" => EntityKind::XLine(RayLine { base: t.p(10), dir: t.p(11) }),
-        "TEXT" => EntityKind::Text(text_from(&t)),
+        "TEXT" => {
+            if !text_plane_is_tilted(c.extrusion) {
+                // Drawn from below, it is read as the text seen from above.
+                c.extrusion = Vec3::Z;
+            }
+            EntityKind::Text(text_from(&t))
+        }
         "MTEXT" => EntityKind::MText(mtext_from(tags, &c)),
         "ATTDEF" => {
+            if !text_plane_is_tilted(c.extrusion) {
+                c.extrusion = Vec3::Z;
+            }
             // A multiline definition has its text as embedded MTEXT after its own groups.
             let (own, embedded) = split_embedded(tags);
             let multiline = multiline_attrib(embedded, &c);
@@ -528,17 +548,14 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
             let min = t.p(10);
             let max = t.p(11);
             let bbox = cadcraft_doc::solid3d::Bounds3::new(min, max);
-            let recipe: cadcraft_doc::solid3d::Recipe = {
-                let chunks = t.all_s(300);
-                let json_str = if !chunks.is_empty() { chunks.concat() } else { t.s(1).unwrap_or_default() };
-                serde_json::from_str(&json_str).unwrap_or_default()
-            };
+            let chunks = t.all_s(300);
+            let recipe_json = if !chunks.is_empty() { chunks.concat() } else { t.s(1).unwrap_or_default() };
             let status = match status_code {
                 1 => cadcraft_doc::solid3d::Solid3dStatus::Pending,
                 2 => cadcraft_doc::solid3d::Solid3dStatus::Failed("saved in failed state".into()),
                 _ => cadcraft_doc::solid3d::Solid3dStatus::Evaluated,
             };
-            EntityKind::Solid3d(cadcraft_doc::solid3d::Solid3d { schema_version, recipe, bbox, status, faces: Vec::new() })
+            EntityKind::Solid3d(cadcraft_doc::solid3d::Solid3d::from_saved(schema_version, recipe_json, bbox, status, Vec::new()))
         }
         other => EntityKind::Unknown(Unknown {
             dxf_type: other.to_string(),
@@ -1262,18 +1279,30 @@ fn parse_entities(
                 let x = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP);
                 if x.iter().any(|tg| tg.code == 1000 && tg.str() == "SOLID3D_BEGIN") {
                     let schema_version = x.iter().find(|tg| tg.code == 1070).map(Tag::i64).unwrap_or(1) as u32;
-                    let chunks: Vec<String> =
-                        x.iter().filter(|tg| tg.code == 1000 && tg.str() != "SOLID3D_BEGIN" && tg.str() != "SOLID3D_PART").map(Tag::str).collect();
-                    let recipe_json = chunks.concat();
-                    let recipe: cadcraft_doc::solid3d::Recipe = serde_json::from_str(&recipe_json).unwrap_or_default();
+                    // The marker comes first; the recipe's strings follow it, here and (when it
+                    // is long) on the faces after this one.
+                    let recipe_strings =
+                        |x: &[Tag]| x.iter().filter(|tg| tg.code == 1000).map(Tag::str).filter(|s| !s.starts_with("SOLID3D_")).collect::<String>();
+                    let mut recipe_json = recipe_strings(x);
 
                     let mut faces = Vec::new();
-                    faces.push(Face3d { corners: [t.p(10), t.p(11), t.p(12), t.p(13)], hidden_edges: t.i(70).unwrap_or(0) as u8 });
+                    let first = [t.p(10), t.p(11), t.p(12), t.p(13)];
+                    // A face of no size only carries the recipe.
+                    if first.iter().any(|c| *c != first[0]) {
+                        faces.push(Face3d { corners: first, hidden_edges: t.i(70).unwrap_or(0) as u8 });
+                    }
 
                     while let Some((k2, t2)) = recs.get(i) {
                         if k2 == "3DFACE" {
                             let x2 = crate::dxf_ext::xdata(t2, crate::dxf_ext::APP);
-                            if x2.iter().any(|tg| tg.code == 1000 && tg.str() == "SOLID3D_PART") {
+                            let marked = |marker: &str| x2.iter().any(|tg| tg.code == 1000 && tg.str() == marker);
+                            if marked("SOLID3D_RECIPE") {
+                                recipe_json.push_str(&recipe_strings(x2));
+                                i += 1;
+                                continue;
+                            }
+                            if marked("SOLID3D_PART") {
+                                recipe_json.push_str(&recipe_strings(x2));
                                 let tt2 = T(t2);
                                 faces.push(Face3d {
                                     corners: [tt2.p(10), tt2.p(11), tt2.p(12), tt2.p(13)],
@@ -1315,15 +1344,15 @@ fn parse_entities(
 
                     kindent = Some((
                         common(&t),
-                        EntityKind::Solid3d(cadcraft_doc::solid3d::Solid3d {
+                        EntityKind::Solid3d(cadcraft_doc::solid3d::Solid3d::from_saved(
                             schema_version,
-                            recipe,
+                            recipe_json,
                             bbox,
-                            status: cadcraft_doc::solid3d::Solid3dStatus::Evaluated,
+                            cadcraft_doc::solid3d::Solid3dStatus::Evaluated,
                             faces,
-                        }),
+                        )),
                     ));
-                } else if x.iter().any(|tg| tg.code == 1000 && tg.str() == "SOLID3D_PART") {
+                } else if x.iter().any(|tg| tg.code == 1000 && matches!(tg.str().as_str(), "SOLID3D_PART" | "SOLID3D_RECIPE")) {
                     continue;
                 }
             }

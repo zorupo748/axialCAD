@@ -149,6 +149,91 @@ impl Entity {
     pub fn new(handle: Handle, kind: EntityKind) -> Self {
         Entity { handle, common: Common::default(), kind }
     }
+
+    /// Apply a 2D affine transform in the WCS XY plane, as moving, turning, scaling or mirroring
+    /// a block's contents does. Unlike [`EntityKind::transform`], this also turns the plane the
+    /// object lies in, so objects drawn in an inclined plane keep their shape.
+    pub fn transform(&mut self, m: &Mat3) {
+        self.transform_at(m, 0.0);
+    }
+
+    /// [`Self::transform`] for a matrix whose base point stands at elevation `pivot_z`: what is
+    /// scaled in height too is scaled about it.
+    pub fn transform_at(&mut self, m: &Mat3, pivot_z: f64) {
+        if self.kind.lies_off_xy(self.common.extrusion)
+            && let Some(sim) = Similarity::planar(m, pivot_z)
+            && self.kind.transform_spatial(&mut self.common.extrusion, &sim)
+        {
+            return;
+        }
+        self.kind.transform(m, self.common.extrusion);
+    }
+}
+
+/// A transform of space that keeps shapes: a rotation or a reflection, a uniform scale and a
+/// translation.
+#[derive(Clone, Copy, Debug)]
+pub struct Similarity {
+    /// Images of the unit axes, without the scale: an orthonormal basis.
+    axes: [Vec3; 3],
+    scale: f64,
+    /// A fixed pair: `from` lands on `to`.
+    from: Vec3,
+    to: Vec3,
+}
+
+impl Similarity {
+    /// A rotation by `angle` radians about the axis `axis` through `pivot`.
+    pub fn rotation(pivot: Vec3, axis: Vec3, angle: f64) -> Similarity {
+        let u = axis.normalized();
+        let (sin, cos) = angle.sin_cos();
+        let turn = |v: Vec3| v * cos + u.cross(v) * sin + u * (u.dot(v) * (1.0 - cos));
+        Similarity { axes: [turn(Vec3::X), turn(Vec3::Y), turn(Vec3::Z)], scale: 1.0, from: pivot, to: pivot }
+    }
+
+    /// The reflection across the plane through `origin` with unit normal `n`.
+    pub fn reflection(origin: Vec3, n: Vec3) -> Similarity {
+        let flip = |v: Vec3| v - n * (2.0 * v.dot(n));
+        Similarity { axes: [flip(Vec3::X), flip(Vec3::Y), flip(Vec3::Z)], scale: 1.0, from: origin, to: origin }
+    }
+
+    /// `m` acting on space: heights scale with the rest, about elevation `pivot_z`. `None` when
+    /// `m` stretches or shears.
+    pub fn planar(m: &Mat3, pivot_z: f64) -> Option<Similarity> {
+        let (x, y) = (m.apply_vec(Vec2::X), m.apply_vec(Vec2::Y));
+        let scale = x.len();
+        let even = (y.len() - scale).abs() <= 1e-9 * scale && x.dot(y).abs() <= 1e-9 * scale * scale;
+        if !(scale.is_finite() && scale > 0.0 && even) {
+            return None;
+        }
+        Some(Similarity {
+            axes: [(x * (1.0 / scale)).to3(0.0), (y * (1.0 / scale)).to3(0.0), Vec3::Z],
+            scale,
+            from: Vec3::new(0.0, 0.0, pivot_z),
+            to: m.apply(Vec2::ZERO).to3(pivot_z),
+        })
+    }
+
+    /// The image of a direction, keeping its length.
+    pub fn direction(&self, v: Vec3) -> Vec3 {
+        self.axes[0] * v.x + self.axes[1] * v.y + self.axes[2] * v.z
+    }
+
+    /// The image of a point.
+    pub fn point(&self, p: Vec3) -> Vec3 {
+        self.to + self.direction(p - self.from) * self.scale
+    }
+
+    fn reflects(&self) -> bool {
+        self.axes[0].cross(self.axes[1]).dot(self.axes[2]) < 0.0
+    }
+
+    /// The normal for a plane whose normal was `n`. Seen from it, curves keep running the way
+    /// they did: a reflection reverses them, and so does looking from the other side.
+    fn normal(&self, n: Vec3) -> Vec3 {
+        let n = self.direction(n.normalized()).normalized();
+        if self.reflects() { -n } else { n }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1310,6 +1395,15 @@ impl EntityKind {
             s.translate(delta);
             return;
         }
+        if let EntityKind::LwPolyline(p) = self
+            && !extrusion.near(Vec3::Z, 1e-6)
+        {
+            // The vertices and the elevation are in the plane's own axes.
+            let d = cadcraft_geom::Mat4::wcs_to_ocs(extrusion, delta);
+            p.vertices.iter_mut().for_each(|v| v.p += d.xy());
+            p.elevation += d.z;
+            return;
+        }
         let m = Mat3::translate(delta.xy());
         self.transform(&m, extrusion);
         if delta.z != 0.0 {
@@ -1406,6 +1500,19 @@ impl EntityKind {
         if let EntityKind::Ellipse(e) = self {
             e.center = origin + (e.center - origin) * factor;
             e.major = e.major * factor;
+            return;
+        }
+        if let EntityKind::LwPolyline(p) = self
+            && !extrusion.near(Vec3::Z, 1e-6)
+        {
+            let o = cadcraft_geom::Mat4::wcs_to_ocs(extrusion, origin);
+            for v in &mut p.vertices {
+                v.p = o.xy() + (v.p - o.xy()) * factor;
+                v.start_width *= factor;
+                v.end_width *= factor;
+            }
+            p.elevation = o.z + (p.elevation - o.z) * factor;
+            p.const_width *= factor;
             return;
         }
         let m = Mat3::scale_about(origin.xy(), factor);
@@ -1514,6 +1621,108 @@ impl EntityKind {
             EntityKind::Spline(_) => {}
             EntityKind::Unknown(_) => {}
         }
+    }
+
+    /// Whether the object is a curve drawn in a plane not parallel to world XY.
+    pub fn lies_off_xy(&self, extrusion: Vec3) -> bool {
+        match self {
+            EntityKind::Ellipse(e) => e.is_inclined(extrusion),
+            EntityKind::Circle(_) | EntityKind::Arc(_) | EntityKind::LwPolyline(_) | EntityKind::Text(_) => !extrusion.near(Vec3::Z, 1e-6),
+            _ => false,
+        }
+    }
+
+    /// Apply `sim` in space, turning `extrusion` (the normal of the object's plane) with it.
+    /// Returns `false`, changing nothing, for the kinds whose data only describes them parallel to
+    /// world XY.
+    pub fn transform_spatial(&mut self, extrusion: &mut Vec3, sim: &Similarity) -> bool {
+        // Reversed, a plane parallel to XY is the default one again; most 2D commands expect it.
+        let plane = |n: Vec3| if n.near(Vec3::Z, 1e-12) { Vec3::Z } else { n };
+        match self {
+            EntityKind::Line(l) => {
+                l.a = sim.point(l.a);
+                l.b = sim.point(l.b);
+            }
+            EntityKind::Point(p) => p.p = sim.point(p.p),
+            EntityKind::Ray(r) | EntityKind::XLine(r) => {
+                r.base = sim.point(r.base);
+                r.dir = sim.direction(r.dir).normalized();
+            }
+            EntityKind::Polyline3d(p) => p.points.iter_mut().for_each(|q| *q = sim.point(*q)),
+            EntityKind::Face3d(f) => {
+                f.corners.iter_mut().for_each(|q| *q = sim.point(*q));
+                if sim.reflects() {
+                    crate::solid3d::reverse_face3d_winding(f);
+                }
+            }
+            EntityKind::Circle(c) => {
+                c.center = sim.point(c.center);
+                c.radius *= sim.scale;
+                *extrusion = plane(sim.normal(*extrusion));
+                if extrusion.near(-Vec3::Z, 1e-12) {
+                    *extrusion = Vec3::Z;
+                }
+            }
+            EntityKind::Arc(a) => {
+                let (x, y, _) = cadcraft_geom::Mat4::ocs_basis(*extrusion);
+                let mut normal = plane(sim.normal(*extrusion));
+                let ends = [a.start, a.end].map(|t| sim.direction(x * t.cos() + y * t.sin()));
+                let turned_over = normal.near(-Vec3::Z, 1e-12);
+                if turned_over {
+                    normal = Vec3::Z;
+                }
+                let (x, y, _) = cadcraft_geom::Mat4::ocs_basis(normal);
+                let [start, end] = ends.map(|d| cadcraft_geom::norm_angle(d.dot(y).atan2(d.dot(x))));
+                (a.start, a.end) = if turned_over { (end, start) } else { (start, end) };
+                a.center = sim.point(a.center);
+                a.radius *= sim.scale;
+                *extrusion = normal;
+            }
+            EntityKind::Ellipse(e) => {
+                e.center = sim.point(e.center);
+                e.major = sim.direction(e.major) * sim.scale;
+                *extrusion = plane(sim.normal(*extrusion));
+            }
+            EntityKind::LwPolyline(p) => {
+                let mut normal = plane(sim.normal(*extrusion));
+                let turned_over = normal.near(-Vec3::Z, 1e-12);
+                if turned_over {
+                    normal = Vec3::Z;
+                }
+                let from = *extrusion;
+                let place = |v: Vec2, z: f64| cadcraft_geom::Mat4::wcs_to_ocs(normal, sim.point(cadcraft_geom::Mat4::ocs_to_wcs(from, v.to3(z))));
+                let elevation = p.vertices.first().map_or(p.elevation, |v| place(v.p, p.elevation).z);
+                for v in &mut p.vertices {
+                    v.p = place(v.p, p.elevation).xy();
+                    v.start_width *= sim.scale;
+                    v.end_width *= sim.scale;
+                    if turned_over {
+                        v.bulge = -v.bulge;
+                    }
+                }
+                p.elevation = elevation;
+                p.const_width *= sim.scale;
+                *extrusion = normal;
+            }
+            EntityKind::Text(t) => {
+                let (x, y, _) = cadcraft_geom::Mat4::ocs_basis(*extrusion);
+                let normal = plane(sim.normal(*extrusion));
+                // Mirrored text stays readable, which its plane alone can't say, and text seen
+                // from behind can't be told from text seen from above in plan.
+                if sim.reflects() || normal.near(-Vec3::Z, 1e-6) {
+                    return false;
+                }
+                let run = sim.direction(x * t.rotation.cos() + y * t.rotation.sin());
+                let (x, y, _) = cadcraft_geom::Mat4::ocs_basis(normal);
+                t.rotation = cadcraft_geom::norm_angle(run.dot(y).atan2(run.dot(x)));
+                t.insert = sim.point(t.insert);
+                t.align_pt = t.align_pt.map(|p| sim.point(p));
+                t.height *= sim.scale;
+                *extrusion = normal;
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Apply a 2D affine transform (move/rotate/uniform scale/mirror). Non-uniform scale turns
@@ -1635,7 +1844,7 @@ impl EntityKind {
             }
             EntityKind::Ray(r) | EntityKind::XLine(r) => {
                 t3(&mut r.base);
-                r.dir = m.apply_vec(r.dir.xy()).normalized().to3(0.0);
+                r.dir = m.apply_vec(r.dir.xy()).to3(r.dir.z * s).normalized();
             }
             EntityKind::Text(t) => transform_text(t, m, s, rot, mirror),
             EntityKind::AttDef(a) => {
@@ -1649,7 +1858,8 @@ impl EntityKind {
                 if let Some(c) = &mut t.columns {
                     c.scale(s);
                 }
-                t.rotation = cadcraft_geom::norm_angle(t.rotation + rot);
+                // Mirrored, it keeps reading left to right, like TEXT.
+                t.rotation = cadcraft_geom::norm_angle(t.rotation + if mirror { 0.0 } else { rot });
             }
             EntityKind::Insert(i) => {
                 t3(&mut i.insert);
@@ -1673,7 +1883,7 @@ impl EntityKind {
                     t3(p);
                 }
                 if let DimKind::Linear { rotation } = &mut d.kind {
-                    *rotation = cadcraft_geom::norm_angle(*rotation + rot);
+                    *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
                 }
                 d.marks.transform(&t3, rot, s, mirror);
                 d.block = None;
@@ -1717,7 +1927,8 @@ impl EntityKind {
                     }
                 }
                 h.scale *= s;
-                h.angle = cadcraft_geom::norm_angle(h.angle + rot);
+                // Mirrored, a pattern keeps its direction (MIRRHATCH = 0).
+                h.angle = cadcraft_geom::norm_angle(h.angle + if mirror { 0.0 } else { rot });
                 h.origin = m.apply(h.origin);
             }
             EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(t3),

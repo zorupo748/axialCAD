@@ -14,7 +14,7 @@ use cadcraft_geom::{Mat3, Vec2, Vec3};
 use super::gripcmds::stretch_grips;
 use super::helpers::line3;
 use super::machines::number;
-use super::modify::{transform_entities, translate_entities_3d};
+use super::modify::{transform_entities_at, translate_entities_3d};
 use crate::grips::{GripAction, GripMode, grip_action, grip_actions, mode_matrix};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
 
@@ -114,7 +114,7 @@ impl GripEdit {
                 continue;
             }
             let Some(e) = d.entity(h) else { continue };
-            let gs = e.kind.grips();
+            let gs: Vec<Vec2> = e.kind.grips3_wcs(e.common.extrusion).into_iter().map(Vec3::xy).collect();
             // The nearest grip of this object within the tolerance.
             let best = gs
                 .iter()
@@ -234,7 +234,7 @@ impl GripEdit {
             (GripMode::Move, _) if (spatial && !planar) || s.input_is_spatial_end_override => {
                 !translate_entities_3d(s, &self.targets, delta, self.copy)?.is_empty()
             }
-            (_, Some(m)) => !transform_entities(s, &self.targets, &m, self.copy)?.is_empty(),
+            (_, Some(m)) => !transform_entities_at(s, &self.targets, &m, self.base.z, self.copy)?.is_empty(),
             (_, None) => return Err(other("Invalid point.")),
         };
         if !changed {

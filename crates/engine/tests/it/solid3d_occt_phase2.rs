@@ -13,12 +13,11 @@
 //! Run with a live helper:
 //!
 //! ```sh
-//! AXIALCAD_KERNEL=occt AXIALCAD_OCCT_HELPER=$PWD/geom/occt-helper/occt-helper \
-//!   cargo test --release -p cadcraft-engine --test it solid3d_occt_phase2
+//! geom/occt-helper/build.sh && cargo test --release -p cadcraft-engine --test it solid3d_occt_phase2
 //! ```
 //!
-//! Without `AXIALCAD_KERNEL=occt` these tests skip (default Truck CI). If OCCT
-//! was requested but the backend is unavailable, they **fail** — a skip is
+//! With `AXIALCAD_KERNEL=truck` these tests skip. If OCCT
+//! is unavailable, they **fail** — a skip is
 //! never accepted as evidence of OCCT validation.
 //!
 //! No existing test or acceptance criterion is modified by this file; the only
@@ -53,7 +52,7 @@ fn occt_live() -> bool {
 macro_rules! require_occt {
     () => {
         if !occt_live() {
-            eprintln!("skipped: requires AXIALCAD_KERNEL=occt with a live helper");
+            eprintln!("skipped: AXIALCAD_KERNEL=truck");
             return;
         }
     };

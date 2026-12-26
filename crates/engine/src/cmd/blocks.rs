@@ -353,7 +353,7 @@ fn run_wblock(s: &mut Session, p: &Value) -> Result<Value> {
             .iter()
             .map(|e| {
                 let mut e = (**e).clone();
-                e.kind.transform(&m, e.common.extrusion);
+                e.transform(&m);
                 e
             })
             .collect()
@@ -363,7 +363,7 @@ fn run_wblock(s: &mut Session, p: &Value) -> Result<Value> {
             .filter_map(|h| src.entity(*h))
             .map(|e| {
                 let mut e = (**e).clone();
-                e.kind.transform(&m, e.common.extrusion);
+                e.transform(&m);
                 e
             })
             .collect()

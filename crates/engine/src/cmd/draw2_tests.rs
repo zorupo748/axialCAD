@@ -1238,7 +1238,7 @@ fn ellipse_full_respects_elevation_and_inclined_ucs() {
 }
 
 /// Editing an inclined ellipse keeps it in its plane: MOVE does not flatten the axes, a quadrant
-/// grip stretches along its own axis, ROTATE turns it rigidly, and planar-only transforms refuse it.
+/// grip stretches along its own axis, and turning, scaling or mirroring it is rigid in space.
 #[test]
 fn inclined_ellipse_edits_stay_in_its_plane() {
     use cadcraft_geom::{UcsFrame, Vec3};
@@ -1282,8 +1282,9 @@ fn inclined_ellipse_edits_stay_in_its_plane() {
     let (ma, mb) = ends(&s);
     assert!(ma.near(Vec3::new(-a.x, a.y, a.z), 1e-9) && mb.near(Vec3::new(-b.x, b.y, b.z), 1e-9), "{a:?} {b:?} -> {ma:?} {mb:?}");
 
-    // Transforms that only work in world XY refuse it instead of flattening it.
-    let before = entity(&s);
-    assert!(s.execute("grip.rotate", &json!({ "handles": [handle], "base": [0, 0], "angle": 30 })).is_err());
-    assert_eq!(entity(&s).kind, before.kind);
+    // The planar transforms (grips, ARRAY, ALIGN, block contents) turn its plane with it too.
+    let (a, b) = ends(&s);
+    s.execute("grip.rotate", &json!({ "handles": [handle], "base": [0, 0], "angle": 90 })).unwrap();
+    let (ra, rb) = ends(&s);
+    assert!(ra.near(Vec3::new(-a.y, a.x, a.z), 1e-9) && rb.near(Vec3::new(-b.y, b.x, b.z), 1e-9), "{a:?} {b:?} -> {ra:?} {rb:?}");
 }

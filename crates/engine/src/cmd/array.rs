@@ -127,7 +127,7 @@ pub(crate) fn make_assoc(s: &mut Session, objs: &[Handle], base: Vec2, mut p: Ar
     let to_local = Mat3::translate(-base);
     for mut e in ents {
         e.handle = d.new_handle();
-        e.kind.transform(&to_local, e.common.extrusion);
+        e.transform(&to_local);
         src.entities.push(e);
     }
     d.blocks.insert(src_name.clone(), Arc::new(src));
@@ -197,7 +197,7 @@ pub(crate) fn explode_array(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
 /// taken from the reference (as EXPLODE does).
 fn placed(parent: &Entity, child: &Entity, m: &Mat3) -> Entity {
     let mut ne = child.clone();
-    ne.kind.transform(m, ne.common.extrusion);
+    ne.transform(m);
     if ne.common.layer == "0" {
         ne.common.layer = parent.common.layer.clone();
     }

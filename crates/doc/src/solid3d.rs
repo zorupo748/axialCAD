@@ -127,6 +127,21 @@ pub enum FeatureOp {
     },
 }
 
+impl FeatureOp {
+    /// Ids of the features this one is applied to.
+    fn operands(&self) -> impl Iterator<Item = u64> {
+        let (first, second) = match *self {
+            FeatureOp::Box { .. } | FeatureOp::Cylinder { .. } | FeatureOp::Sphere { .. } | FeatureOp::Extrusion { .. } => (None, None),
+            FeatureOp::Boolean { target_id, tool_id, .. } => (Some(target_id), Some(tool_id)),
+            FeatureOp::Translation { target_id, .. }
+            | FeatureOp::Rotation { target_id, .. }
+            | FeatureOp::Scale { target_id, .. }
+            | FeatureOp::Mirror { target_id, .. } => (Some(target_id), None),
+        };
+        first.into_iter().chain(second)
+    }
+}
+
 /// A node in the parametric feature tree.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FeatureNode {
@@ -284,22 +299,51 @@ pub struct Solid3d {
     /// Cached 3DFACE triangulated mesh representation for standard rendering and DXF export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faces: Vec<crate::Face3d>,
+    /// The recipe as the file had it, when this version cannot read it (a newer schema, an
+    /// unknown operation or damaged data). `recipe` is empty then, so no command edits the solid,
+    /// and saving writes this text back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_recipe: Option<String>,
 }
 
 impl Solid3d {
     /// Create a new 3D solid entity from a parametric recipe.
     pub fn new(recipe: Recipe) -> Self {
-        Solid3d { schema_version: SOLID3D_SCHEMA_VERSION, recipe, bbox: Bounds3::EMPTY, status: Solid3dStatus::Pending, faces: Vec::new() }
+        Solid3d {
+            schema_version: SOLID3D_SCHEMA_VERSION,
+            recipe,
+            bbox: Bounds3::EMPTY,
+            status: Solid3dStatus::Pending,
+            faces: Vec::new(),
+            unread_recipe: None,
+        }
+    }
+
+    /// A solid read from a file, from the text of its recipe. Text this version cannot use is
+    /// kept in `unread_recipe` and the solid is marked as failed.
+    pub fn from_saved(schema_version: u32, recipe_json: String, bbox: Bounds3, status: Solid3dStatus, faces: Vec<crate::Face3d>) -> Self {
+        let recipe = serde_json::from_str(&recipe_json).ok().filter(|_| schema_version <= SOLID3D_SCHEMA_VERSION);
+        match recipe {
+            Some(recipe) => Solid3d { schema_version, recipe, bbox, status, faces, unread_recipe: None },
+            None => Solid3d {
+                schema_version,
+                recipe: Recipe::new(),
+                bbox,
+                status: Solid3dStatus::Failed("unsupported schema version or operation".into()),
+                faces,
+                unread_recipe: Some(recipe_json),
+            },
+        }
     }
 
     /// Create with an evaluated bounding box.
     pub fn with_bbox(recipe: Recipe, bbox: Bounds3) -> Self {
-        Solid3d { schema_version: SOLID3D_SCHEMA_VERSION, recipe, bbox, status: Solid3dStatus::Evaluated, faces: Vec::new() }
+        Solid3d { schema_version: SOLID3D_SCHEMA_VERSION, recipe, bbox, status: Solid3dStatus::Evaluated, faces: Vec::new(), unread_recipe: None }
     }
 
     /// Create with an evaluated bounding box and pre-computed mesh faces.
     pub fn with_faces(recipe: Recipe, bbox: Bounds3, faces: Vec<crate::Face3d>) -> Self {
-        Solid3d { schema_version: SOLID3D_SCHEMA_VERSION, recipe, bbox, status: Solid3dStatus::Evaluated, faces }
+        Solid3d { schema_version: SOLID3D_SCHEMA_VERSION, recipe, bbox, status: Solid3dStatus::Evaluated, faces, unread_recipe: None }
     }
 
     /// Append a translation operation to the solid recipe and update the bounding box and faces.
@@ -425,9 +469,15 @@ impl Solid3d {
         true
     }
 
-    /// Whether this solid's recipe is a valid B-Rep recipe evaluated through the kernel.
+    /// Whether this solid's recipe is a valid B-Rep recipe evaluated through the kernel. A recipe
+    /// with a sphere must join it to the rest (a boolean): one left over would vanish.
     pub fn uses_brep_evaluation(&self) -> bool {
-        self.has_valid_recipe_references() && !self.recipe.features.iter().any(|f| matches!(f.op, FeatureOp::Sphere { .. }))
+        if !self.has_valid_recipe_references() || self.is_mesh_only_sphere() {
+            return false;
+        }
+        let used: std::collections::HashSet<u64> = self.recipe.features.iter().flat_map(|f| f.op.operands()).collect();
+        let last = self.recipe.features.last().map(|f| f.id);
+        self.recipe.features.iter().all(|f| !matches!(f.op, FeatureOp::Sphere { .. }) || used.contains(&f.id) || last == Some(f.id))
     }
 
     /// Whether this solid's recipe is supported by either B-Rep kernel evaluation or the

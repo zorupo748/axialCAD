@@ -78,6 +78,7 @@ fn test_recipe_length_and_dxf_roundtrip_scaling() {
                 bbox,
                 status: Solid3dStatus::Evaluated,
                 faces: Vec::new(),
+                unread_recipe: None,
             }),
         };
         doc.model.push(entity);
