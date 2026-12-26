@@ -79,8 +79,20 @@ pub(crate) fn resume_save_picker(app: &mut CadApp) {
     let Some(cadcraft_engine::prompt::Picker::SaveFile { default_name, extension }) = app.session.current_prompt().and_then(|p| p.picker) else {
         return;
     };
-    let Some(pick) = app.services.pick_save.as_ref() else { return };
-    match pick(&default_name, None) {
+    // The prompt stays as it is, frame after frame, while the dialog is open.
+    if app.pending_picker.is_some() || (app.services.pick_save.is_none() && app.services.pick_async.is_none()) {
+        return;
+    }
+    let spec = crate::FileDialogSpec { kind: crate::FileDialogKind::Save, name: default_name, dir: None };
+    app.pick_file_async(spec, move |app, picked| finish_save_picker(app, &extension, picked));
+}
+
+fn finish_save_picker(app: &mut CadApp, extension: &str, picked: Option<String>) {
+    // The command may have been cancelled meanwhile.
+    if !matches!(app.session.current_prompt().and_then(|p| p.picker), Some(cadcraft_engine::prompt::Picker::SaveFile { .. })) {
+        return;
+    }
+    match picked {
         Some(raw) => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {

@@ -716,6 +716,7 @@
 	Perpendicular	Perpendicular
 	Personal templates folder	Carpeta de plantillas personales
 	Plane offset adjustment cancelled.	Ajuste del desplazamiento del plano cancelado.
+	A file dialog is already open.	Ya hay un cuadro de archivos abierto.
 	Plane offset reset to the origin (0.0).	Desplazamiento del plano restablecido al origen (0.0).
 	Plane: {plane}	Plano: {plane}
 	Plot	Trazar
@@ -1663,4 +1664,4 @@
 	Mixed geometry	Cambios geométricos mixtos
 	Model Browser	Navegador
 	Two fingers: pan · Shift + two fingers: orbit · Ctrl + two fingers or pinch: zoom	Dos dedos: desplazar · Shift + dos dedos: orbitar · Ctrl + dos dedos o pinza: zoom
-	Optional 3D solid kernel component: Open CASCADE Technology 7.9.3, LGPL-2.1 with exception, running as an isolated helper process (geom/occt-helper/LICENSE-OCCT.txt). The built-in Truck kernel remains the default during the migration.	Componente opcional de kernel de sólidos 3D: Open CASCADE Technology 7.9.3, LGPL-2.1 con excepción, ejecutándose como proceso ayudante aislado (geom/occt-helper/LICENSE-OCCT.txt). El kernel Truck integrado sigue siendo el predeterminado durante la migración.
+	3D solid kernel: Open CASCADE Technology 7.9.3, LGPL-2.1 with exception, running unmodified as a separate, replaceable helper process. Its licence files are next to it (LICENSE-OCCT.txt). Sources: https://dev.opencascade.org (release 7.9.3).	Núcleo de sólidos 3D: Open CASCADE Technology 7.9.3, LGPL-2.1 con excepción, sin modificar y en un proceso ayudante separado y reemplazable. Sus licencias están junto a él (LICENSE-OCCT.txt). Código fuente: https://dev.opencascade.org (versión 7.9.3).

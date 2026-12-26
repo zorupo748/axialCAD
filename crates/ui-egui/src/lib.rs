@@ -1339,6 +1339,7 @@ impl CadApp {
     /// Falls back to synchronous `services.pick_*` in headless tests.
     pub(crate) fn pick_file_async(&mut self, spec: FileDialogSpec, on_done: impl FnOnce(&mut CadApp, Option<String>) + 'static) {
         if self.pending_picker.is_some() {
+            self.set_status("A file dialog is already open.");
             return;
         }
         if let Some(spawn_fn) = self.services.pick_async.as_ref() {
@@ -1370,7 +1371,8 @@ impl CadApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     self.pending_picker = Some((rx, cb));
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                // The dialog could not be shown: the same as cancelling it.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => cb(self, None),
             }
         }
         let t0 = now_ms();

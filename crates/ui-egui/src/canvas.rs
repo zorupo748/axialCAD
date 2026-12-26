@@ -1115,6 +1115,15 @@ fn screen_entity_polylines(doc: &cadcraft_doc::Drawing, entity: &cadcraft_doc::E
             let strokes = cadcraft_render::text_strokes_3d(doc, text, entity.common.extrusion);
             strokes.into_iter().map(|s| s.into_iter().map(|p| xf.to_screen3(p)).collect()).collect()
         }
+        // The edges the view draws, where it draws them (not their shadow on z = 0).
+        cadcraft_doc::EntityKind::Face3d(face) => {
+            let [a, b, c, d] = face.corners;
+            vec![[a, b, c, d, a].into_iter().map(|p| xf.to_screen3(p)).collect()]
+        }
+        cadcraft_doc::EntityKind::Solid3d(solid) if !solid.faces.is_empty() => {
+            let view_dir = xf.camera.as_ref().map_or(Vec3::Z, |camera| camera.view_dir());
+            classify_solid_edges(solid, view_dir).into_iter().map(|(a, b)| vec![xf.to_screen3(a), xf.to_screen3(b)]).collect()
+        }
         _ => cadcraft_engine::select::hit_polylines(doc, entity, (0.5 / xf.scale.max(1e-12)).max(1e-9))
             .into_iter()
             .map(|path| path.into_iter().map(|point| xf.to_screen3(Vec3::new(point.x, point.y, 0.0))).collect())
@@ -1177,12 +1186,71 @@ fn screen_segment_intersects_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
     (0..4).any(|index| screen_segment_intersects(a, b, corners[index], corners[(index + 1) % 4]))
 }
 
+/// Whether the box of `solid`, as seen on the screen, is within `aperture` of `at`. Cheap test that
+/// spares looking at every face of every solid as the cursor moves.
+fn solid_is_near(solid: &cadcraft_doc::Solid3d, xf: &Xf, at: Pos2, aperture: f32) -> bool {
+    let (min, max) = (solid.bbox.min, solid.bbox.max);
+    let mut area = Rect::NOTHING;
+    for x in [min.x, max.x] {
+        for y in [min.y, max.y] {
+            for z in [min.z, max.z] {
+                area.extend_with(xf.to_screen3(Vec3::new(x, y, z)));
+            }
+        }
+    }
+    // The box is of the exact shape, the faces are drawn a little off it.
+    !area.is_finite() || area.expand(aperture + 1.0).contains(at)
+}
+
+/// How close to the viewer the face of `faces` under `at` is, if there is one.
+fn face_depth_at(faces: &[cadcraft_doc::Face3d], xf: &Xf, view_dir: Vec3, at: Pos2) -> Option<f64> {
+    let mut nearest: Option<f64> = None;
+    for face in faces {
+        let [p0, p1, p2, p3] = face.corners;
+        for [a, b, c] in [[p0, p1, p2], [p0, p2, p3]] {
+            let (sa, sb, sc) = (xf.to_screen3(a), xf.to_screen3(b), xf.to_screen3(c));
+            let (u, v, w) = (sb - sa, sc - sa, at - sa);
+            let area = u.x * v.y - u.y * v.x;
+            if !area.is_finite() || area.abs() < 1e-6 {
+                continue;
+            }
+            let (s, t) = ((w.x * v.y - w.y * v.x) / area, (u.x * w.y - u.y * w.x) / area);
+            if s >= 0.0 && t >= 0.0 && s + t <= 1.0 {
+                let depth = (a + (b - a) * f64::from(s) + (c - a) * f64::from(t)).dot(view_dir);
+                nearest = Some(nearest.map_or(depth, |n| n.max(depth)));
+            }
+        }
+    }
+    nearest
+}
+
+/// The object drawn under `at`: the nearest line within the pick box or, when the visual style
+/// paints faces, the front face there.
 fn screen_projected_pick_at(app: &CadApp, xf: &Xf, at: Pos2) -> Option<Handle> {
     let st = app.session.state().ok()?;
     let store = st.doc.space(&st.edit_space())?;
     let aperture = (app.session.settings.pickbox.max(1.0) * 1.5) as f32;
     let mut best: Option<(f32, Handle)> = None;
+    let mut front: Option<(f64, Handle)> = None;
+    let painted = visual_3d_mode(&app.session.settings.vscurrent) != Visual3dMode::Wireframe;
+    let view_dir = xf.camera.as_ref().map_or(Vec3::Z, |camera| camera.view_dir());
     for entity in store.iter().filter(|entity| st.doc.is_visible(entity)) {
+        let faces = match &entity.kind {
+            cadcraft_doc::EntityKind::Solid3d(solid) if !solid.faces.is_empty() => {
+                if !solid_is_near(solid, xf, at, aperture) {
+                    continue;
+                }
+                solid.faces.as_slice()
+            }
+            cadcraft_doc::EntityKind::Face3d(face) => std::slice::from_ref(face),
+            _ => &[],
+        };
+        if painted
+            && let Some(depth) = face_depth_at(faces, xf, view_dir, at)
+            && front.is_none_or(|(nearest, _)| depth >= nearest)
+        {
+            front = Some((depth, entity.handle));
+        }
         let paths = screen_entity_polylines(&st.doc, entity, xf);
         let mut distance = paths
             .iter()
@@ -1208,7 +1276,7 @@ fn screen_projected_pick_at(app: &CadApp, xf: &Xf, at: Pos2) -> Option<Handle> {
             best = Some((distance, entity.handle));
         }
     }
-    best.map(|(_, handle)| handle)
+    best.map(|(_, handle)| handle).or(front.map(|(_, handle)| handle))
 }
 
 /// Resolve TRIM's hover and click against the same visible geometry.
@@ -4414,7 +4482,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         && dbl_primary
         && app.session.running.is_none()
         && let Some(hp) = hover_pos
-        && let Some(h) = hatch_at(app, xf.to_world(hp), scale)
+        && let Some(h) = hatch_at(app, &xf, hp)
     {
         app.session.set_selection(vec![h]);
         crate::hatchdlg::open_edit(app);
@@ -4714,13 +4782,15 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             && let (Some(w), Ok(st)) = (raw_world, app.session.state())
         {
             let filter = app.session.settings.previewfilter;
-            let spatial = hover_pos
-                .and_then(|hp| spatial_line_at_screen(&st.doc, &st.edit_space(), &xf, hp, (app.session.settings.pickbox.max(1.0) * 1.5) as f32))
-                .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
-            app.canvas.hover = spatial.or_else(|| {
-                cadcraft_engine::select::pick(&st.doc, &st.edit_space(), w, app.session.settings.pickbox.max(1.0) * 1.5 / scale)
-                    .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)))
-            });
+            // Seen from the side, what a click picks is not above the cursor's point on z = 0.
+            let under = if xf.camera.as_ref().is_some_and(|camera| !camera.is_plan()) {
+                hover_pos.and_then(|hp| screen_projected_pick_at(app, &xf, hp))
+            } else {
+                hover_pos
+                    .and_then(|hp| spatial_line_pick_at(app, &xf, hp))
+                    .or_else(|| cadcraft_engine::select::pick(&st.doc, &st.edit_space(), w, app.session.settings.pickbox.max(1.0) * 1.5 / scale))
+            };
+            app.canvas.hover = under.filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
             app.canvas.hover_at = hover_pos;
         }
     } else {
@@ -5488,12 +5558,15 @@ fn draw_vertical_drop_marker(painter: &egui::Painter, xf: &Xf, base: Vec3, captu
     p.text(center + vec2(0.0, -9.0), egui::Align2::CENTER_BOTTOM, "Z=0", crate::theme::small(), color);
 }
 
-/// The hatch under world point `w` within the pick aperture (PICKBOX × 1.5 pixels at `scale`
-/// pixels per unit), if any.
-fn hatch_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
+/// The hatch under the screen point `at` within the pick aperture (PICKBOX × 1.5 pixels), if any.
+fn hatch_at(app: &CadApp, xf: &Xf, at: Pos2) -> Option<Handle> {
     let st = app.session.state().ok()?;
-    let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / scale.max(1e-12);
-    let h = cadcraft_engine::select::pick(&st.doc, &st.edit_space(), w, aperture)?;
+    let h = if xf.camera.as_ref().is_some_and(|camera| !camera.is_plan()) {
+        screen_projected_pick_at(app, xf, at)?
+    } else {
+        let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / xf.scale.max(1e-12);
+        cadcraft_engine::select::pick(&st.doc, &st.edit_space(), xf.to_world(at), aperture)?
+    };
     matches!(st.doc.entity(h)?.kind, cadcraft_doc::EntityKind::Hatch(_)).then_some(h)
 }
 
@@ -6660,9 +6733,50 @@ mod hatch_pick_tests {
         app.session.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
         let hx = app.session.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap()["handle"].as_str().unwrap().to_string();
         app.session.execute("line", &json!({ "points": [[20, 0], [30, 0]] })).unwrap();
-        assert_eq!(super::hatch_at(&app, Vec2::new(5.0, 5.0), 10.0).map(|h| h.hex()), Some(hx));
-        assert_eq!(super::hatch_at(&app, Vec2::new(25.0, 0.0), 10.0), None, "a line is not a hatch");
-        assert_eq!(super::hatch_at(&app, Vec2::new(60.0, 60.0), 10.0), None);
+        let xf = super::Xf {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
+            center: Vec2::new(5.0, 5.0),
+            scale: 10.0,
+            camera: None,
+        };
+        let at = |x: f64, y: f64| super::hatch_at(&app, &xf, xf.to_screen(Vec2::new(x, y))).map(|h| h.hex());
+        assert_eq!(at(5.0, 5.0), Some(hx));
+        assert_eq!(at(25.0, 0.0), None, "a line is not a hatch");
+        assert_eq!(at(60.0, 60.0), None);
+    }
+
+    #[test]
+    fn solids_are_picked_where_the_view_draws_them() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let mut cube = |x: f64, y: f64, z: f64| {
+            let r = app.session.execute("solid.box", &json!({ "origin": [x, y, z], "size": [10, 10, 10] })).unwrap();
+            cadcraft_doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()
+        };
+        // High above z = 0, one in front of the other as seen from the south-west.
+        let (back, front) = (cube(30.0, 30.0, 100.0), cube(0.0, 0.0, 100.0));
+        app.session.execute("view.swiso", &json!({})).unwrap();
+        let camera = app.session.camera();
+        let xf = super::Xf {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
+            center: Vec2::ZERO,
+            scale: 5.0,
+            camera: Some(camera),
+        };
+        let pick = |app: &CadApp, x: f64, y: f64, z: f64| super::screen_projected_pick_at(app, &xf, xf.to_screen3(cadcraft_geom::Vec3::new(x, y, z)));
+        // On an edge and, in wireframe, not between them.
+        app.session.settings.vscurrent = "2D Wireframe".into();
+        assert_eq!(pick(&app, 5.0, 0.0, 110.0), Some(front));
+        assert_eq!(pick(&app, 40.0, 35.0, 110.0), Some(back));
+        assert_eq!(pick(&app, 2.5, 7.0, 110.0), None);
+        // Their shadow on the XY plane is not them.
+        assert_eq!(pick(&app, 5.0, 0.0, 0.0), None);
+        // With faces painted, the front one.
+        app.session.settings.vscurrent = "Conceptual".into();
+        assert_eq!(pick(&app, 2.5, 7.0, 110.0), Some(front));
+        // A crossing window over the first takes it, and only it.
+        let corner = xf.to_screen3(cadcraft_geom::Vec3::new(0.0, 0.0, 110.0));
+        let around = egui::vec2(8.0, 8.0);
+        assert_eq!(super::screen_window_selection(&app, &xf, corner + around, corner - around), vec![front]);
     }
 
     #[cfg(test)]

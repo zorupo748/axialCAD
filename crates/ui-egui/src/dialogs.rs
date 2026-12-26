@@ -361,7 +361,7 @@ fn about(ctx: &egui::Context, open: &mut bool, product_name: &str) {
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(crate::tl!(
-                            "Optional 3D solid kernel component: Open CASCADE Technology 7.9.3, LGPL-2.1 with exception, running as an isolated helper process (geom/occt-helper/LICENSE-OCCT.txt). The built-in Truck kernel remains the default during the migration."
+                            "3D solid kernel: Open CASCADE Technology 7.9.3, LGPL-2.1 with exception, running unmodified as a separate, replaceable helper process. Its licence files are next to it (LICENSE-OCCT.txt). Sources: https://dev.opencascade.org (release 7.9.3)."
                         ))
                         .small()
                         .color(t.text_faint),
