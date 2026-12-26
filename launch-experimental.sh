@@ -1,5 +1,5 @@
 #!/bin/bash
-# axialCAD — experimental OCCT launcher (kernel migration phase 1.5,
+# axialCAD — launcher for a development build with its own profile (OCCT kernel,
 # docs/adr/0002-occt-kernel.md). Runs the experimental binary with the OCCT
 # backend (isolated helper process) selected automatically.
 #

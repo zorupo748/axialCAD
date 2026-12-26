@@ -1,4 +1,4 @@
-# OCCT helper protocol (version 1)
+# OCCT helper protocol (version 2)
 
 Transport: the helper reads **one JSON object per line** from stdin and
 writes **one JSON object per line** to stdout. Every request has `op`
@@ -9,13 +9,13 @@ and the Rust client returns an I/O error — the application survives.
 
 Handles: creation and boolean/transform operations return `"handle": <int>`.
 Handles are helper-local integers, valid until `free`/`reset` or helper
-exit. The Rust client maps them to its own `KernelHandle`s.
+exit; a released number can be handed out again. The Rust client maps them to its own `KernelHandle`s.
 
-## Operations (phase 1)
+## Operations
 
 | op | request fields | response fields |
 |---|---|---|
-| `ping` | — | `pong: true` |
+| `ping` | — | `pong: true`, `protocol: 2`, `occt` (version string) |
 | `reset` | — | `ok: true` (clears all handles) |
 | `free` | `handle` | `ok: true` |
 | `box` | `origin:[x,y,z]`, `size:[dx,dy,dz]` | `handle` |
@@ -30,7 +30,7 @@ exit. The Rust client maps them to its own `KernelHandle`s.
 | `valid` | `handle` | `valid: bool` (BRepCheck_Analyzer) |
 | `counts` | `handle` | `faces`, `shells`, `solids` |
 | `unify` | `handle` | `handle` (ShapeUpgrade_UnifySameDomain) |
-| `mesh` | `handle`, `deflection` | `count`, `base64` (f32le triangle soup, 9 floats/tri) |
+| `mesh` | `handle`, `deflection` | `count`, `base64` (f64le triangle soup, 9 doubles/tri) |
 | `stl` | `handle`, `deflection` | `count`, `base64` (binary STL bytes) |
 | `brep` | `handle` | `base64` (OCCT BREP ASCII serialization) |
 | `brep_load` | `base64` | `handle` |
@@ -46,12 +46,17 @@ exit. The Rust client maps them to its own `KernelHandle`s.
 Any failure (bad input, OCCT `Standard_Failure`, boolean not done, null
 result) returns `{"id": <id>, "error": "<message>"}`. The helper keeps
 running. Mesh/STL/BREP payloads are base64 of raw bytes; `mesh` payloads
-are little-endian f32 triples (x,y,z per vertex, 3 vertices per triangle,
+are little-endian f64 triples (x,y,z per vertex, 3 vertices per triangle,
 wound consistently outward).
 
 ## Limits
 
 - Single-threaded, one request at a time (request/response).
 - Response lines are capped client-side at 512 MiB.
+- The client kills a helper that takes longer than 120 s over one request
+  (`AXIALCAD_OCCT_TIMEOUT` changes the seconds).
+- The client rejects a helper whose `protocol` is not its own. Raise the number
+  on both sides whenever a field changes meaning. Version 2 widened `mesh`
+  coordinates from f32 to f64.
 - No authentication: the helper must only be spawned by the application
   itself (stdin/stdout pipes, never a network socket).

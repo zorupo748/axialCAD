@@ -1,9 +1,10 @@
 //! Backend registry and backend-aware recipe evaluation (OCCT migration,
 //! `docs/adr/0002-occt-kernel.md`).
 //!
-//! The active backend is selected once per process by the environment
-//! variable `AXIALCAD_KERNEL` (`truck` default, `occt` for the OCCT helper
-//! process) and can be overridden programmatically with
+//! Desktop builds use OCCT (the isolated helper process) and the web build
+//! uses Truck, which is all it can run. The environment variable
+//! `AXIALCAD_KERNEL` (`occt` or `truck`) overrides that once per process, and
+//! the backend can be overridden programmatically with
 //! [`force_backend`] (tests, launchers). The OCCT backend is a **single
 //! persistent helper process** per application run — never one process per
 //! operation.
@@ -11,8 +12,8 @@
 //! Rules enforced here (project AGENTS.md):
 //! - **No silent fallback**: if the OCCT helper fails to start or dies, every
 //!   operation returns a clear error; the backend never switches to Truck
-//!   implicitly. Recovery from a dead helper respawns the *same* OCCT backend
-//!   on the next operation (recipes re-evaluate from scratch, so no document
+//!   implicitly. Recovery starts the *same* OCCT backend again on the next
+//!   operation (recipes re-evaluate from scratch, so no document
 //!   data is lost).
 //! - Documents store recipes, not B-reps: [`EvaluatedSolid`] keeps only a
 //!   serialized payload for the OCCT path, and helper handles are released
@@ -41,30 +42,43 @@ use crate::solid::BrepSolid;
 /// Available kernel backends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackendKind {
-    /// Built-in pure-Rust Truck kernel (default, reference during migration).
+    /// Built-in pure-Rust Truck kernel (default of the web build).
     Truck,
-    /// Open CASCADE 7.9.3 via the isolated helper process (native only).
+    /// Open CASCADE via the isolated helper process (native only, default).
     Occt,
 }
+
+/// Kernel used when `AXIALCAD_KERNEL` does not name one.
+pub const DEFAULT_BACKEND: BackendKind = if cfg!(target_arch = "wasm32") { BackendKind::Truck } else { BackendKind::Occt };
 
 enum Holder {
     Truck(TruckBackend),
     #[cfg(not(target_arch = "wasm32"))]
     Occt(crate::backend::OcctProcessBackend),
-    /// Backend initialization failed; every operation reports this error
-    /// until [`reset_backend`] or [`force_backend`] is called. Never falls
-    /// back to another backend silently.
-    Failed(String),
+    /// The OCCT helper is not running. Every operation tries to start it once
+    /// more and reports the error if it cannot. Never falls back to another
+    /// backend silently.
+    Unavailable(String),
+    /// `AXIALCAD_KERNEL` names no known kernel; every operation says so until
+    /// [`reset_backend`] or [`force_backend`] is called.
+    Misconfigured(String),
 }
 
 static HOLDER: OnceLock<Mutex<Holder>> = OnceLock::new();
 
 fn init_from_env() -> Holder {
-    let kind = std::env::var("AXIALCAD_KERNEL").unwrap_or_else(|_| "truck".to_string());
-    match kind.as_str() {
-        "truck" => Holder::Truck(TruckBackend::new()),
-        "occt" => spawn_occt(),
-        other => Holder::Failed(format!("unknown AXIALCAD_KERNEL value '{other}' (expected 'truck' or 'occt')")),
+    match std::env::var("AXIALCAD_KERNEL").unwrap_or_default().as_str() {
+        "" => new_holder(DEFAULT_BACKEND),
+        "truck" => new_holder(BackendKind::Truck),
+        "occt" => new_holder(BackendKind::Occt),
+        other => Holder::Misconfigured(format!("unknown AXIALCAD_KERNEL value '{other}' (expected 'occt' or 'truck')")),
+    }
+}
+
+fn new_holder(kind: BackendKind) -> Holder {
+    match kind {
+        BackendKind::Truck => Holder::Truck(TruckBackend::new()),
+        BackendKind::Occt => spawn_occt(),
     }
 }
 
@@ -72,15 +86,15 @@ fn init_from_env() -> Holder {
 fn spawn_occt() -> Holder {
     match crate::backend::OcctProcessBackend::spawn() {
         Ok(client) => Holder::Occt(client),
-        Err(e) => Holder::Failed(format!(
-            "OCCT helper unavailable: {e}. Set AXIALCAD_OCCT_HELPER to the helper binary path (see geom/occt-helper/README.md)."
+        Err(e) => Holder::Unavailable(format!(
+            "the 3D kernel (Open CASCADE helper) is not available: {e}. Reinstall axialCAD, or build the helper with geom/occt-helper/build.sh and set AXIALCAD_OCCT_HELPER to its path"
         )),
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 fn spawn_occt() -> Holder {
-    Holder::Failed("the OCCT backend is not available on wasm32; set AXIALCAD_KERNEL=truck (web builds keep the Truck kernel)".into())
+    Holder::Unavailable("the OCCT backend is not available on wasm32; set AXIALCAD_KERNEL=truck (web builds keep the Truck kernel)".into())
 }
 
 fn holder() -> &'static Mutex<Holder> {
@@ -94,7 +108,7 @@ pub fn backend_name() -> &'static str {
             Holder::Truck(_) => "truck",
             #[cfg(not(target_arch = "wasm32"))]
             Holder::Occt(_) => "occt",
-            Holder::Failed(_) => "unavailable",
+            Holder::Unavailable(_) | Holder::Misconfigured(_) => "unavailable",
         },
         Err(_) => "unavailable",
     }
@@ -104,12 +118,9 @@ pub fn backend_name() -> &'static str {
 /// holder; for `Occt` this spawns a fresh helper process. On failure the
 /// holder records the error and every operation reports it (no fallback).
 pub fn force_backend(kind: BackendKind) -> Result<(), BrepError> {
-    let new_holder = match kind {
-        BackendKind::Truck => Holder::Truck(TruckBackend::new()),
-        BackendKind::Occt => spawn_occt(),
-    };
+    let new_holder = new_holder(kind);
     let failed = match &new_holder {
-        Holder::Failed(e) => Some(e.clone()),
+        Holder::Unavailable(e) | Holder::Misconfigured(e) => Some(e.clone()),
         _ => None,
     };
     match holder().lock() {
@@ -154,7 +165,7 @@ pub fn debug_kill_occt_helper() -> bool {
 /// `ok: false` with its error.
 pub fn backend_status() -> serde_json::Value {
     match holder().lock() {
-        Ok(guard) => match &*guard {
+        Ok(mut guard) => match &mut *guard {
             Holder::Truck(_) => serde_json::json!({
                 "backend": "truck",
                 "helper": "in-process",
@@ -165,8 +176,10 @@ pub fn backend_status() -> serde_json::Value {
                 "backend": "occt",
                 "helper": if client.is_dead() { "dead" } else { "running" },
                 "ok": !client.is_dead(),
+                "version": client.occt_version(),
+                "path": client.program().to_string_lossy(),
             }),
-            Holder::Failed(e) => serde_json::json!({
+            Holder::Unavailable(e) | Holder::Misconfigured(e) => serde_json::json!({
                 "backend": "unavailable",
                 "ok": false,
                 "error": e,
@@ -180,32 +193,31 @@ pub fn backend_status() -> serde_json::Value {
     }
 }
 
-/// Run a closure with the active backend. If the OCCT helper died, the dead
-/// client is dropped and a fresh helper is spawned for the *next* call; the
-/// in-flight operation still returns its error (no silent retry, no fallback).
+/// Run a closure with the active backend. A helper that died or never started
+/// is started again first; the operation during which it dies still returns
+/// its error (no silent retry, no fallback).
 pub fn with_backend<R>(f: impl FnOnce(&mut dyn KernelBackend) -> Result<R, BrepError>) -> Result<R, BrepError> {
     let mut guard = holder().lock().map_err(|_| BrepError::Backend("kernel backend lock poisoned".into()))?;
+    let restart = match &mut *guard {
+        #[cfg(not(target_arch = "wasm32"))]
+        Holder::Occt(client) => client.is_dead(),
+        Holder::Unavailable(_) => true,
+        _ => false,
+    };
+    if restart {
+        *guard = spawn_occt();
+    }
     match &mut *guard {
         Holder::Truck(b) => f(b),
         #[cfg(not(target_arch = "wasm32"))]
         Holder::Occt(client) => {
             let result = f(client);
             if client.is_dead() {
-                // Helper died mid-operation: drop it and respawn the same
-                // backend for the next operation. The current operation
-                // still returns its error; the document (recipes) is intact.
-                eprintln!("axialCAD kernel: OCCT helper terminated; respawning on next operation (document intact)");
-                *client = match crate::backend::OcctProcessBackend::spawn() {
-                    Ok(fresh) => fresh,
-                    Err(e) => {
-                        *guard = Holder::Failed(format!("OCCT helper respawn failed: {e}"));
-                        return result;
-                    }
-                };
+                eprintln!("axialCAD kernel: OCCT helper terminated; it starts again on the next operation (document intact)");
             }
             result
         }
-        Holder::Failed(e) => Err(BrepError::Backend(e.clone())),
+        Holder::Unavailable(e) | Holder::Misconfigured(e) => Err(BrepError::Backend(e.clone())),
     }
 }
 
@@ -260,17 +272,33 @@ impl EvaluatedSolid {
         }
     }
 
-    /// Render-cache faces at `tol`; empty when tessellation fails (matches the
-    /// historical `unwrap_or_default` behaviour of the command paths).
-    pub fn faces(&self, tol: f64) -> Vec<Face3d> {
-        self.mesh(tol).map(|m| m.to_face3d_mesh()).unwrap_or_default()
+    /// Tessellate for display: like [`Self::mesh`], with `tol` loosened on very
+    /// large solids. A fixed 0.05 chord on a sphere a kilometre wide would ask
+    /// for many millions of triangles that no screen can show.
+    pub fn display_mesh(&self, tol: f64) -> Result<TriangleMesh, BrepError> {
+        self.mesh(tol.max(self.bbox.size().len() * MAX_DISPLAY_DETAIL))
+    }
+
+    /// Faces to draw at `tol` (see [`Self::display_mesh`]). A failure is an
+    /// error, not an empty list: a solid without faces would be in the drawing
+    /// but invisible.
+    pub fn faces(&self, tol: f64) -> Result<Vec<Face3d>, BrepError> {
+        let faces = self.display_mesh(tol)?.to_face3d_mesh();
+        if faces.is_empty() { Err(BrepError::InvalidGeometry("the solid could not be tessellated for display".into())) } else { Ok(faces) }
     }
 }
+
+/// Distance under which OCCT takes two points for the same one (`Precision::Confusion`).
+#[cfg(not(target_arch = "wasm32"))]
+const OCCT_PRECISION: f64 = 1e-7;
+
+/// Finest display chord error, as a fraction of the solid's diagonal.
+const MAX_DISPLAY_DETAIL: f64 = 1e-4;
 
 /// Evaluate a recipe with the active backend.
 ///
 /// Dispatch is decided by the holder itself, not by [`backend_name`]:
-/// a `Failed` holder must report its recorded error through
+/// a holder without a kernel must report its recorded error through
 /// [`with_backend`] — it must never silently evaluate with Truck
 /// (project rule: no silent fallback).
 pub fn evaluate(recipe: &Recipe) -> Result<EvaluatedSolid, BrepError> {
@@ -337,9 +365,21 @@ fn evaluate_occt(recipe: &Recipe) -> Result<EvaluatedSolid, BrepError> {
                 });
             }
             let (min, max) = b.bounds(final_handle)?;
-            let volume = b.volume(final_handle).unwrap_or(f64::NAN);
-            let surface_area = b.surface_area(final_handle).unwrap_or(f64::NAN);
-            let valid = b.is_valid(final_handle).unwrap_or(false);
+            // OCCT builds a shape even from a self-intersecting profile or a
+            // direction lying in the profile's plane. Such a result has no
+            // inside, so it must not reach the drawing as a solid.
+            let valid = b.is_valid(final_handle)?;
+            if !valid && (0..3).all(|i| max[i] - min[i] < 10.0 * OCCT_PRECISION) {
+                return Err(BrepError::InvalidGeometry(format!("the solid is smaller than the kernel can represent ({OCCT_PRECISION:e} units)")));
+            }
+            if !valid {
+                return Err(BrepError::InvalidGeometry("the result is not a valid solid (self-intersecting or open boundary)".into()));
+            }
+            let volume = b.volume(final_handle)?;
+            if !(volume.is_finite() && volume > 0.0) {
+                return Err(BrepError::InvalidGeometry(format!("the result encloses no volume ({volume})")));
+            }
+            let surface_area = b.surface_area(final_handle)?;
             let payload = b.serialize(final_handle)?;
             Ok(EvaluatedSolid {
                 bbox: Bounds3::new(Vec3::new(min[0], min[1], min[2]), Vec3::new(max[0], max[1], max[2])),
@@ -439,27 +479,24 @@ fn evaluate_recipe_on(b: &mut dyn KernelBackend, recipe: &Recipe) -> Result<(Ker
 /// Convert a backend-agnostic [`crate::backend::KernelMesh`] into the
 /// engine's [`TriangleMesh`] currency type (f64 positions, computed normals).
 pub fn kernel_mesh_to_triangle_mesh(m: &crate::backend::KernelMesh) -> TriangleMesh {
-    let mut positions = Vec::with_capacity(m.positions.len());
-    for p in &m.positions {
-        positions.push(Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
-    }
+    let positions: Vec<Vec3> = m.positions.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect();
     let mut triangles = Vec::with_capacity(m.indices.len());
     let mut normals = Vec::with_capacity(m.indices.len());
     for t in &m.indices {
-        triangles.push([t[0] as usize, t[1] as usize, t[2] as usize]);
-        let a = m.positions[t[0] as usize];
-        let b = m.positions[t[1] as usize];
-        let c = m.positions[t[2] as usize];
-        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-        let mut n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-        if len > 0.0 {
-            n[0] /= len;
-            n[1] /= len;
-            n[2] /= len;
+        let t = t.map(|i| i as usize);
+        let [Some(a), Some(b), Some(c)] = t.map(|i| positions.get(i).copied()) else { continue };
+        // OCCT meshes a pole (of a sphere, a cone's tip) as an edge of no length: the triangle on
+        // it joins two copies of the same point and covers nothing.
+        // "The same" is up to the rounding of the coordinates, not to the other edges: a plate can
+        // be a trillion times longer than it is thick.
+        let rounding = 1e-15 * [a, b, c].iter().flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()]).fold(0.0, f64::max);
+        if [(b - a).len(), (c - b).len(), (a - c).len()].iter().any(|e| *e <= rounding) {
+            continue;
         }
-        normals.push(Vec3::new(n[0] as f64, n[1] as f64, n[2] as f64));
+        let n = (b - a).cross(c - a);
+        let len = n.len();
+        triangles.push(t);
+        normals.push(if len > 0.0 { n / len } else { Vec3::ZERO });
     }
     TriangleMesh { positions, triangles, normals }
 }

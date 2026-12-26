@@ -1,4 +1,4 @@
-// OCCT geometric helper process for axialCAD (phase 1).
+// OCCT geometric helper process for axialCAD (protocol 2).
 // Separate process, JSON-lines protocol over stdin/stdout.
 // Part of the isolated geometric component; OCCT itself is LGPL-2.1 with
 // exception (see LICENSE-OCCT.txt). axialCAD-side code: MIT/Apache-2.0.
@@ -7,9 +7,8 @@
 // Every request has "op" and "id"; every response echoes "id" and either
 // carries result fields or "error". The helper never exits on a bad request.
 
-#include <BRepAlgoAPI_Fuse.hxx>
-#include <BRepAlgoAPI_Cut.hxx>
-#include <BRepAlgoAPI_Common.hxx>
+#include <BOPAlgo_Operation.hxx>
+#include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -31,6 +30,7 @@
 #include <TopAbs.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
@@ -38,6 +38,7 @@
 #include <gp_Vec.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Standard_Failure.hxx>
+#include <Standard_Version.hxx>
 
 #include <cmath>
 #include <cstdint>
@@ -65,14 +66,25 @@ struct Value {
 };
 
 struct Parser {
+  static constexpr int MAX_DEPTH = 32;
   const char* p;
   const char* end;
   bool ok = true;
+  int depth = 0;
   Parser(const std::string& s) : p(s.data()), end(s.data() + s.size()) {}
   void ws() { while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p; }
   bool eat(char c) { ws(); if (p < end && *p == c) { ++p; return true; } ok = false; return false; }
   Value parse() { ws(); Value v = value(); ws(); return v; }
   Value value() {
+    // The protocol nests three levels at most; refuse input that would
+    // otherwise recurse until the stack overflows.
+    if (depth >= MAX_DEPTH) { ok = false; return Value(); }
+    ++depth;
+    Value v = value_inner();
+    --depth;
+    return v;
+  }
+  Value value_inner() {
     ws();
     Value v;
     if (p >= end) { ok = false; return v; }
@@ -111,6 +123,7 @@ struct Parser {
             case 't': v.str += '\t'; break;
             case 'r': v.str += '\r'; break;
             case 'u': { // skip \uXXXX (ASCII-only protocol)
+              if (end - p < 5) { ok = false; return v; }
               p += 4; v.str += '?'; break;
             }
             default: v.str += *p; break;
@@ -143,7 +156,7 @@ std::string escape(const std::string& s) {
       case '\n': o += "\\n"; break;
       case '\r': o += "\\r"; break;
       case '\t': o += "\\t"; break;
-      default: o += c;
+      default: o += (unsigned char)c < 0x20 ? ' ' : c;
     }
   }
   return o;
@@ -151,7 +164,7 @@ std::string escape(const std::string& s) {
 
 std::string num(double v) {
   if (std::isnan(v)) return "null";
-  if (std::isinf(v)) return v > 0 ? "1e999" : "-1e999";
+  if (std::isinf(v)) return "null"; // JSON has no infinity
   char buf[32];
   std::snprintf(buf, sizeof buf, "%.17g", v);
   return buf;
@@ -186,17 +199,32 @@ std::string b64encode(const std::string& data) {
 
 // ---------------- shape store ----------------
 namespace {
+// Handles are indices into `g_shapes`. Slots of released shapes are kept in
+// `g_free` for reuse, so a long session does not grow the store.
 std::vector<TopoDS_Shape> g_shapes;
+std::vector<int> g_free;
 
 int store(const TopoDS_Shape& s) {
   if (s.IsNull()) return -1;
+  if (!g_free.empty()) {
+    const int h = g_free.back();
+    g_free.pop_back();
+    g_shapes[(size_t)h] = s;
+    return h;
+  }
   g_shapes.push_back(s);
   return (int)g_shapes.size() - 1;
 }
 
+// The shape of a live handle; null for an unknown or released one.
 TopoDS_Shape* get(int h) {
-  if (h < 0 || h >= (int)g_shapes.size()) return nullptr;
+  if (h < 0 || h >= (int)g_shapes.size() || g_shapes[(size_t)h].IsNull()) return nullptr;
   return &g_shapes[(size_t)h];
+}
+
+void release(int h) {
+  g_shapes[(size_t)h] = TopoDS_Shape();
+  g_free.push_back(h);
 }
 
 bool vec3const(const json::Value* v, double& x, double& y, double& z) {
@@ -259,7 +287,7 @@ std::string stl_bytes(const TopoDS_Shape& s, double deflection, int& tri_count) 
   return out;
 }
 
-// raw f32le triangle soup: 9 floats per triangle (x,y,z)*3, no normals
+// raw f64le triangle soup: 9 doubles per triangle (x,y,z)*3, no normals
 std::string mesh_bytes(const TopoDS_Shape& s, double deflection, int& tri_count) {
   BRepMesh_IncrementalMesh mesh(s, deflection, Standard_False, 0.2, Standard_True);
   if (!mesh.IsDone()) return "";
@@ -278,8 +306,8 @@ std::string mesh_bytes(const TopoDS_Shape& s, double deflection, int& tri_count)
       if (reversed) { int tmp = i2; i2 = i3; i3 = tmp; }
       gp_Pnt ps[3] = {tri->Node(i1).Transformed(tr), tri->Node(i2).Transformed(tr), tri->Node(i3).Transformed(tr)};
       for (int k = 0; k < 3; ++k) {
-        float c[3] = {(float)ps[k].X(), (float)ps[k].Y(), (float)ps[k].Z()};
-        out.append(reinterpret_cast<const char*>(c), 12);
+        const double c[3] = {ps[k].X(), ps[k].Y(), ps[k].Z()};
+        out.append(reinterpret_cast<const char*>(c), sizeof c);
       }
       ++count;
     }
@@ -303,17 +331,18 @@ static std::string handle_request(const json::Value& req) {
   auto handle_of = [&](const char* key, int& h) -> bool {
     const json::Value* v = req.get(key);
     if (!v || v->type != json::Value::NUM) return false;
+    if (!(v->num >= 0 && v->num <= 2147483647.0)) return false;
     h = (int)v->num;
     return get(h) != nullptr;
   };
 
   try {
-    if (op == "ping") return respond + ",\"pong\":true}";
-    if (op == "reset") { g_shapes.clear(); return respond + ",\"ok\":true}"; }
+    if (op == "ping") return respond + ",\"pong\":true,\"protocol\":2,\"occt\":\"" + OCC_VERSION_COMPLETE + "\"}";
+    if (op == "reset") { g_shapes.clear(); g_free.clear(); return respond + ",\"ok\":true}"; }
     if (op == "free") {
       int h;
       if (!handle_of("handle", h)) return err("bad handle");
-      g_shapes[(size_t)h] = TopoDS_Shape();
+      release(h);
       return respond + ",\"ok\":true}";
     }
     if (op == "box") {
@@ -353,13 +382,22 @@ static std::string handle_request(const json::Value& req) {
     if (op == "fuse" || op == "cut" || op == "common") {
       int a, b;
       if (!handle_of("a", a) || !handle_of("b", b)) return err("bad handle");
-      TopoDS_Shape result;
-      bool done = false;
-      if (op == "fuse") { BRepAlgoAPI_Fuse bo(*get(a), *get(b)); done = bo.IsDone(); if (done) result = bo.Shape(); }
-      else if (op == "cut") { BRepAlgoAPI_Cut bo(*get(a), *get(b)); done = bo.IsDone(); if (done) result = bo.Shape(); }
-      else { BRepAlgoAPI_Common bo(*get(a), *get(b)); done = bo.IsDone(); if (done) result = bo.Shape(); }
-      if (!done) return err("boolean not done");
-      int h = store(result);
+      BRepAlgoAPI_BooleanOperation bo;
+      TopTools_ListOfShape args, tools;
+      args.Append(*get(a));
+      tools.Append(*get(b));
+      bo.SetArguments(args);
+      bo.SetTools(tools);
+      bo.SetOperation(op == "fuse" ? BOPAlgo_FUSE : op == "cut" ? BOPAlgo_CUT : BOPAlgo_COMMON);
+      // The operands stay in the store and may be used again.
+      bo.SetNonDestructive(Standard_True);
+      bo.Build();
+      if (!bo.IsDone() || bo.HasErrors()) {
+        std::ostringstream why;
+        bo.DumpErrors(why);
+        return err("boolean " + op + " failed" + (why.str().empty() ? "" : ": " + why.str()));
+      }
+      int h = store(bo.Shape());
       if (h < 0) return err("boolean null result");
       return respond + ",\"handle\":" + std::to_string(h) + "}";
     }
@@ -378,7 +416,8 @@ static std::string handle_request(const json::Value& req) {
       box.SetGap(0.0);
       // AddOptimal computes tight bounds; plain Add enlarges the box by the
       // shape tolerance (~1e-7), which broke exact bbox assertions.
-      BRepBndLib::AddOptimal(*get(h), box);
+      // From the surfaces, never from a mesh the shape may already carry.
+      BRepBndLib::AddOptimal(*get(h), box, Standard_False);
       if (box.IsVoid()) return err("empty bounds");
       Standard_Real x0, y0, z0, x1, y1, z1;
       box.Get(x0, y0, z0, x1, y1, z1);
@@ -499,12 +538,13 @@ static std::string handle_request(const json::Value& req) {
       // decode base64
       static const std::string tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
       std::string in = b->str, out;
-      int val = 0, bits = -8;
+      uint32_t val = 0;
+      int bits = -8;
       for (char c : in) {
         if (c == '=') break;
         size_t pos = tbl.find(c);
         if (pos == std::string::npos) continue;
-        val = (val << 6) | (int)pos;
+        val = (val << 6) | (uint32_t)pos;
         bits += 6;
         if (bits >= 0) {
           out += (char)((val >> bits) & 0xFF);
@@ -524,6 +564,8 @@ static std::string handle_request(const json::Value& req) {
     return err(f.GetMessageString() ? f.GetMessageString() : "Standard_Failure");
   } catch (const std::exception& e) {
     return err(e.what());
+  } catch (...) {
+    return err("unknown C++ exception");
   }
 }
 

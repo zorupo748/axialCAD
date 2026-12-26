@@ -1,6 +1,10 @@
 # ADR 0002 — Kernel geométrico: migración progresiva de Truck a Open CASCADE (OCCT)
 
 - Estado: **Aceptado** (aprobado por el propietario del proyecto, 2026-12-20).
+- Actualización 2026-12-26 (decisión del propietario): **OCCT es el núcleo definitivo
+  de la aplicación de escritorio** y el que se usa por defecto. Ver
+  [Paso definitivo a OCCT](#paso-definitivo-a-occt-2026-12-26); donde este documento
+  dice «durante la migración», manda esa sección.
 - Fecha: 2026-12-20.
 - Contexto: evaluación comparativa medida en `experimental/occt-evaluation`
   (`docs/occt-evaluation-report.md` en esa rama): OCCT 7.9.3 resultó técnicamente
@@ -61,6 +65,23 @@ sustituye por Truck sin informe visible.
   de revisión), reconstrucción de sólidos existentes desde recetas, MCP,
   compatibilidad web/WASM.
 
+## Paso definitivo a OCCT (2026-12-26)
+
+- **Escritorio: OCCT**, sin variables de entorno. **Web (WASM): Truck**, porque el
+  ayudante es un proceso nativo.
+- `AXIALCAD_KERNEL=truck` queda como opción explícita para diagnosticar y comparar.
+  Nunca se activa sola: si el ayudante falta o falla, la operación 3D devuelve un error
+  que lo dice, el dibujo queda intacto y la siguiente operación lo intenta de nuevo.
+- El ayudante se busca en `AXIALCAD_OCCT_HELPER`, junto al ejecutable
+  (`../libexec/axialcad/occt/`), en el árbol de desarrollo y en `PATH`. Los paquetes de
+  Linux lo incluyen con sus bibliotecas y licencias.
+- Una petición que no termina en 120 s (`AXIALCAD_OCCT_TIMEOUT`) mata al ayudante y
+  devuelve un error, en vez de congelar la aplicación.
+- Un resultado que OCCT marca como inválido o sin volumen se rechaza, no se guarda.
+- `cargo xtask test` compila el ayudante si hace falta. Sin OCCT instalado prueba con
+  Truck y lo avisa; en GitHub (`AXIALCAD_REQUIRE_OCCT=1`) es un fallo.
+- Pendiente: paquetes de Windows y macOS con OCCT.
+
 ## Licencias y distribución
 
 - Código axialCAD: MIT/Apache-2.0 (sin cambios).
@@ -76,8 +97,7 @@ sustituye por Truck sin informe visible.
 ## Consecuencias
 
 - Nueva dependencia de build: OCCT 7.9.3 (headers + libs) para compilar el
-  ayudante; el resto del workspace Rust no la necesita ( Truck sigue compliando
-  sin OCCT).
-- `cargo xtask ci` debe seguir pasando sin OCCT instalado (tests del backend
-  OCCT se saltan con mensaje claro si el ayudante no está disponible).
+  ayudante; el resto del workspace Rust compila sin ella.
+- `cargo xtask ci` debe seguir pasando sin OCCT instalado (las pruebas
+  corren entonces con Truck, con un aviso visible).
 - El binario del ayudante no se commitea; se compila con `geom/occt-helper/build.sh`.

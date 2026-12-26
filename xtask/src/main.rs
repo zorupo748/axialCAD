@@ -156,10 +156,37 @@ fn has_nextest() -> bool {
     c.status().is_ok_and(|s| s.success())
 }
 
+/// The solid kernel the tests run on: the OCCT helper named by `AXIALCAD_OCCT_HELPER`, the one
+/// already built in the checkout, or one built now. Without OCCT on this machine the tests run on
+/// Truck, which says so loudly, and `AXIALCAD_REQUIRE_OCCT=1` (CI) makes it an error.
+fn test_kernel() -> Result<Option<(&'static str, &'static str)>, String> {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if set("AXIALCAD_KERNEL") || set("AXIALCAD_OCCT_HELPER") {
+        return Ok(None);
+    }
+    let dir = root().join("geom/occt-helper");
+    let modified = |name: &str| std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok();
+    let helper = modified("occt-helper");
+    if helper.is_some() && helper >= modified("occt_helper.cpp") {
+        return Ok(None);
+    }
+    let mut c = Command::new("bash");
+    c.arg(dir.join("build.sh"));
+    let Err(e) = run(c, "geom/occt-helper/build.sh") else { return Ok(None) };
+    if helper.is_some() || set("AXIALCAD_REQUIRE_OCCT") {
+        return Err(format!("the OCCT helper could not be built: {e}"));
+    }
+    eprintln!("\n!!! OCCT is not installed (set OCCT_ROOT, see geom/occt-helper/README.md): {e}");
+    eprintln!("!!! The solid tests run on Truck, NOT on the kernel the desktop app uses.\n");
+    Ok(Some(("AXIALCAD_KERNEL", "truck")))
+}
+
 /// Unit and integration tests (examples are not built) with nextest, or `cargo test` when
 /// nextest is missing, then the doctests, which nextest does not run.
 fn cmd_test() -> Result<(), String> {
+    let kernel = test_kernel()?;
     let mut c = cargo();
+    c.envs(kernel);
     if has_nextest() {
         c.args(["nextest", "run", "--workspace", "--lib", "--bins", "--tests"]);
         run(c, "cargo nextest run --workspace --lib --bins --tests")?;
@@ -169,6 +196,7 @@ fn cmd_test() -> Result<(), String> {
         run(c, "cargo test --workspace --lib --bins --tests")?;
     }
     let mut c = cargo();
+    c.envs(kernel);
     c.args(["test", "--workspace", "--doc"]);
     run(c, "cargo test --workspace --doc")
 }

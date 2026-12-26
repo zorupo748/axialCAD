@@ -148,7 +148,7 @@ impl KernelBackend for TruckBackend {
         let mesh = self.get(handle)?.triangulate(deflection)?;
         let mut positions = Vec::with_capacity(mesh.positions.len());
         for p in &mesh.positions {
-            positions.push([p.x as f32, p.y as f32, p.z as f32]);
+            positions.push([p.x, p.y, p.z]);
         }
         let mut indices = Vec::with_capacity(mesh.triangles.len());
         for t in &mesh.triangles {

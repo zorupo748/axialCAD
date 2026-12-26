@@ -1,15 +1,15 @@
 //! Backend-independent geometric kernel interface.
 //!
-//! All solid-kernel access goes through [`KernelBackend`]. Two backends
-//! exist during the migration (see `docs/adr/0002-occt-kernel.md`):
+//! All solid-kernel access goes through [`KernelBackend`]
+//! (see `docs/adr/0002-occt-kernel.md`):
 //!
-//! - [`TruckBackend`] — wraps the existing [`crate::BrepSolid`] (Truck kernel,
-//!   reference and fallback during the migration).
 //! - [`ipc::OcctProcessBackend`] — client of the isolated OCCT helper process
-//!   (`geom/occt-helper/`), native targets only, zero `unsafe`.
+//!   (`geom/occt-helper/`), native targets only, zero `unsafe`. The kernel of
+//!   every desktop build.
+//! - [`TruckBackend`] — wraps [`crate::BrepSolid`] (Truck kernel): the web
+//!   build, and the desktop only when `AXIALCAD_KERNEL=truck` asks for it.
 //!
-//! Selection happens at the call site (environment `AXIALCAD_KERNEL`, default
-//! `truck`). **Never silently substitute a failed OCCT operation with Truck**:
+//! [`crate::kernel`] selects the backend. **Never silently substitute a failed OCCT operation with Truck**:
 //! backend errors are returned to the caller and logged.
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,8 +54,9 @@ pub struct KernelCounts {
 /// Tessellated mesh for visualization and export.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KernelMesh {
-    /// Vertex positions (f32, rendering precision).
-    pub positions: Vec<[f32; 3]>,
+    /// Vertex positions, in drawing units and full precision: solids can sit
+    /// at survey coordinates, where `f32` steps are wider than their details.
+    pub positions: Vec<[f64; 3]>,
     /// Triangle indices into `positions`.
     pub indices: Vec<[u32; 3]>,
 }
@@ -73,10 +74,7 @@ impl KernelMesh {
             let a = self.positions[tri[0] as usize];
             let b = self.positions[tri[1] as usize];
             let c = self.positions[tri[2] as usize];
-            vol += (a[0] as f64 * (b[1] as f64 * c[2] as f64 - b[2] as f64 * c[1] as f64)
-                - a[1] as f64 * (b[0] as f64 * c[2] as f64 - b[2] as f64 * c[0] as f64)
-                + a[2] as f64 * (b[0] as f64 * c[1] as f64 - b[1] as f64 * c[0] as f64))
-                / 6.0;
+            vol += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0;
         }
         vol
     }
