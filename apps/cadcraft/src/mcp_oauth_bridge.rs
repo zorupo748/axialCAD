@@ -1085,7 +1085,15 @@ mod tests {
     }
 
     fn test_system_python() -> PathBuf {
-        ["/usr/bin/python3", "/usr/bin/python", "/bin/python3"].into_iter().map(PathBuf::from).find(|p| p.is_file()).unwrap()
+        // The BSDs install it in /usr/local, at times under its versioned name only.
+        let versioned = (9..30).rev().map(|minor| format!("/usr/local/bin/python3.{minor}"));
+        ["/usr/bin/python3", "/usr/bin/python", "/bin/python3", "/usr/local/bin/python3"]
+            .into_iter()
+            .map(String::from)
+            .chain(versioned)
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+            .expect("python3")
     }
 
     #[cfg(unix)]
@@ -1101,7 +1109,7 @@ mod tests {
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&site, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(root.join("pyvenv.cfg"), b"home = /usr/bin\n").unwrap();
+        std::fs::write(root.join("pyvenv.cfg"), format!("home = {}\n", test_system_python().parent().unwrap().display())).unwrap();
         std::fs::set_permissions(root.join("pyvenv.cfg"), std::fs::Permissions::from_mode(0o644)).unwrap();
         let py_link = bin.join("python");
         symlink(test_system_python(), &py_link).unwrap();
