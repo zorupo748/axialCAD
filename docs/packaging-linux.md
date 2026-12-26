@@ -61,6 +61,15 @@ cadcraft-<version>-linux-<arch>/
             └── ai.storyteller.cadcraft.xml
 ```
 
+### Núcleo de sólidos (Open CASCADE)
+
+Todos los formatos incluyen el ayudante de OCCT y las bibliotecas que usa, en `libexec/axialcad/occt/`. El instalador comprueba que arranca antes de tocar la instalación existente, y cada versión instalada conserva el suyo.
+
+- `package.sh` toma OCCT de `OCCT_ROOT` (por defecto `/usr`) y falla si no lo encuentra. `geom/occt-helper/build-occt.sh RUTA` compila OCCT 7.9.3, que es lo que hace GitHub en Ubuntu 22.04.
+- `--without-occt` empaqueta sin núcleo: los comandos de sólidos avisan entonces de que falta.
+- OCCT es LGPL 2.1 con excepción: sus licencias, el enlace a las fuentes y cómo sustituirlo están en esa misma carpeta.
+- El workflow de `release` heredado de la suite no compila OCCT todavía. Los paquetes de axialCAD salen de `build-linux-package.yml`.
+
 ### Arquitectura de Instalación Versionada
 La instalación en el prefijo del usuario (por defecto `~/.local/`) adopta una topología multiversión con punteros simbólicos atómicos:
 

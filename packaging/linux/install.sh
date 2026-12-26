@@ -1317,6 +1317,16 @@ if [[ "$SAME_BUILD_EXISTS" -eq 0 ]]; then
     ln -s axialcad-cli "$STAGE_DIR/bin/cadcraft-cli"
   fi
 
+  # The solid kernel (the OCCT helper and its libraries), which the program looks for next to its
+  # own binary: every version keeps the one it was built with.
+  if [[ -d "$SRC_DIR/libexec/axialcad" ]]; then
+    while read -r kernel_rel; do
+      kernel_mode=644
+      [[ -x "$SRC_DIR/$kernel_rel" ]] && kernel_mode=755
+      install -Dm "$kernel_mode" "$SRC_DIR/$kernel_rel" "$STAGE_DIR/$kernel_rel"
+    done < <(cd "$SRC_DIR" && find libexec/axialcad -type f)
+  fi
+
   if [[ -d "$SRC_DIR/share/doc/cadcraft" ]]; then
     mkdir -p "$STAGE_DIR/share/doc/cadcraft"
     (cd "$SRC_DIR" && find share/doc/cadcraft -type f) | while read -r doc_rel; do
@@ -1355,6 +1365,13 @@ EOF
     fi
   fi
 
+  STAGED_KERNEL="$STAGE_DIR/libexec/axialcad/occt/occt-helper"
+  if [[ -f "$STAGED_KERNEL" ]] && ! run_with_timeout 10 "$STAGED_KERNEL" </dev/null >/dev/null 2>&1; then
+    echo "error: mandatory smoke test failed: the 3D solid kernel '$STAGED_KERNEL' does not start." >&2
+    echo "Aborting installation before modifying existing active installation." >&2
+    exit 1
+  fi
+
   # Generate individual build manifest inventory
   {
     echo "# axialCAD build inventory: $BUILD_ID"
@@ -1363,6 +1380,11 @@ EOF
       echo "$(compute_sha256 "$STAGE_DIR/bin/axialcad-cli")  bin/axialcad-cli"
     fi
     echo "$(compute_sha256 "$STAGE_DIR/version.env")  version.env"
+    if [[ -d "$STAGE_DIR/libexec" ]]; then
+      while read -r kernel_rel; do
+        echo "$(compute_sha256 "$STAGE_DIR/$kernel_rel")  $kernel_rel"
+      done < <(cd "$STAGE_DIR" && find libexec -type f)
+    fi
     if [[ -d "$STAGE_DIR/share/doc/cadcraft" ]]; then
       while read -r df; do
         echo "$(compute_sha256 "$STAGE_DIR/$df")  $df"

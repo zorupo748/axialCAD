@@ -65,6 +65,11 @@ EOF
   chmod 755 "$pkg_dir/bin/axialcad-cli"
   ln -sf "axialcad-cli" "$pkg_dir/bin/cadcraft-cli"
 
+  mkdir -p "$pkg_dir/libexec/axialcad/occt/lib"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$pkg_dir/libexec/axialcad/occt/occt-helper"
+  chmod 755 "$pkg_dir/libexec/axialcad/occt/occt-helper"
+  echo "mock kernel $version" > "$pkg_dir/libexec/axialcad/occt/lib/libTKernel.so.7.9"
+
   cp "$INSTALL_SRC" "$pkg_dir/install.sh"
   cp "$UNINSTALL_SRC" "$pkg_dir/uninstall.sh"
   cp "$DESKTOP_SRC" "$pkg_dir/share/applications/ai.storyteller.cadcraft.desktop"
@@ -1236,6 +1241,21 @@ RET_SPACE_INST=0
 (cd "$PKG_V1" && ./install.sh --prefix "$SPACE_PREFIX" -y) >/dev/null 2>&1 || RET_SPACE_INST=$?
 assert_eq "0" "$RET_SPACE_INST" "Instalación en prefijo con espacios completada con éxito"
 assert_eq "v1_content" "$("$SPACE_PREFIX/bin/axialcad")" "Invocación de binario en prefijo con espacios funciona"
+
+# 13. El núcleo de sólidos viaja con su versión y se desinstala con ella
+SPACE_BUILD="$SPACE_PREFIX/share/axialcad/$(readlink "$SPACE_PREFIX/share/axialcad/current")"
+assert_eq "yes" "$([[ -x "$SPACE_BUILD/libexec/axialcad/occt/occt-helper" ]] && echo yes)" "El ayudante de OCCT queda instalado y ejecutable junto a su versión"
+assert_file_exists "$SPACE_BUILD/libexec/axialcad/occt/lib/libTKernel.so.7.9" "Las bibliotecas de OCCT quedan instaladas con el ayudante"
+KERNEL_LISTED="$(grep -c 'libexec/axialcad/occt/' "$SPACE_PREFIX/share/axialcad/install-manifest.txt" || true)"
+assert_eq "2" "$KERNEL_LISTED" "El registro de instalación incluye el núcleo de sólidos"
+PKG_BAD_KERNEL="$TEST_BASE/pkg_bad_kernel"
+cp -R "$PKG_V1" "$PKG_BAD_KERNEL"
+printf '#!/usr/bin/env bash\nexit 127\n' > "$PKG_BAD_KERNEL/libexec/axialcad/occt/occt-helper"
+RET_BAD_KERNEL=0
+(cd "$PKG_BAD_KERNEL" && ./install.sh --prefix "$TEST_BASE/bad_kernel_prefix" -y) >/dev/null 2>&1 || RET_BAD_KERNEL=$?
+assert_eq "1" "$RET_BAD_KERNEL" "Instalador aborta si el núcleo de sólidos no arranca"
+"$SPACE_PREFIX/share/axialcad/uninstall.sh" --prefix "$SPACE_PREFIX" -y >/dev/null 2>&1 || true
+assert_file_not_exists "$SPACE_BUILD" "La desinstalación retira la versión con su núcleo de sólidos"
 
 SPACE_BROKEN_PREFIX="$TEST_BASE/prefix with spaces broken"
 mkdir -p "$SPACE_BROKEN_PREFIX/bin"

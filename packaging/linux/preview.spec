@@ -22,6 +22,9 @@ Recommends:     mesa-vulkan-drivers
 Recommends:     xdg-desktop-portal
 %global debug_package %{nil}
 %global _build_id_links none
+# OCCT travels inside the package, for its helper alone.
+%global __requires_exclude ^libTK
+%global __provides_exclude ^libTK
 
 %description
 axialCAD Preview opens, edits and saves DXF and DWG drawings.

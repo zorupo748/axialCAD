@@ -148,7 +148,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
+            cmake g++ pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
             libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev \
             mesa-vulkan-drivers libgl1-mesa-dev desktop-file-utils zsync
 
@@ -157,8 +157,26 @@ jobs:
           rustup update stable
           rustup default stable
 
+      - name: Restore the OCCT build
+        id: occt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target-occt
+          key: occt-ubuntu-22.04-${{ hashFiles('geom/occt-helper/build-occt.sh') }}
+
+      - name: Build OCCT
+        run: geom/occt-helper/build-occt.sh "$GITHUB_WORKSPACE/target-occt"
+
+      - name: Save the OCCT build
+        if: steps.occt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target-occt
+          key: ${{ steps.occt-cache.outputs.cache-primary-key }}
+
       - name: Build and Package Linux artifacts
         env:
+          OCCT_ROOT: ${{ github.workspace }}/target-occt
           DIST: ${{ github.workspace }}/dist/release
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           RAW_FORMATS: ${{ inputs.formats || 'tar appimage' }}
@@ -217,8 +235,17 @@ jobs:
           bin_dir = os.environ["BIN_DIR"]
           max_tuple = (2, 35, 0)
 
-          for name in ["cadcraft", "cadcraft-cli"]:
-              binary = os.path.join(bin_dir, name)
+          occt = os.path.join(os.environ["CARGO_TARGET_DIR"], "linux-package/root/usr/libexec/axialcad/occt")
+          binaries = [os.path.join(bin_dir, name) for name in ("cadcraft", "cadcraft-cli")]
+          binaries.append(os.path.join(occt, "occt-helper"))
+          libraries = sorted(os.listdir(os.path.join(occt, "lib")))
+          if not libraries:
+              print("error: the package has no OCCT libraries", file=sys.stderr)
+              sys.exit(1)
+          binaries += [os.path.join(occt, "lib", name) for name in libraries]
+
+          for binary in binaries:
+              name = os.path.basename(binary)
               res = subprocess.run(["readelf", "--wide", "-V", binary], capture_output=True, text=True)
               if res.returncode != 0:
                   print(f"error: readelf -V failed on {name}: {res.stderr}", file=sys.stderr)
@@ -291,6 +318,8 @@ jobs:
             # Check mandatory application components
             grep -E '/bin/cadcraft$' "$DIST/tar-files.txt" || { echo "error: cadcraft missing in tar" >&2; exit 1; }
             grep -E '/bin/cadcraft-cli$' "$DIST/tar-files.txt" || { echo "error: cadcraft-cli missing in tar" >&2; exit 1; }
+            grep -E '/libexec/axialcad/occt/occt-helper$' "$DIST/tar-files.txt" || { echo "error: the OCCT helper is missing in tar" >&2; exit 1; }
+            grep -E '/libexec/axialcad/occt/LICENSE-OCCT\.txt$' "$DIST/tar-files.txt" || { echo "error: the OCCT licence is missing in tar" >&2; exit 1; }
             grep -E '/install\.sh$' "$DIST/tar-files.txt" || { echo "error: install.sh missing in tar" >&2; exit 1; }
             grep -E '/uninstall\.sh$' "$DIST/tar-files.txt" || { echo "error: uninstall.sh missing in tar" >&2; exit 1; }
             grep -E '/version\.env$' "$DIST/tar-files.txt" || { echo "error: version.env missing in tar" >&2; exit 1; }

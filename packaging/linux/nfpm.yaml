@@ -36,6 +36,7 @@ overrides:
     depends:
       - libc6 (>= 2.35)
       - libgcc-s1
+      - libstdc++6
       - libxkbcommon0
       - libvulkan1 | libegl1
     recommends:
@@ -53,6 +54,7 @@ overrides:
     provides:
       - cadcraft
     depends:
+      - libstdc++
       - libxkbcommon
       - (vulkan-loader or libglvnd-egl)
     recommends:
@@ -77,6 +79,9 @@ contents:
   - src: axialcad-cli
     dst: /usr/bin/cadcraft-cli
     type: symlink
+  - src: ${STAGE}/usr/libexec/
+    dst: /usr/libexec/
+    type: tree
   - src: ${STAGE}/usr/share/
     dst: /usr/share/
     type: tree

@@ -7,7 +7,12 @@
 #   $DIST/cadcraft-<version>-linux-<arch>.rpm       Fedora, openSUSE, RHEL, ...
 #   $DIST/cadcraft-<version>-linux-<arch>.tar.gz    plain FHS-style tree (bin/, share/)
 #
-# Usage: packaging/linux/package.sh [--skip-build] [--formats "appimage deb rpm tar"]
+# Usage: packaging/linux/package.sh [--skip-build] [--without-occt] [--formats "appimage deb rpm tar"]
+#
+# Every package carries the solid kernel: the OCCT helper process and the OCCT libraries it loads,
+# in libexec/axialcad/occt. OCCT_ROOT is the OCCT to take them from (default /usr); build one with
+# geom/occt-helper/build-occt.sh where the distro has none or an old one. --without-occt leaves the
+# kernel out: 3D solids then report that it is missing.
 #
 # Needs: cargo; nfpm for deb/rpm (https://nfpm.goreleaser.com); appimagetool for the AppImage
 # (downloaded into $CARGO_TARGET_DIR if missing). Build on an old distro (CI: Ubuntu 22.04,
@@ -20,12 +25,14 @@ HERE="$ROOT/packaging/linux"
 APP_ID=ai.storyteller.cadcraft
 
 SKIP_BUILD=0
+WITH_OCCT=1
 FORMATS="appimage deb rpm tar"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
+    --without-occt) WITH_OCCT=0; shift ;;
     --formats) FORMATS="$2"; shift 2 ;;
-    -h | --help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -56,12 +63,77 @@ WORK="$CARGO_TARGET_DIR/linux-package"
 STAGE="$WORK/root"
 rm -rf "$WORK"
 
+# Copy the OCCT libraries the helper in directory $1 needs, and those they need, into $1/lib (under
+# the names the loader asks for), and set OCCT_VERSION.
+copy_occt_libraries() {
+  local dir="$1" libdir="" cand name found=1
+  for cand in "$OCCT_ROOT/lib" "$OCCT_ROOT/lib64" "$OCCT_ROOT/lib/$(uname -m)-linux-gnu"; do
+    if [[ -e "$cand/libTKernel.so" ]]; then libdir="$cand"; break; fi
+  done
+  [[ -n "$libdir" ]] || { echo "error: no OCCT libraries under $OCCT_ROOT" >&2; return 1; }
+  while [[ "$found" = 1 ]]; do
+    found=0
+    while read -r name; do
+      if [[ ! -e "$dir/lib/$name" ]]; then
+        install -m755 "$(readlink -f "$libdir/$name")" "$dir/lib/$name"
+        strip --strip-unneeded "$dir/lib/$name"
+        found=1
+      fi
+    done < <(find "$dir" -type f \( -name occt-helper -o -name '*.so.*' \) -exec readelf -d {} + | sed -n 's/.*(NEEDED).*\[\(libTK[^]]*\)\].*/\1/p' | sort -u)
+  done
+  OCCT_VERSION="$(basename "$(readlink -f "$libdir/libTKernel.so")")"
+  OCCT_VERSION="${OCCT_VERSION#libTKernel.so.}"
+  return
+}
+
 # ---- stage an FHS tree (shared by every format) -------------------------------------------------
 install -Dm755 "$BIN/cadcraft" "$STAGE/usr/bin/axialcad"
 install -Dm755 "$BIN/cadcraft-cli" "$STAGE/usr/bin/axialcad-cli"
 ln -s axialcad "$STAGE/usr/bin/cadcraft"
 ln -s axialcad-cli "$STAGE/usr/bin/cadcraft-cli"
 "${CROSS_COMPILE:-}strip" "$STAGE/usr/bin/axialcad" "$STAGE/usr/bin/axialcad-cli" 2>/dev/null || true
+
+# The solid kernel. The helper finds its libraries in lib/ beside it, so replacing them there is
+# enough to run a modified OCCT (LGPL).
+if [[ "$WITH_OCCT" = 1 ]]; then
+  if [[ -n "${CROSS_TARGET:-}" ]]; then
+    echo "error: a cross build can't include OCCT; pass --without-occt" >&2
+    exit 1
+  fi
+  OCCT_ROOT="${OCCT_ROOT:-/usr}"
+  export OCCT_ROOT
+  OCCT_DIR="$STAGE/usr/libexec/axialcad/occt"
+  mkdir -p "$OCCT_DIR/lib"
+  # shellcheck disable=SC2016 # $ORIGIN is for the dynamic loader
+  OCCT_RPATH='$ORIGIN/lib' "$ROOT/geom/occt-helper/build.sh" "$OCCT_DIR/occt-helper"
+  strip "$OCCT_DIR/occt-helper"
+  copy_occt_libraries "$OCCT_DIR"
+  install -m644 "$ROOT/geom/occt-helper/LICENSE-OCCT.txt" "$ROOT/geom/occt-helper/OCCT-LGPL-EXCEPTION.txt" "$OCCT_DIR/"
+  cat >"$OCCT_DIR/README.txt" <<EOF
+axialCAD computes 3D solids with Open CASCADE Technology $OCCT_VERSION (https://dev.opencascade.org),
+used unmodified under the GNU LGPL 2.1 with the Open CASCADE exception (see the two licence files).
+
+Sources of this version: https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/V${OCCT_VERSION//./_}.tar.gz
+Build script and helper: https://github.com/zorupo748/axialCAD/tree/main/geom/occt-helper
+
+To run your own build of OCCT, replace the libraries in lib/ (same version), or point
+AXIALCAD_OCCT_HELPER at a helper you built.
+EOF
+  # It must start with nothing but what is packaged here and the C and C++ runtimes: a library
+  # found elsewhere on this machine would be missing on the user's.
+  LINKED="$(env -u LD_LIBRARY_PATH ldd "$OCCT_DIR/occt-helper")"
+  OUTSIDE="$(grep -v -e "=> $OCCT_DIR/" <<<"$LINKED" \
+    | grep -vE '^[[:space:]]*(linux-vdso|/lib[^ ]*/ld-linux|lib(c|m|dl|rt|pthread|stdc\+\+|gcc_s)\.so)' || true)"
+  if [[ -n "$OUTSIDE" ]]; then
+    echo "error: the OCCT helper needs libraries that are not packaged:" >&2
+    echo "$OUTSIDE" >&2
+    exit 1
+  fi
+  env -u LD_LIBRARY_PATH "$OCCT_DIR/occt-helper" </dev/null
+else
+  warn "packaging without the OCCT solid kernel (--without-occt): 3D solids will not work"
+fi
+
 install -Dm644 "$HERE/$APP_ID.desktop" "$STAGE/usr/share/applications/$APP_ID.desktop"
 install -Dm644 "$HERE/$APP_ID.mime.xml" "$STAGE/usr/share/mime/packages/$APP_ID.xml"
 mkdir -p "$STAGE/usr/share/metainfo"
@@ -112,6 +184,7 @@ INSTALLATION (Per-User, No Root Required):
    - Icons: ~/.local/share/icons/hicolor/...
    - MIME / file associations: ~/.local/share/mime/packages/...
    - Documentation: ~/.local/share/doc/cadcraft/...
+   - Solid kernel (Open CASCADE, LGPL): libexec/axialcad/occt inside each installed version
 
    Custom prefix (optional):
      ./install.sh --prefix /path/to/custom/prefix

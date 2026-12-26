@@ -22,6 +22,8 @@ version="$(awk -F\" '/^CADCRAFT_VERSION=/{print $2}' "$input/version.env")"
 id=org.axialcad.Preview
 install -Dm755 "$input/bin/axialcad" "$stage/usr/libexec/axialcad-preview/axialcad"
 install -Dm755 "$input/bin/axialcad-cli" "$stage/usr/libexec/axialcad-preview/axialcad-cli"
+[[ -x "$input/libexec/axialcad/occt/occt-helper" ]]
+cp -R "$input/libexec/axialcad/occt" "$stage/usr/libexec/axialcad-preview/occt"
 install -Dm755 "$here/axialcad-preview" "$stage/usr/bin/axialcad-preview"
 install -Dm644 "$here/$id.desktop" "$stage/usr/share/applications/$id.desktop"
 mkdir -p "$stage/usr/share/metainfo" "$stage/usr/share/doc/axialcad-preview"

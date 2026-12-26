@@ -28,3 +28,12 @@ jobs:
         pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
         libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
         libgl1-mesa-dev
+      # The solid kernel of the desktop app: the pinned OCCT release, then its helper process. The
+      # tests must run on it (never on Truck) here.
+      setup-command: |
+        geom/occt-helper/build-occt.sh "$GITHUB_WORKSPACE/target-occt"
+        OCCT_ROOT="$GITHUB_WORKSPACE/target-occt" geom/occt-helper/build.sh
+        echo AXIALCAD_REQUIRE_OCCT=1 >> "$GITHUB_ENV"
+      cache-paths: target-occt
+      cache-key: occt-ubuntu-24.04
+      cache-key-files: geom/occt-helper/build-occt.sh
