@@ -10,7 +10,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -47,9 +47,31 @@ pub struct GatewayConfig {
     pub session_timeout: Duration,
 }
 
+/// How long a session's process may take to answer. It gives up on the app itself after 90 s, so
+/// this only ends a session whose process is stuck.
+const CHILD_REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 150 });
+
+/// Read the lines of `stdout` on a thread, which ends with the child or when nobody listens.
+fn read_lines(stdout: ChildStdout) -> std::io::Result<mpsc::Receiver<std::io::Result<String>>> {
+    let (send, lines) = mpsc::channel();
+    std::thread::Builder::new().name("mcp-session-reader".into()).spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            let read = stdout.read_line(&mut line);
+            let last = !matches!(read, Ok(n) if n > 0);
+            if matches!(read, Ok(0)) || send.send(read.map(|_| line)).is_err() || last {
+                return;
+            }
+        }
+    })?;
+    Ok(lines)
+}
+
 struct SessionProcess {
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    /// The lines the child writes, read on a thread of their own so that waiting has a limit.
+    lines: mpsc::Receiver<std::io::Result<String>>,
     process: Child,
 }
 
@@ -73,7 +95,18 @@ impl SessionChild {
 
     fn read_line(&mut self, buf: &mut String) -> std::io::Result<usize> {
         match self {
-            Self::Process(p) => p.stdout.read_line(buf),
+            Self::Process(p) => match p.lines.recv_timeout(CHILD_REPLY_TIMEOUT) {
+                Ok(line) => {
+                    let line = line?;
+                    buf.push_str(&line);
+                    Ok(line.len())
+                }
+                // The reader is gone: end of the output.
+                Err(mpsc::RecvTimeoutError::Disconnected) => Ok(0),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no reply in {} s", CHILD_REPLY_TIMEOUT.as_secs())))
+                }
+            },
             #[cfg(test)]
             Self::Dummy => {
                 buf.push_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
@@ -739,9 +772,9 @@ fn handle_post(mut stream: TcpStream, req: ParsedRequest, config: GatewayConfig,
             }
         };
 
-        let child_stdout = match child_proc.stdout.take() {
-            Some(s) => BufReader::new(s),
-            None => {
+        let lines = match child_proc.stdout.take().map(read_lines) {
+            Some(Ok(lines)) => lines,
+            _ => {
                 let _ = child_proc.kill();
                 let body = json!({"error": "cannot open child stdout"}).to_string();
                 write_http_response(&mut stream, 502, "Bad Gateway", &[], body.as_bytes());
@@ -749,8 +782,7 @@ fn handle_post(mut stream: TcpStream, req: ParsedRequest, config: GatewayConfig,
             }
         };
 
-        let session_child =
-            Arc::new(Mutex::new(SessionChild::Process(SessionProcess { stdin: child_stdin, stdout: child_stdout, process: child_proc })));
+        let session_child = Arc::new(Mutex::new(SessionChild::Process(SessionProcess { stdin: child_stdin, lines, process: child_proc })));
 
         // Send initialize to child
         let mut reply_line = String::new();
@@ -949,6 +981,26 @@ pub use native::NativeGateway;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_child_ends_the_wait() {
+        let start = |script: &str| {
+            let mut process = Command::new("sh").arg("-c").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("sh");
+            let (stdin, stdout) = (process.stdin.take().expect("stdin"), process.stdout.take().expect("stdout"));
+            SessionChild::Process(SessionProcess { stdin, lines: read_lines(stdout).expect("thread"), process })
+        };
+        let mut child = start("echo one; exec sleep 30");
+        let mut line = String::new();
+        assert_eq!(child.read_line(&mut line).expect("first line"), 4);
+        assert_eq!(line, "one\n");
+        let e = child.read_line(&mut line).expect_err("nothing more to read");
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        child.terminate();
+        let mut child = start("exit 0");
+        assert_eq!(child.read_line(&mut line).expect("end of output"), 0);
+        child.terminate();
+    }
 
     #[test]
     fn parse_session_timeout_valid_boundaries() {
