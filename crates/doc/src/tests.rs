@@ -751,3 +751,31 @@ fn spline_grips3_keep_the_real_elevations_of_control_and_fit_points() {
     let kind = EntityKind::Spline(cadcraft_geom::Spline::from_control(vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 5.0), Vec2::new(20.0, 0.0)], 2));
     assert!(kind.grips3().iter().all(|p| p.z == 0.0));
 }
+
+#[test]
+fn handles_never_collide_after_hostile_handseed() {
+    let mut d = Drawing::new_imperial();
+    // Simulate a hostile file: an entity numbered FFFFFFFFFFFFFFFF pushes the seed to
+    // u64::MAX (bump_handseed saturates). Allocating from there used to hand out the same
+    // in-use handle over and over, and EntityStore::push silently replaced the existing
+    // entity with each new one — silent data loss.
+    d.model.push(Entity { handle: Handle(u64::MAX), common: Common::default(), kind: line((0.0, 0.0), (1.0, 1.0)) });
+    d.bump_handseed(Handle(u64::MAX));
+    assert_eq!(d.handseed, u64::MAX);
+
+    // Several allocations before any push must still be distinct and never the top slot.
+    let a = d.new_handle();
+    let b = d.new_handle();
+    let c = d.new_handle();
+    assert!(a != b && b != c && a != c, "allocated handles must be distinct: {a:?} {b:?} {c:?}");
+    assert!(a.0 != u64::MAX && b.0 != u64::MAX && c.0 != u64::MAX, "the top slot is never handed out");
+
+    // Adding entities must not replace the pre-existing one (or each other).
+    let before = d.model.len();
+    let h1 = d.add(&Space::Model, Common::default(), line((2.0, 2.0), (3.0, 3.0))).unwrap();
+    let h2 = d.add(&Space::Model, Common::default(), line((4.0, 4.0), (5.0, 5.0))).unwrap();
+    assert_ne!(h1, h2);
+    assert_eq!(d.model.len(), before + 2, "no entity may be replaced");
+    assert!(d.model.contains(Handle(u64::MAX)), "the pre-existing entity must survive");
+    assert!(d.model.get(h1).is_some() && d.model.get(h2).is_some());
+}

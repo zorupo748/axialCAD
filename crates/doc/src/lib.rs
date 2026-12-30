@@ -350,10 +350,33 @@ impl Drawing {
     }
 
     /// Allocate a fresh handle.
+    ///
+    /// Never returns a handle already used by any entity in the drawing (model space, a paper
+    /// space or a block definition). Normally `handseed` sits above every handle in use, so the
+    /// candidate is free; the check matters when a hostile file desyncs the seed (e.g.
+    /// `$HANDSEED = FFFFFFFFFFFFFFFF` or an entity numbered `FFFFFFFFFFFFFFFF`, which
+    /// [`Drawing::bump_handseed`] saturates to `u64::MAX`): handing out an in-use handle would
+    /// make `EntityStore::push` silently replace the existing entity with the new one.
     pub fn new_handle(&mut self) -> Handle {
-        let h = Handle(self.handseed);
-        self.handseed = self.handseed.saturating_add(1);
-        h
+        loop {
+            let h = Handle(self.handseed);
+            self.handseed = self.handseed.saturating_add(1);
+            if h.0 == u64::MAX {
+                // The top slot is never handed out: the seed saturates there, and two
+                // allocations before a push would both get it. Restart the search from the
+                // conventional base instead. Terminates for any realizable drawing (a file
+                // holds far fewer entities than there are handles below the top slot).
+                self.handseed = 0x100;
+                continue;
+            }
+            if !self.handle_in_use(h) {
+                return h;
+            }
+        }
+    }
+    /// Whether any entity in the drawing already uses `h`.
+    fn handle_in_use(&self, h: Handle) -> bool {
+        self.model.contains(h) || self.layouts.iter().any(|l| l.entities.contains(h)) || self.blocks.values().any(|b| b.entities.contains(h))
     }
     /// Make sure future handles don't collide with `h` (after loading a file).
     pub fn bump_handseed(&mut self, h: Handle) {

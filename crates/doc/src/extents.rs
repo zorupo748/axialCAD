@@ -212,34 +212,22 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
         }
         EntityKind::Circle(c) if !e.common.extrusion.near(Vec3::Z, 1e-6) => {
             let b3 = circle_bounds3(c.center, c.radius, e.common.extrusion);
-            Bounds2::new(b3.min.xy(), b3.max.xy())
+            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
         }
         EntityKind::Arc(a) if !e.common.extrusion.near(Vec3::Z, 1e-6) => {
             let b3 = arc_bounds3(a.center, a.radius, a.start, a.end, e.common.extrusion);
-            Bounds2::new(b3.min.xy(), b3.max.xy())
+            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
         }
         EntityKind::LwPolyline(p) if !e.common.extrusion.near(Vec3::Z, 1e-6) => {
             let b3 = lwpolyline_bounds3(p, e.common.extrusion);
             if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
         }
-        EntityKind::Circle(c) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
-            let b3 = circle_bounds3(c.center, c.radius, e.common.extrusion);
-            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
-        }
-        EntityKind::Arc(a) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
-            let b3 = arc_bounds3(a.center, a.radius, a.start, a.end, e.common.extrusion);
-            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
-        }
-        EntityKind::Ellipse(el) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) || el.center.z.abs() > 1e-6 || el.major.z.abs() > 1e-6 => {
+        EntityKind::Ellipse(el) if !e.common.extrusion.near(Vec3::Z, 1e-6) || el.center.z.abs() > 1e-6 || el.major.z.abs() > 1e-6 => {
             let b3 = ellipse_bounds3(el, e.common.extrusion);
             if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
         }
-        EntityKind::Spline(s) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
+        EntityKind::Spline(s) if !e.common.extrusion.near(Vec3::Z, 1e-6) => {
             let b3 = spline_bounds3(s, e.common.extrusion);
-            if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
-        }
-        EntityKind::LwPolyline(p) if !e.common.extrusion.near(cadcraft_geom::Vec3::Z, 1e-6) => {
-            let b3 = lwpolyline_bounds3(p, e.common.extrusion);
             if b3.is_empty() { Bounds2::EMPTY } else { Bounds2::new(b3.min.xy(), b3.max.xy()) }
         }
         EntityKind::LwPolyline(p) => lwpolyline_bounds(p),
@@ -678,5 +666,26 @@ mod tests {
         assert!((b3.max.y - 10.0).abs() < 1e-9);
         assert!((b3.min.z - 3.0).abs() < 1e-9);
         assert!((b3.max.z - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn non_finite_arc_with_tilted_extrusion_keeps_empty_bounds() {
+        let d = Drawing::default();
+        // A hostile arc whose sample points are all non-finite: arc_bounds3 never adds a
+        // point and stays Bounds3::EMPTY (min = +inf, max = -inf). The 2D bounds must remain
+        // empty; feeding that box into Bounds2::new would normalize it into an infinite
+        // box, which breaks ZOOM Extents and the selection pre-filter.
+        let mut arc = Entity::new(
+            crate::Handle(1),
+            EntityKind::Arc(crate::Arc {
+                center: Vec3::new(f64::NAN, f64::NAN, f64::NAN),
+                radius: 2.0,
+                start: 0.0,
+                end: std::f64::consts::FRAC_PI_2,
+            }),
+        );
+        arc.common.extrusion = Vec3::X;
+        let b = entity_bounds(&d, &arc, 0);
+        assert!(b.is_empty(), "expected empty bounds, got {b:?}");
     }
 }
