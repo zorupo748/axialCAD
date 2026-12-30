@@ -241,6 +241,7 @@ _auth = OAuthProxy(
         "https://chatgpt.com/connector_platform_oauth_redirect",
         "https://chatgpt.com/connector/oauth/*",
         "https://www.perplexity.ai/rest/connections/oauth_callback",
+        "https://callback.mistral.ai/v1/integrations_auth/oauth2_callback",
     ],
 )
 
