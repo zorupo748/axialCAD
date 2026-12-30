@@ -397,9 +397,7 @@ fn run_massprop(s: &mut Session, p: &Value) -> Result<Value> {
     if rs.is_empty() {
         // Solid3d handles are not regions: point 3D users at query.metrics, which
         // reports volume, area and other solid metrics.
-        let has_solid = hs.iter().any(|h| {
-            s.doc().is_ok_and(|d| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Solid3d(_))))
-        });
+        let has_solid = hs.iter().any(|h| s.doc().is_ok_and(|d| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Solid3d(_)))));
         if has_solid {
             return Err(other("MASSPROP measures 2D regions. For 3D solids use query.metrics (volume, area, etc.)."));
         }
