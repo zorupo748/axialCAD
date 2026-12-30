@@ -30,8 +30,26 @@ if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 25
 echo "$SHA256  $WORK/occt.tar.gz" | "${sum[@]}" -c -
 tar -xzf "$WORK/occt.tar.gz" -C "$WORK"
 
+# GCC 16+ at -O3 miscompiles OCCT 7.9.x: IPA-CP clones the recursive
+# NCollection_UBTree::Select once per BRepClass3d selector and redirects the
+# recursive call of the point clone to the line clone, so classification reads
+# a curve from stale stack memory and the helper dies in Extrema_ExtCC::Perform
+# during booleans (OCCT issue #1637, GCC bug 127917). clang, GCC with -O2, and
+# OCCT master/8.0 (Select is iterative now) are unaffected. GCC still honors an
+# explicit -fno- option placed before -O3, so a plain CXX flag is enough.
+OCC_CXX_FLAGS=()
+OCC_CXX="${CXX:-c++}"
+if ! "$OCC_CXX" --version 2>/dev/null | head -1 | grep -qi clang; then
+  OCC_GCC_MAJOR="$("$OCC_CXX" -dumpfullversion 2>/dev/null | cut -d. -f1)"
+  if [[ "$OCC_GCC_MAJOR" =~ ^[0-9]+$ ]] && (( OCC_GCC_MAJOR >= 16 )); then
+    OCC_CXX_FLAGS+=("-fno-ipa-cp-clone")
+    echo "GCC $OCC_GCC_MAJOR detected: building OCCT with -fno-ipa-cp-clone (OCCT #1637 workaround)"
+  fi
+fi
+
 cmake -S "$WORK/OCCT-${TAG#V}" -B "$WORK/build" \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS="${OCC_CXX_FLAGS[*]}" \
   -DCMAKE_INSTALL_PREFIX="$PREFIX" \
   -DINSTALL_DIR="$PREFIX" \
   -DINSTALL_DIR_LAYOUT=Unix \

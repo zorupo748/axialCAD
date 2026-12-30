@@ -164,10 +164,21 @@ mod tests {
     #[test]
     fn contains_the_reviewed_eight_pack_catalog() {
         let rules = command_rules().unwrap();
-        assert_eq!(rules.len(), 417);
+        assert_eq!(rules.len(), 416);
         for (_, pack) in PACKS {
             assert!(rules.iter().any(|rule| rule.pack == *pack));
         }
+    }
+
+    #[test]
+    fn no_policy_command_accepts_a_file_path() {
+        // Security: the desktop MCP policy must not expose commands that take
+        // arbitrary file paths (stlout/export.stl included). STL export goes
+        // through the dedicated confined export_stl tool instead.
+        let rules = command_rules().unwrap();
+        assert!(rules.iter().all(|rule| !rule.params.iter().any(|p| p == "path")));
+        assert!(!allowed_with(true, true, "stlout"));
+        assert!(!allowed_with(true, true, "export.stl"));
     }
 
     #[test]

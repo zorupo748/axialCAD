@@ -6235,26 +6235,6 @@
     "access": "edit"
   },
   {
-    "command": "stlout",
-    "pack": "solid",
-    "params": [
-      "handles",
-      "handle",
-      "name",
-      "unit",
-      "tolerance_mm"
-    ],
-    "required": [
-      [
-        "handles"
-      ],
-      [
-        "handle"
-      ]
-    ],
-    "access": "edit"
-  },
-  {
     "command": "export.stl",
     "pack": "solid",
     "params": [

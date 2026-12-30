@@ -35,7 +35,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(SelectRun::new("intersect", "INTERSECT")))),
         CommandSpec::new("massprop", "Region/Mass Properties", run_massprop)
             .menu(&["Tools", "Inquiry", "Region/Mass Properties"])
-            .params("{handles?} (regions) → properties of each, plus `selfCheck` (found/analyzed/skipped with reasons, caps, implausible values)")
+            .params("{handles?} (2D regions only; for 3D solids use query.metrics) → properties of each, plus `selfCheck` (found/analyzed/skipped with reasons, caps, implausible values)")
             .noundo()
             .interactive(|_| Ok(Box::new(SelectRun::new("massprop", "MASSPROP")))),
     ]
@@ -395,6 +395,14 @@ fn run_massprop(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let rs = regions(s, &hs)?;
     if rs.is_empty() {
+        // Solid3d handles are not regions: point 3D users at query.metrics, which
+        // reports volume, area and other solid metrics.
+        let has_solid = hs.iter().any(|h| {
+            s.doc().is_ok_and(|d| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Solid3d(_))))
+        });
+        if has_solid {
+            return Err(other("MASSPROP measures 2D regions. For 3D solids use query.metrics (volume, area, etc.)."));
+        }
         return Err(other("Select one or more regions."));
     }
     let mut check = SelfCheck::new();

@@ -1567,7 +1567,7 @@ fn claim_operation(operations: &Mutex<HashSet<String>>, operation_id: Option<&st
     let nonce = operation_id
         .filter(|value| (16..=64).contains(&value.len()) && value.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_')));
     let Some(nonce) = nonce else {
-        return Err("Writes require a unique operationId (16–64 letters, digits, hyphens or underscores)");
+        return Err("Writes require a unique operationId of 16-64 ASCII letters, digits, hyphens or underscores (e.g. a long random string); short or missing IDs are rejected");
     };
     let mut seen = operations.lock().map_err(|_| "Operation history unavailable")?;
     if seen.len() >= 4096 || !seen.insert(nonce.to_owned()) {
