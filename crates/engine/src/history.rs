@@ -127,9 +127,15 @@ impl OperationHistory {
     /// read when the file opened). Sequence numbers continue after the largest imported one, so
     /// entries keep stable identifiers across save and reopen. A drawing from another program
     /// carries no records and gets an empty history — none is invented for it.
+    ///
+    /// A record with `seq == u64::MAX` is rejected: it would saturate `next_seq` and cause
+    /// subsequent entries to share sequence numbers.
     pub fn from_records(records: &[HistoryRecord]) -> Self {
         let mut h = OperationHistory::new();
         for r in records {
+            if r.seq == u64::MAX {
+                continue;
+            }
             h.entries.push(HistoryEntry {
                 seq: r.seq,
                 cmd: r.cmd.clone(),
@@ -164,8 +170,11 @@ impl OperationHistory {
 }
 
 /// Compute entity handles created, modified, or deleted between `before` and `after`.
+///
+/// Covers the model space, all layouts (by name), and all block definitions (by name).
 pub fn diff_affected_handles(before: &Drawing, after: &Drawing) -> Vec<Handle> {
     let mut affected = Vec::new();
+    // Model space entities.
     for ent_after in after.model.iter() {
         let h = ent_after.handle;
         match before.model.get(h) {
@@ -180,5 +189,216 @@ pub fn diff_affected_handles(before: &Drawing, after: &Drawing) -> Vec<Handle> {
             affected.push(h);
         }
     }
+    // Layouts, matched by name.
+    for layout_after in &after.layouts {
+        match before.layouts.iter().find(|l| l.name == layout_after.name) {
+            None => {
+                // A new layout: all its entity handles are new.
+                for ent in layout_after.entities.iter() {
+                    affected.push(ent.handle);
+                }
+            }
+            Some(layout_before) if layout_before != layout_after => {
+                // Layout changed: diff its entities.
+                for ent_after in layout_after.entities.iter() {
+                    let h = ent_after.handle;
+                    match layout_before.entities.get(h) {
+                        None => affected.push(h),
+                        Some(ent_before) if ent_before != ent_after => affected.push(h),
+                        Some(_) => {}
+                    }
+                }
+                for ent_before in layout_before.entities.iter() {
+                    let h = ent_before.handle;
+                    if layout_after.entities.get(h).is_none() {
+                        affected.push(h);
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for layout_before in &before.layouts {
+        if !after.layouts.iter().any(|l| l.name == layout_before.name) {
+            // A removed layout: all its entity handles are gone.
+            for ent in layout_before.entities.iter() {
+                affected.push(ent.handle);
+            }
+        }
+    }
+    // Block definitions, matched by name.
+    for (name, block_after) in &after.blocks {
+        match before.blocks.get(name) {
+            None => {
+                // A new block: all its entity handles are new.
+                for ent in block_after.entities.iter() {
+                    affected.push(ent.handle);
+                }
+            }
+            Some(block_before) if block_before != block_after => {
+                // Block changed: diff its entities.
+                for ent_after in block_after.entities.iter() {
+                    let h = ent_after.handle;
+                    match block_before.entities.get(h) {
+                        None => affected.push(h),
+                        Some(ent_before) if ent_before != ent_after => affected.push(h),
+                        Some(_) => {}
+                    }
+                }
+                for ent_before in block_before.entities.iter() {
+                    let h = ent_before.handle;
+                    if block_after.entities.get(h).is_none() {
+                        affected.push(h);
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for (name, block_before) in &before.blocks {
+        if !after.blocks.contains_key(name) {
+            // A removed block: all its entity handles are gone.
+            for ent in block_before.entities.iter() {
+                affected.push(ent.handle);
+            }
+        }
+    }
     affected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Layout, Line};
+    use cadcraft_geom::Vec3;
+
+    fn make_line_entity(handle: u64) -> Entity {
+        Entity::new(Handle(handle), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(1.0, 1.0, 0.0) }))
+    }
+
+    fn make_block(name: &str, handle: u64) -> Block {
+        let mut entities = cadcraft_doc::EntityStore::new();
+        entities.push(make_line_entity(handle));
+        Block {
+            name: name.into(),
+            annotative: false,
+            base: Vec3::new(0.0, 0.0, 0.0),
+            entities,
+            description: String::new(),
+            xref_overlay: false,
+            xref_status: cadcraft_doc::XrefStatus::NotLoaded,
+            anonymous: false,
+            xref_path: None,
+            explodable: true,
+            units: 0,
+            array: None,
+        }
+    }
+
+    #[test]
+    fn from_records_rejects_seq_u64_max() {
+        let records = vec![
+            HistoryRecord {
+                seq: 1,
+                cmd: "line".into(),
+                summary: "Line".into(),
+                affected: vec![],
+                undone: false,
+                ui_only: false,
+                failed: false,
+                details: None,
+            },
+            HistoryRecord {
+                seq: u64::MAX,
+                cmd: "evil".into(),
+                summary: "Evil".into(),
+                affected: vec![],
+                undone: false,
+                ui_only: false,
+                failed: false,
+                details: None,
+            },
+            HistoryRecord {
+                seq: 2,
+                cmd: "circle".into(),
+                summary: "Circle".into(),
+                affected: vec![],
+                undone: false,
+                ui_only: false,
+                failed: false,
+                details: None,
+            },
+        ];
+        let h = OperationHistory::from_records(&records);
+        // The u64::MAX record is rejected.
+        assert_eq!(h.entries().len(), 2);
+        assert_eq!(h.entries()[0].seq, 1);
+        assert_eq!(h.entries()[1].seq, 2);
+        // next_seq continues after the largest valid seq (2), so the next push gets seq 3.
+        let mut h = h;
+        let seq = h.push("test", "Test", vec![], false, false, None);
+        assert_eq!(seq, 3);
+    }
+
+    #[test]
+    fn diff_affected_handles_detects_layout_changes() {
+        let mut before = Drawing::default();
+        let mut after = Drawing::default();
+        // Clear the default layouts so we start clean.
+        before.layouts.clear();
+        after.layouts.clear();
+
+        // Add a layout with an entity to both.
+        let mut layout_before = Layout::new("Layout1", 1);
+        layout_before.entities.push(make_line_entity(100));
+        before.layouts.push(layout_before);
+
+        let mut layout_after = Layout::new("Layout1", 1);
+        layout_after.entities.push(make_line_entity(101));
+        after.layouts.push(layout_after);
+
+        let affected = diff_affected_handles(&before, &after);
+        // Handle 100 was removed from the layout, handle 101 was added.
+        assert!(affected.contains(&Handle(100)));
+        assert!(affected.contains(&Handle(101)));
+    }
+
+    #[test]
+    fn diff_affected_handles_detects_block_changes() {
+        let mut before = Drawing::default();
+        let mut after = Drawing::default();
+
+        // Add a block with an entity to both.
+        before.blocks.insert("MyBlock".into(), std::sync::Arc::new(make_block("MyBlock", 200)));
+        after.blocks.insert("MyBlock".into(), std::sync::Arc::new(make_block("MyBlock", 201)));
+
+        let affected = diff_affected_handles(&before, &after);
+        // Handle 200 was removed from the block, handle 201 was added.
+        assert!(affected.contains(&Handle(200)));
+        assert!(affected.contains(&Handle(201)));
+    }
+
+    #[test]
+    fn diff_affected_handles_detects_new_and_removed_layouts() {
+        let mut before = Drawing::default();
+        let mut after = Drawing::default();
+        // Clear the default layouts so we start clean.
+        before.layouts.clear();
+        after.layouts.clear();
+
+        // Before has a layout that after doesn't.
+        let mut layout_before = Layout::new("OldLayout", 1);
+        layout_before.entities.push(make_line_entity(300));
+        before.layouts.push(layout_before);
+
+        // After has a new layout.
+        let mut layout_after = Layout::new("NewLayout", 1);
+        layout_after.entities.push(make_line_entity(301));
+        after.layouts.push(layout_after);
+
+        let affected = diff_affected_handles(&before, &after);
+        // Handle 300 (from removed layout) and 301 (from new layout) are affected.
+        assert!(affected.contains(&Handle(300)));
+        assert!(affected.contains(&Handle(301)));
+    }
 }

@@ -41,8 +41,11 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_clients: 16,
-            // Generous, so requests that carry whole drawings or images as base64 still fit.
-            max_line: 256 * 1024 * 1024,
+            // Bounded so a local peer without the session token cannot make the server
+            // buffer a huge line before the token is checked: the token travels inside
+            // the JSON line itself, so it can only be verified once the line is complete.
+            // 16 MiB still fits requests that carry drawings or images as base64.
+            max_line: 16 * 1024 * 1024,
             #[cfg(test)]
             queue: 64,
             idle_timeout: Duration::from_secs(600),
@@ -311,6 +314,34 @@ mod tests {
         assert!(read_bounded_line(&mut input, &mut buf, 10).is_err());
         assert!(buf.len() <= 11, "at most limit + 1 bytes are buffered, got {}", buf.len());
         assert_eq!(input.len(), 100 - 11, "the rest of the line is left unread");
+    }
+
+    /// Regression: the default line cap must stay small enough that a hostile local
+    /// peer cannot force huge allocations before the session token is checked (the
+    /// token is inside the JSON line, so authentication can only happen after the
+    /// whole line has been buffered).
+    #[test]
+    fn the_default_line_cap_bounds_pre_authentication_buffering() {
+        let max = Limits::default().max_line;
+        assert!(max <= 16 * 1024 * 1024, "default max_line {max} must stay bounded, got {max} bytes");
+        assert!(max >= 1024 * 1024, "default max_line {max} must still fit drawing payloads, got {max} bytes");
+    }
+
+    /// End to end: a peer without the token sends a line over the default cap; the
+    /// server refuses it right after the cap instead of buffering it unbounded.
+    #[test]
+    fn a_line_over_the_default_cap_is_refused_without_a_token() {
+        let (addr, rx) = serve_with(Limits::default());
+        let max = Limits::default().max_line;
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.write_all(&vec![b'x'; max + 1]).unwrap();
+        let mut line = String::new();
+        BufReader::new(c).read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("longer than"), "{v}");
+        assert!(rx.try_recv().is_err(), "nothing may be dispatched");
     }
 
     fn short() -> Limits {

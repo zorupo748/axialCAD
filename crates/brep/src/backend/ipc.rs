@@ -328,6 +328,14 @@ impl KernelBackend for OcctProcessBackend {
         let axis = finite3(axis)?;
         let radius = positive_finite(radius, "cylinder radius")?;
         let height = positive_finite(height, "cylinder height")?;
+        // Parity with the Truck backend (`BrepSolid::cylinder`): a zero axis is
+        // rejected here, before the request reaches the helper, so both
+        // backends fail with the same error instead of only Truck rejecting it.
+        // (`axis` is a plain array here, so the Euclidean length is computed
+        // by hand; `finite3` already guaranteed finite components.)
+        if (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt() <= 1e-9 {
+            return Err(BrepError::InvalidGeometry("cylinder axis vector must be non-zero".into()));
+        }
         let r = self.request("cylinder", json!({"center": center, "axis": axis, "radius": radius, "height": height}))?;
         self.new_handle_from(&r)
     }
@@ -344,6 +352,11 @@ impl KernelBackend for OcctProcessBackend {
             return Err(BrepError::InvalidGeometry("extrude profile needs >= 3 points".into()));
         }
         let direction = finite3(direction)?;
+        // Parity with the Truck backend (`BrepSolid::extrude`): a zero direction
+        // is rejected here, before the request reaches the helper.
+        if (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]).sqrt() <= 1e-9 {
+            return Err(BrepError::InvalidGeometry("extrusion direction must be non-zero and finite".into()));
+        }
         for p in profile {
             finite3(*p)?;
         }
@@ -620,6 +633,34 @@ mod tests {
         let path = fake_helper("old", r#"read l; echo '{"id":1,"pong":true}'; cat >/dev/null"#);
         let err = OcctProcessBackend::spawn_path(&path, Duration::from_secs(5)).err().expect("old helper").to_string();
         assert!(err.contains("speaks protocol 1"), "{err}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Regression: `make_cylinder`/`extrude` used to forward zero axis/direction
+    /// vectors to the helper while the Truck backend rejects them
+    /// (`len <= 1e-9`), breaking error parity. The fake helper answers any
+    /// request with a handle, so without client-side validation these calls
+    /// would succeed — this test proves they are rejected before the request
+    /// is sent, exactly like Truck rejects them.
+    #[cfg(unix)]
+    #[test]
+    fn zero_axis_and_zero_direction_are_rejected_before_talking_to_the_helper() {
+        let path = fake_helper(
+            "validate",
+            r#"read l; echo '{"id":1,"pong":true,"protocol":2,"occt":"test"}'; read l; echo '{"id":2,"handle":1}'; cat >/dev/null"#,
+        );
+        let mut b = OcctProcessBackend::spawn_path(&path, Duration::from_secs(10)).expect("answers ping");
+        let err = b.make_cylinder([0.0; 3], [0.0; 3], 1.0, 1.0).expect_err("zero axis must be rejected");
+        assert!(matches!(err, BrepError::InvalidGeometry(_)), "{err}");
+        let err = b.extrude(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0.0; 3]).expect_err("zero direction must be rejected");
+        assert!(matches!(err, BrepError::InvalidGeometry(_)), "{err}");
+        // Parity: the Truck backend rejects the very same inputs.
+        let mut truck = crate::backend::TruckBackend::new();
+        assert!(matches!(crate::backend::KernelBackend::make_cylinder(&mut truck, [0.0; 3], [0.0; 3], 1.0, 1.0), Err(BrepError::InvalidGeometry(_))));
+        assert!(matches!(
+            crate::backend::KernelBackend::extrude(&mut truck, &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0.0; 3]),
+            Err(BrepError::InvalidGeometry(_))
+        ));
         let _ = std::fs::remove_file(path);
     }
 }

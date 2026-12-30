@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,10 @@ use serde_json::{Value, json};
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Maximum concurrent active sessions.
 pub const MAX_SESSIONS: usize = 2;
+/// Maximum simultaneous connections accepted by the gateway listener. Like
+/// `control_server` (16) and `native.rs`, excess connections are refused with an
+/// error instead of spawning an unbounded thread per connection.
+pub const MAX_CONNECTIONS: usize = 16;
 /// Default session inactivity timeout: 300 seconds (5 minutes).
 pub const DEFAULT_SESSION_TIMEOUT: Duration = Duration::from_secs(300);
 /// Minimum session inactivity timeout: 60 seconds (1 minute).
@@ -142,6 +146,16 @@ struct Session {
     in_flight: usize,
 }
 
+/// A connection's place among [`MAX_CONNECTIONS`], given back when the connection ends
+/// (also when its thread cannot be started, or panics).
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// A running Streamable HTTP gateway server.
 pub struct Gateway {
     config: GatewayConfig,
@@ -165,10 +179,12 @@ impl Gateway {
 
         let sessions: Arc<Mutex<HashMap<String, Session>>> = Arc::new(Mutex::new(HashMap::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let connections = Arc::new(AtomicUsize::new(0));
 
         let sessions_clone = Arc::clone(&sessions);
         let shutdown_clone = Arc::clone(&shutdown);
         let config_clone = config.clone();
+        let connections_clone = Arc::clone(&connections);
 
         let listener_thread = std::thread::spawn(move || {
             // Set 1s timeout on accept so loop periodically checks shutdown
@@ -178,10 +194,18 @@ impl Gateway {
                     break;
                 }
                 match stream {
-                    Ok(sock) => {
+                    Ok(mut sock) => {
+                        let slot = ConnectionSlot(Arc::clone(&connections_clone));
+                        if connections_clone.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+                            // Over the connection limit: refuse instead of spawning another thread.
+                            let body = json!({"error": "too many concurrent connections"}).to_string();
+                            write_http_response(&mut sock, 429, "Too Many Requests", &[("Content-Type", "application/json")], body.as_bytes());
+                            continue; // `slot` is dropped here, giving the place back.
+                        }
                         let cfg = config_clone.clone();
                         let sess = Arc::clone(&sessions_clone);
                         std::thread::spawn(move || {
+                            let _slot = slot;
                             handle_connection(sock, cfg, sess, actual_port);
                         });
                     }
@@ -335,19 +359,22 @@ pub fn validate_session_timeout(timeout: Duration) -> Result<Duration, String> {
 
 #[cfg(unix)]
 fn current_uid() -> Result<u32, String> {
-    let status = std::fs::read_to_string("/proc/self/status").map_err(|_| "cannot determine current process uid".to_string())?;
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("Uid:") {
-            let uid = rest
-                .split_whitespace()
-                .next()
-                .ok_or_else(|| "cannot determine current process uid".to_string())?
-                .parse::<u32>()
-                .map_err(|_| "cannot determine current process uid".to_string())?;
-            return Ok(uid);
+    // `/proc/self/status` only exists on Linux; on macOS and other Unix systems the
+    // uid comes from `id -u` instead (same fallback as `mcp_oauth_bridge::current_uid`).
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:")
+                && let Some(uid) = rest.split_whitespace().next().and_then(|s| s.parse::<u32>().ok())
+            {
+                return Ok(uid);
+            }
         }
     }
-    Err("cannot determine current process uid".to_string())
+    let output = Command::new("id").arg("-u").output().map_err(|_| "cannot determine current process uid".to_string())?;
+    if !output.status.success() {
+        return Err("cannot determine current process uid".to_string());
+    }
+    String::from_utf8_lossy(&output.stdout).trim().parse::<u32>().map_err(|_| "cannot determine current process uid".to_string())
 }
 
 /// Read and validate an authentication token from a file.
@@ -1151,5 +1178,51 @@ mod tests {
         let to_reap = drain_expired_sessions(&mut map, Duration::from_secs(300));
         assert!(to_reap.is_empty(), "session below timeout must NOT be drained");
         assert!(map.contains_key(&id), "session must remain in map");
+    }
+
+    /// Regression: `current_uid` must work on Unix systems without `/proc` (macOS),
+    /// where reading `/proc/self/status` fails; the uid then comes from `id -u`.
+    /// Comparing against the owner of a file this process just created checks the
+    /// actual uid, not just that the call succeeds.
+    #[cfg(unix)]
+    #[test]
+    fn current_uid_matches_the_process_owner_without_proc() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("axialcad-mcp-uid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("owner");
+        std::fs::write(&file, b"x").expect("write");
+        let owner = std::fs::metadata(&file).expect("metadata").uid();
+        assert_eq!(current_uid().expect("uid"), owner, "current_uid must equal the process owner uid");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression: the listener must not spawn an unbounded thread per connection.
+    /// Once `MAX_CONNECTIONS` connections are held open, further ones are refused
+    /// with 429 instead of accumulating threads.
+    #[test]
+    fn connections_beyond_the_limit_are_refused() {
+        let config = GatewayConfig {
+            gateway_port: 0,
+            target_app_addr: "127.0.0.1:9".into(),
+            auth_token: "test-token".into(),
+            cli_binary_path: PathBuf::from("/bin/false"),
+            allowed_origins: Vec::new(),
+            session_timeout: DEFAULT_SESSION_TIMEOUT,
+        };
+        let mut gateway = Gateway::start(config).expect("gateway");
+        let port = gateway.port();
+        // Hold MAX_CONNECTIONS connections open without sending a byte: each worker
+        // keeps its slot until its read times out.
+        let held: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| TcpStream::connect(("127.0.0.1", port)).expect("connect")).collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut extra = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        extra.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        let mut response = String::new();
+        extra.read_to_string(&mut response).expect("response");
+        assert!(response.starts_with("HTTP/1.1 429"), "expected 429 Too Many Requests, got: {response}");
+        drop(held);
+        gateway.stop();
     }
 }

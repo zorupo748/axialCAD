@@ -442,10 +442,10 @@ impl Values<'_> {
     }
     fn eval(&self, e: &Expr) -> R<f64> {
         match e {
-            Expr::Num(v) => Ok(*v),
+            Expr::Num(v) => finite(*v),
             Expr::BadRef => Err(FormulaError::Ref),
             Expr::Cell(r, c) => match self.cell(*r, *c)? {
-                Some(v) => Ok(v),
+                Some(v) => finite(v),
                 None => {
                     let empty = self.t.cells.get(*r).and_then(|row| row.get(*c)).is_none_or(|x| x.text.trim().is_empty());
                     if empty { Ok(0.0) } else { Err(FormulaError::Value) }
@@ -453,7 +453,7 @@ impl Values<'_> {
             },
             // A bare range is its sum.
             Expr::Range(..) => self.aggregate(Func::Sum, std::slice::from_ref(e)),
-            Expr::Neg(x) => Ok(-self.eval(x)?),
+            Expr::Neg(x) => finite(-self.eval(x)?),
             Expr::Chain(first, rest) => {
                 let mut acc = self.eval(first)?;
                 for (op, x) in rest {
@@ -482,7 +482,7 @@ impl Values<'_> {
             Expr::Call(f @ (Func::Abs | Func::Round), args) => {
                 let x = self.eval(args.first().ok_or(FormulaError::Syntax)?)?;
                 match f {
-                    Func::Abs => Ok(x.abs()),
+                    Func::Abs => finite(x.abs()),
                     _ => {
                         let n = match args.get(1) {
                             Some(a) => self.eval(a)?,
@@ -782,6 +782,67 @@ mod tests {
         assert_eq!(shift_refs("=Sum(C1:A1)", Shift::DeleteCol(0)), "=Sum(A1:B1)");
         assert_eq!(shift_refs("=Sum(A5:A2)", Shift::InsertRow(2)), "=Sum(A2:A6)");
         assert_eq!(shift_refs("=Sum(A5:A2)", Shift::InsertRow(9)), "=Sum(A5:A2)");
+    }
+
+    #[test]
+    fn non_finite_literals_show_value_error() {
+        // "=1e999" overflows to inf; it must show #VALUE, not inf.
+        let mut t = cadcraft_doc::Table {
+            insert: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0),
+            col_widths: vec![80.0],
+            row_heights: vec![20.0],
+            cells: vec![vec![cadcraft_doc::TableCell { text: String::new(), formula: Some("=1e999".into()), ..Default::default() }]],
+            style: "Standard".into(),
+            text_height: 0.18,
+            title: false,
+            header: false,
+            row_styles: vec![],
+            breaks: None,
+            data_link: None,
+        };
+        let style = TableStyle::default();
+        recalc(&mut t, &style);
+        assert_eq!(t.cells[0][0].text, "#VALUE");
+    }
+
+    #[test]
+    fn non_finite_neg_shows_value_error() {
+        let mut t = cadcraft_doc::Table {
+            insert: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0),
+            col_widths: vec![80.0],
+            row_heights: vec![20.0],
+            cells: vec![vec![cadcraft_doc::TableCell { text: String::new(), formula: Some("=-1e999".into()), ..Default::default() }]],
+            style: "Standard".into(),
+            text_height: 0.18,
+            title: false,
+            header: false,
+            row_styles: vec![],
+            breaks: None,
+            data_link: None,
+        };
+        let style = TableStyle::default();
+        recalc(&mut t, &style);
+        assert_eq!(t.cells[0][0].text, "#VALUE");
+    }
+
+    #[test]
+    fn non_finite_abs_shows_value_error() {
+        let mut t = cadcraft_doc::Table {
+            insert: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0),
+            col_widths: vec![80.0],
+            row_heights: vec![20.0],
+            cells: vec![vec![cadcraft_doc::TableCell { text: String::new(), formula: Some("=Abs(1e999)".into()), ..Default::default() }]],
+            style: "Standard".into(),
+            text_height: 0.18,
+            title: false,
+            header: false,
+            row_styles: vec![],
+            breaks: None,
+            data_link: None,
+        };
+        let style = TableStyle::default();
+        recalc(&mut t, &style);
+        assert_eq!(t.cells[0][0].text, "#VALUE");
     }
 }
 

@@ -422,6 +422,27 @@ fn key_from(name: &str) -> Option<egui::Key> {
     })
 }
 
+/// Cap for hostile JSON numbers before they are cast to `egui` `f32` screen coordinates:
+/// far below `f32::MAX` (~3.4e38) so the `as f32` cast stays finite, and far beyond any
+/// real viewport, so it never rejects a legitimate screen coordinate.
+const COORD_CAP: f64 = 1.0e6;
+
+/// Validate a JSON `f64` that is cast to an `egui` `f32` coordinate: it must be finite
+/// and within [`COORD_CAP`] (a finite `f64` like `1e300` would otherwise become
+/// `f32::INFINITY` in the cast).
+fn coord_f32(v: f64) -> Option<f32> {
+    (v.is_finite() && v.abs() <= COORD_CAP).then_some(v as f32)
+}
+
+/// The `ui.resize` inner size: finite dimensions clamped to the same 16..8192 range as
+/// `ui.render`, so hostile dimensions cannot overflow the `as f32` cast.
+fn resize_size(w: f64, h: f64) -> Option<egui::Vec2> {
+    if !w.is_finite() || !h.is_finite() {
+        return None;
+    }
+    Some(egui::vec2(w.clamp(16.0, 8192.0) as f32, h.clamp(16.0, 8192.0) as f32))
+}
+
 pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
@@ -499,6 +520,20 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         "ui.pointer" => {
             let (Some(x), Some(y)) = (f("x"), f("y")) else { return err("missing x/y") };
             let world = s("space").unwrap_or("world") == "world";
+            if !x.is_finite() || !y.is_finite() {
+                return err("x/y must be finite");
+            }
+            // Screen coordinates are cast to `f32` for the egui events below; guard the
+            // cast against hostile finite `f64` values (e.g. `1e300` -> `f32::INFINITY`).
+            // World coordinates stay `f64` end to end, so they only need the finiteness check.
+            let screen_pos = if world {
+                None
+            } else {
+                match (coord_f32(x), coord_f32(y)) {
+                    (Some(sx), Some(sy)) => Some(egui::pos2(sx, sy)),
+                    _ => return err("x/y out of range"),
+                }
+            };
             let action = s("action").unwrap_or("click");
             let is_auto_oblique_line = app.session.running.as_ref().is_some_and(|r| r.id == "line")
                 && !app.session.drawing_plane_is_manual()
@@ -518,7 +553,8 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
                         .map(|base| app.session.drawing_plane_offset_for(Some(base)))
                         .unwrap_or_else(|| app.session.drawing_plane_offset_for(None))
                 };
-                let Some(point) = xf.to_world3_with_offset(egui::pos2(x as f32, y as f32), plane, offset) else {
+                let Some(sp) = screen_pos else { return err("x/y out of range") };
+                let Some(point) = xf.to_world3_with_offset(sp, plane, offset) else {
                     return err("pointer ray is parallel to the active drawing plane");
                 };
                 point
@@ -531,7 +567,12 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             app.canvas.cursor = Some(cursor);
             app.canvas.cursor3 = Some(wp3);
             if action == "move" {
-                if let Some(sp) = app.canvas.xf.map(|xf| if world { xf.to_screen3(wp3) } else { egui::pos2(x as f32, y as f32) }) {
+                // In screen space `xf` was already checked above; in world space the
+                // engine's projection can still overflow to infinity, so only finite
+                // points move the synthetic cursor.
+                let sp =
+                    if world { app.canvas.xf.map(|xf| xf.to_screen3(wp3)).filter(|sp| sp.x.is_finite() && sp.y.is_finite()) } else { screen_pos };
+                if let Some(sp) = sp {
                     app.synthetic.push(egui::Event::PointerMoved(sp));
                 }
                 return ok(json!({"world": [wp3.x, wp3.y, wp3.z]}));
@@ -548,7 +589,10 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         }
         "ui.move" | "ui.click" => {
             let (Some(x), Some(y)) = (f("x"), f("y")) else { return err("missing x/y") };
-            let pos = egui::pos2(x as f32, y as f32);
+            // Hostile-input guard: the coordinates are cast to `f32` below, and a finite
+            // `f64` like `1e300` would overflow the cast to `f32::INFINITY`.
+            let (Some(sx), Some(sy)) = (coord_f32(x), coord_f32(y)) else { return err("x/y out of range") };
+            let pos = egui::pos2(sx, sy);
             app.synthetic.push(egui::Event::PointerMoved(pos));
             if req.method == "ui.click" {
                 let button = match s("button") {
@@ -579,8 +623,11 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
                 _ => egui::PointerButton::Primary,
             };
             let modifiers = egui::Modifiers::default();
-            let from = egui::pos2(x as f32, y as f32);
-            let to = egui::pos2(tx as f32, ty as f32);
+            // Hostile-input guard: same `f64` -> `f32` overflow risk as `ui.click`.
+            let (Some(sx), Some(sy)) = (coord_f32(x), coord_f32(y)) else { return err("x/y out of range") };
+            let (Some(stx), Some(sty)) = (coord_f32(tx), coord_f32(ty)) else { return err("to: [x, y] out of range") };
+            let from = egui::pos2(sx, sy);
+            let to = egui::pos2(stx, sty);
             app.synthetic.push(egui::Event::PointerMoved(from));
             app.synthetic.push(egui::Event::PointerButton { pos: from, button, pressed: true, modifiers });
             for i in 1..=8 {
@@ -627,7 +674,11 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         }
         "ui.resize" => {
             let (Some(w), Some(h)) = (f("width"), f("height")) else { return err("missing width/height") };
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32, h as f32)));
+            // Like `ui.render`: finite dimensions clamped to 16..8192, so hostile values
+            // (e.g. `1e300`, which would overflow the `as f32` cast to infinity) cannot
+            // reach the viewport command.
+            let Some(size) = resize_size(w, h) else { return err("width/height must be finite") };
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             ok(Value::Null)
         }
         "ui.screenshot" => Outcome::Screenshot { path: s("path").map(str::to_string) },
@@ -821,5 +872,66 @@ mod tests {
         assert_eq!(r["bytes"], 3);
         assert_eq!(r["path"], "x.png");
         assert!(render_reply(b"abc", 7, 5, None).get("path").is_none());
+    }
+
+    #[test]
+    fn coord_f32_rejects_hostile_coordinates() {
+        assert_eq!(coord_f32(0.0), Some(0.0));
+        assert_eq!(coord_f32(1520.5), Some(1520.5));
+        assert_eq!(coord_f32(-40.0), Some(-40.0));
+        // Finite in `f64` but overflows the `as f32` cast to infinity:
+        assert_eq!(coord_f32(1e300), None);
+        assert_eq!(coord_f32(-1e300), None);
+        assert_eq!(coord_f32(f64::NAN), None);
+        assert_eq!(coord_f32(f64::INFINITY), None);
+        assert_eq!(coord_f32(f64::NEG_INFINITY), None);
+    }
+
+    #[test]
+    fn resize_size_clamps_hostile_dimensions_like_ui_render() {
+        assert_eq!(resize_size(800.0, 600.0), Some(egui::vec2(800.0, 600.0)));
+        // Hostile dimensions are clamped to the `ui.render` range, not cast to infinity:
+        assert_eq!(resize_size(1e300, -5.0), Some(egui::vec2(8192.0, 16.0)));
+        assert_eq!(resize_size(f64::NAN, 100.0), None);
+        assert_eq!(resize_size(100.0, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn ui_click_rejects_hostile_coordinates_without_queuing_events() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        let (req, _pending) = ControlRequest::new("ui.click", json!({ "x": 1e300, "y": 10.0 }));
+        let Outcome::Done(reply) = handle(&mut app, &ctx, &req) else { panic!("expected a done outcome") };
+        assert_eq!(reply["ok"], false);
+        assert!(app.synthetic.is_empty(), "hostile coordinates must not queue egui events");
+    }
+
+    #[test]
+    fn ui_drag_rejects_hostile_target_coordinates() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        let (req, _pending) = ControlRequest::new("ui.drag", json!({ "x": 10.0, "y": 10.0, "to": [1e300, 20.0] }));
+        let Outcome::Done(reply) = handle(&mut app, &ctx, &req) else { panic!("expected a done outcome") };
+        assert_eq!(reply["ok"], false);
+        assert!(app.synthetic.is_empty());
+    }
+
+    #[test]
+    fn ui_pointer_rejects_hostile_screen_coordinates() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        let (req, _pending) = ControlRequest::new("ui.pointer", json!({ "x": 1e300, "y": 10.0, "space": "screen" }));
+        let Outcome::Done(reply) = handle(&mut app, &ctx, &req) else { panic!("expected a done outcome") };
+        assert_eq!(reply["ok"], false);
+        assert!(app.synthetic.is_empty());
+    }
+
+    #[test]
+    fn ui_resize_clamps_hostile_dimensions() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        let (req, _pending) = ControlRequest::new("ui.resize", json!({ "width": 1e300, "height": -5.0 }));
+        let Outcome::Done(reply) = handle(&mut app, &ctx, &req) else { panic!("expected a done outcome") };
+        assert_eq!(reply["ok"], true);
     }
 }

@@ -19,16 +19,12 @@ pub fn is_valid_template_path(path: &str) -> bool {
     if ext_lower != "dwt" && ext_lower != "dxf" && ext_lower != "dwg" {
         return false;
     }
-    if let Ok(meta) = std::fs::metadata(p_path)
-        && meta.is_dir()
-    {
-        return false;
-    }
-    if p_path.is_file()
-        && let Ok(bytes) = std::fs::read(p_path)
-        && bytes.is_empty()
-    {
-        return false;
+    if let Ok(meta) = std::fs::metadata(p_path) {
+        // A directory is never a template, and neither is an existing empty file.
+        // `metadata().len()` checks emptiness without reading the whole file into memory.
+        if meta.is_dir() || (meta.is_file() && meta.len() == 0) {
+            return false;
+        }
     }
     true
 }
@@ -878,8 +874,13 @@ pub fn run_transparent(app: &mut CadApp, id: &str) {
                 app.session.echo(m.to_string());
             }
         }
-        Err(_) => {
-            let _ = app.run(id, json!({}));
+        Err(e) => {
+            // Fall back to the full `run` path, which routes UI commands (and may open
+            // dialogs). If that fails too, echo both errors: `app.run` only echoes errors
+            // from its own session path, so a UI-command failure would be swallowed here.
+            if let Err(run_err) = app.run(id, json!({})) {
+                app.session.echo(format!("{id}: {e}; fallback: {run_err}"));
+            }
         }
     }
 }
@@ -1028,6 +1029,72 @@ mod tests {
         app.start("exportpdf");
         assert_eq!(asked.borrow().len(), 1);
         assert!(app.session.running.is_none());
+    }
+
+    #[test]
+    fn run_transparent_echoes_both_errors_when_the_fallback_fails() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let before = app.session.log.len();
+        super::run_transparent(&mut app, "ui.recent.7");
+        let new_lines: Vec<String> = app.session.log[before..].to_vec();
+        // `session.execute` does not know the UI command and the `app.run` fallback fails
+        // too ("no recent file 7"): both errors must reach the command line history.
+        assert!(new_lines.iter().any(|l| l.contains("unknown command `ui.recent.7`")), "execute error echoed: {new_lines:?}");
+        assert!(new_lines.iter().any(|l| l.contains("no recent file 7")), "fallback error echoed: {new_lines:?}");
+    }
+
+    #[test]
+    fn run_transparent_stays_silent_when_the_fallback_succeeds() {
+        // A UI command unknown to the engine but handled by `app.run`: the expected
+        // `unknown command` from the direct execution must not be echoed as an error.
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let before = app.session.log.len();
+        super::run_transparent(&mut app, "ui.recent.clear");
+        let new_lines: Vec<String> = app.session.log[before..].to_vec();
+        assert!(!new_lines.iter().any(|l| l.contains("unknown command")), "no spurious error echo: {new_lines:?}");
+    }
+
+    #[test]
+    fn is_valid_template_path_checks_emptiness_without_reading_the_file() {
+        let dir = std::env::temp_dir();
+        let empty = dir.join(format!("axialcad-empty-template-{}.dwt", std::process::id()));
+        let full = dir.join(format!("axialcad-full-template-{}.dxf", std::process::id()));
+        let missing = dir.join(format!("axialcad-missing-template-{}.dwg", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&full, b"0\nSECTION\n2\nENTITIES\n").unwrap();
+        assert!(!super::is_valid_template_path(empty.to_str().unwrap()), "an empty file is not a valid template");
+        assert!(super::is_valid_template_path(full.to_str().unwrap()));
+        assert!(super::is_valid_template_path(missing.to_str().unwrap()), "a not-yet-existing path stays valid");
+        let _ = std::fs::remove_file(&empty);
+        let _ = std::fs::remove_file(&full);
+    }
+
+    #[test]
+    fn is_valid_template_path_rejects_a_directory_with_template_extension() {
+        let dir = std::env::temp_dir().join(format!("axialcad-dir-template-{}.dwt", std::process::id()));
+        let _ = std::fs::remove_dir(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        assert!(!super::is_valid_template_path(dir.to_str().unwrap()));
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_valid_template_path_rejects_an_empty_file_even_when_unreadable() {
+        // Regression: the old code read the file to check emptiness and returned `true`
+        // when the read failed; `metadata().len()` keeps rejecting empty files regardless.
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("axialcad-unreadable-empty-{}.dwt", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_ok() {
+            // Running as root: everything is readable, the regression cannot be observed.
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        assert!(!super::is_valid_template_path(path.to_str().unwrap()));
+        let _ = std::fs::remove_file(&path);
     }
 }
 

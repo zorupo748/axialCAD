@@ -263,6 +263,14 @@ fn services() -> Services {
     }
 }
 
+/// Escape a value for an AppleScript string literal: backslash first, then the double
+/// quote. Escaping only the quote lets a path containing `\"` terminate the literal
+/// early and inject AppleScript into the `osascript -e` call.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used only on macOS; tested everywhere
+fn applescript_string_literal(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 fn desktop_trash_file(path: &str) -> Result<(), String> {
     let p = std::path::Path::new(path);
     if !p.exists() {
@@ -285,7 +293,7 @@ fn desktop_trash_file(path: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let script = format!("tell application \"Finder\" to delete POSIX file \"{}\"", path.replace('"', "\\\""));
+        let script = format!("tell application \"Finder\" to delete POSIX file \"{}\"", applescript_string_literal(path));
         let status =
             std::process::Command::new("osascript").arg("-e").arg(&script).status().map_err(|e| format!("Failed to execute trash command: {e}"))?;
         if status.success() && !p.exists() {
@@ -1001,5 +1009,19 @@ mod tests {
     fn version_string_uses_axialcad_brand_and_preserves_version_and_sha() {
         let sha = option_env!("CADCRAFT_BUILD_SHA").unwrap_or("dev");
         assert_eq!(version_string(), format!("axialCAD {} ({sha})", env!("CARGO_PKG_VERSION")));
+    }
+
+    /// Regression: a file name containing a backslash followed by a quote must not be
+    /// able to break out of the AppleScript string literal built for `osascript -e`
+    /// (AppleScript injection in `desktop_trash_file`).
+    #[test]
+    fn applescript_literals_escape_backslash_before_quote() {
+        assert_eq!(super::applescript_string_literal("plain.dwg"), "plain.dwg");
+        assert_eq!(super::applescript_string_literal("a\"b"), "a\\\"b");
+        assert_eq!(super::applescript_string_literal("a\\b"), "a\\\\b");
+        // The injection attempt: backslash + quote must stay inside the literal.
+        assert_eq!(super::applescript_string_literal("a\\\"b"), "a\\\\\\\"b");
+        assert_eq!(super::applescript_string_literal("\\"), "\\\\");
+        assert_eq!(super::applescript_string_literal("\""), "\\\"");
     }
 }

@@ -433,10 +433,15 @@ impl TriangleMesh {
         w.write_all(&tri_count.to_le_bytes()).map_err(|e| BrepError::IoError(e.to_string()))?;
 
         for (idx, tri) in self.triangles.iter().enumerate() {
-            let normal = self.normals.get(idx).copied().unwrap_or(Vec3::ZERO);
-            let p0 = self.positions.get(tri[0]).copied().unwrap_or(Vec3::ZERO);
-            let p1 = self.positions.get(tri[1]).copied().unwrap_or(Vec3::ZERO);
-            let p2 = self.positions.get(tri[2]).copied().unwrap_or(Vec3::ZERO);
+            // Never substitute a missing normal or an out-of-bounds vertex with
+            // Vec3::ZERO: that would silently write a corrupted STL instead of
+            // reporting the invalid mesh (same policy as validate_closed_manifold).
+            let Some(&normal) = self.normals.get(idx) else {
+                return Err(BrepError::InvalidGeometry(format!("solid mesh is missing the normal of triangle {idx}")));
+            };
+            let (Some(&p0), Some(&p1), Some(&p2)) = (self.positions.get(tri[0]), self.positions.get(tri[1]), self.positions.get(tri[2])) else {
+                return Err(BrepError::InvalidGeometry(format!("solid mesh triangle {idx} references an out-of-bounds vertex index")));
+            };
 
             let mut buf = [0u8; 50];
             buf[0..4].copy_from_slice(&(normal.x as f32).to_le_bytes());

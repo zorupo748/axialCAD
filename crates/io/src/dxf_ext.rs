@@ -876,15 +876,27 @@ pub(crate) fn parse_folders(text: &str) -> Option<(Vec<FolderNode>, u64)> {
             return None;
         }
     }
-    // Cycle check: walk each folder's ancestor chain with a step cap.
+    // Cycle check: index id -> parent once (O(n)) and detect cycles with color marking
+    // (0 = unvisited, 1 = on the current chain, 2 = fully checked), so a hostile chain of
+    // MAX_FOLDERS folders is resolved in O(n) instead of hanging on a quadratic/cubic scan.
+    let parent_of: std::collections::HashMap<u64, Option<u64>> = p.folders.iter().map(|f| (f.id, f.parent)).collect();
+    let mut state: std::collections::HashMap<u64, u8> = std::collections::HashMap::with_capacity(p.folders.len());
     for f in &p.folders {
-        let mut seen = std::collections::HashSet::new();
+        let mut chain: Vec<u64> = Vec::new();
         let mut cur = f.parent;
         while let Some(id) = cur {
-            if !seen.insert(id) {
-                return None;
+            match state.get(&id).copied().unwrap_or(0) {
+                1 => return None, // gray node on the current chain: cycle
+                2 => break,       // already known acyclic
+                _ => {
+                    state.insert(id, 1);
+                    chain.push(id);
+                    cur = parent_of.get(&id).copied().flatten();
+                }
             }
-            cur = p.folders.iter().find(|x| x.id == id).and_then(|x| x.parent);
+        }
+        for id in chain {
+            state.insert(id, 2);
         }
     }
     let next = p.next_folder_id.max(p.folders.iter().map(|f| f.id).max().unwrap_or(0).saturating_add(1));
@@ -1048,5 +1060,42 @@ mod tests {
         assert!(arrow_block_name("").is_none());
         assert!(arrow_block_name("nonsense").is_none());
         assert!(is_standard_arrow("_dot"));
+    }
+
+    #[test]
+    fn folders_hostile_chain_parses_in_linear_time() {
+        // Regression: a hostile chain of MAX_FOLDERS folders must not hang parse_folders.
+        // The old cycle check did a linear search per ancestor step (cubic overall);
+        // with MAX_FOLDERS = 10_000 the file open hung for minutes/hours. This test
+        // would time out on the old code and passes immediately with the O(n) marking.
+        let n = cadcraft_doc::MAX_FOLDERS as u64;
+        let folders: Vec<serde_json::Value> = (1..=n)
+            .map(|id| {
+                serde_json::json!({
+                    "id": id,
+                    "name": format!("f{id}"),
+                    "parent": if id == 1 { serde_json::Value::Null } else { serde_json::json!(id - 1) },
+                    "entities": [],
+                })
+            })
+            .collect();
+        let text = serde_json::json!({ "version": 1, "next_folder_id": n + 1, "folders": folders }).to_string();
+        let (parsed, next) = parse_folders(&text).expect("valid chain must parse");
+        assert_eq!(parsed.len(), n as usize);
+        assert_eq!(next, n + 1);
+    }
+
+    #[test]
+    fn folders_cycle_is_rejected() {
+        let text = serde_json::json!({
+            "version": 1,
+            "folders": [
+                { "id": 1, "name": "a", "parent": 2, "entities": [] },
+                { "id": 2, "name": "b", "parent": 1, "entities": [] },
+                { "id": 3, "name": "c", "parent": 3, "entities": [] },
+            ],
+        })
+        .to_string();
+        assert!(parse_folders(&text).is_none(), "cycles (including self-parent) must be rejected");
     }
 }

@@ -576,14 +576,25 @@ impl BrepSolid {
     }
 
     /// Compute the 3D bounding box by triangulating with a coarse tolerance.
+    ///
+    /// Infallible compatibility shim: on tessellation failure it returns
+    /// [`Bounds3::EMPTY`], which downstream code cannot distinguish from a
+    /// genuinely empty solid (this used to surface as a confusing `tol=inf`
+    /// error downstream). New code must prefer [`Self::try_bounding_box`],
+    /// which propagates the failure as an error.
     pub fn bounding_box(&self) -> Bounds3 {
+        self.try_bounding_box().unwrap_or(Bounds3::EMPTY)
+    }
+
+    /// Compute the 3D bounding box by triangulating with a coarse tolerance,
+    /// propagating tessellation failures instead of masking them as
+    /// [`Bounds3::EMPTY`].
+    pub fn try_bounding_box(&self) -> Result<Bounds3, BrepError> {
         if let Some(bounds) = self.box_bounds {
-            return bounds;
+            return Ok(bounds);
         }
-        match self.triangulate(0.1) {
-            Ok(mesh) => mesh.bounding_box(),
-            Err(_) => Bounds3::EMPTY,
-        }
+        let mesh = self.triangulate(0.1)?;
+        Ok(mesh.bounding_box())
     }
 
     /// Compute volume by fine tessellation divergence theorem.

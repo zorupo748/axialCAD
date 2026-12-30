@@ -489,3 +489,27 @@ fn arc_solved_with_a_negative_radius_keeps_its_points() {
         }
     }
 }
+
+/// Regression: `next_id` must never return an id already in use. With a constraint at
+/// `u32::MAX` (e.g. deserialized from a file whose ids were not validated), `max + 1`
+/// saturates to `u32::MAX` — a duplicate. The scan must find a free id instead.
+#[test]
+fn next_id_never_returns_an_id_already_in_use() {
+    let mut d = Drawing::default();
+    assert_eq!(next_id(&d), 1, "an empty drawing starts at id 1");
+
+    d.constraints.push(Constraint { id: 7, ..con(ConstraintKind::Coincident, &[]) });
+    assert_eq!(next_id(&d), 8);
+
+    // Hostile input: saturated top id.
+    d.constraints.push(Constraint { id: u32::MAX, ..con(ConstraintKind::Coincident, &[]) });
+    let id = next_id(&d);
+    assert_ne!(id, u32::MAX, "duplicated the saturated id");
+    assert!(!d.constraints.iter().any(|c| c.id == id), "returned id {id} already in use");
+
+    // The bounded scan also skips low ids that are taken.
+    d.constraints.push(Constraint { id: 1, ..con(ConstraintKind::Coincident, &[]) });
+    let id = next_id(&d);
+    assert_ne!(id, 1);
+    assert!(!d.constraints.iter().any(|c| c.id == id), "returned id {id} already in use");
+}

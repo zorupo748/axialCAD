@@ -1925,10 +1925,15 @@ impl Session {
             }
             Err(EngineError::Internal(id, m)) => {
                 self.invalidate_cursor3();
-                // Restore and end the command.
-                if let Ok(st) = self.state_mut() {
+                // Restore the drawing and selection, and clean the session state.
+                let uid = self.state().map(|s| s.uid).ok();
+                if let Some(uid) = uid
+                    && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
+                {
                     st.doc = run.before.clone();
+                    st.selection = run.selection_before.clone();
                 }
+                self.reset_command_state();
                 self.echo(format!("Internal error in {id}: {m}"));
                 self.resume_suspended();
                 Err(EngineError::Internal(id, m))
@@ -1947,12 +1952,19 @@ impl Session {
         }
     }
 
-    fn finish(&mut self, run: Running, cancelled: bool) {
-        // A typed selection mode or SIngle never outlives its command.
+    /// Reset the interactive session state that a command leaves behind: typed selection mode,
+    /// single-select flag, ZLOCK, object tracking, and any pending selection window.
+    fn reset_command_state(&mut self) {
         self.select_mode = None;
         self.select_single = false;
         self.settings.zlock = false;
         self.tracking.clear();
+        self.pending_window = None;
+    }
+
+    fn finish(&mut self, run: Running, cancelled: bool) {
+        // A typed selection mode or SIngle never outlives its command.
+        self.reset_command_state();
         if find_command(&run.id).is_some_and(|c| c.undoable)
             && let Err(e) = self.refuse_non_finite(None, &run.before, &run.selection_before, &run.id)
         {
@@ -1961,11 +1973,8 @@ impl Session {
         // A command outside undo that changed the drawing (UNDO, which swapped it for an earlier
         // one) records no undo step, as in `execute`.
         if find_command(&run.id).is_some_and(|c| !c.undoable) && self.state().is_ok_and(|st| !Arc::ptr_eq(&run.before, &st.doc)) {
-            self.pending_window = None;
             return;
         }
-        self.pending_window = None;
-        self.select_mode = None;
         let label = find_command(&run.id).map(|c| c.label).unwrap_or("Command");
         if let Some(m) = cmd::blocks::refedit::after_command(self, &run.before, &run.id) {
             self.echo(m);

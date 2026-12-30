@@ -48,7 +48,13 @@ pub fn set_savetime(minutes: u32) {
 
 /// SAVEFILEPATH: the folder autosave files go to (the host sets a per-user default at start).
 pub fn savefilepath() -> String {
-    SAVEFILEPATH.lock().map(|p| p.clone()).unwrap_or_default()
+    match SAVEFILEPATH.lock() {
+        Ok(p) => p.clone(),
+        Err(e) => {
+            log::warn!("autosave: SAVEFILEPATH mutex poisoned: {e}; returning empty path");
+            String::new()
+        }
+    }
 }
 
 pub fn set_savefilepath(path: &str) {
@@ -468,5 +474,23 @@ mod native {
                 let _ = std::fs::remove_file(lock_path(Path::new(&dir), &self.instance));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn savefilepath_roundtrip() {
+        set_savefilepath("/tmp/test_autosave");
+        assert_eq!(savefilepath(), "/tmp/test_autosave");
+    }
+
+    #[test]
+    fn savefilepath_never_panics() {
+        // savefilepath() must never panic, even if the mutex is in an unexpected state.
+        // It returns an empty string on error (with a log::warn!).
+        let _ = savefilepath();
     }
 }

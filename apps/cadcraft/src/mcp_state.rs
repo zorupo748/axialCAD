@@ -33,9 +33,17 @@ pub(crate) fn sanitize_channel(raw: &str) -> String {
     raw.trim().chars().filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')).take(MAX_CHANNEL_LEN).collect()
 }
 
+/// The usable channel name: sanitized, and never empty or composed only of dots.
+/// A dot-only name (`.`, `..`, `...`) would escape the state directory when joined
+/// to a path, so it is rejected instead of sanitized away.
+fn valid_channel(raw: &str) -> Option<String> {
+    let name = sanitize_channel(raw);
+    if name.is_empty() || name.bytes().all(|b| b == b'.') { None } else { Some(name) }
+}
+
 /// The stable channel name for this instance (env override, default `academic`).
 pub(crate) fn channel() -> String {
-    std::env::var(CHANNEL_ENV).ok().map(|raw| sanitize_channel(&raw)).filter(|name| !name.is_empty()).unwrap_or_else(|| DEFAULT_CHANNEL.to_string())
+    std::env::var(CHANNEL_ENV).ok().and_then(|raw| valid_channel(&raw)).unwrap_or_else(|| DEFAULT_CHANNEL.to_string())
 }
 
 /// Secret Service profile for a channel. Stable across versions and worktrees.
@@ -60,7 +68,9 @@ pub(crate) fn state_dir_from(xdg_data_home: Option<&Path>, override_dir: Option<
     if let Some(dir) = override_dir {
         return Some(dir.to_path_buf());
     }
-    xdg_data_home.map(|base| base.join("axialcad-mcp").join(sanitize_channel(channel)))
+    // A dot-only or empty channel is rejected so it can never join `..` into the path.
+    let name = valid_channel(channel).unwrap_or_else(|| DEFAULT_CHANNEL.to_string());
+    xdg_data_home.map(|base| base.join("axialcad-mcp").join(name))
 }
 
 pub(crate) fn state_dir() -> Option<PathBuf> {
@@ -74,19 +84,41 @@ pub(crate) fn oauth_state_dir() -> Option<PathBuf> {
 }
 
 /// Creates the OAuth state directory chain with private permissions (0700 on unix).
+///
+/// Only `dir` itself and the ancestors this call creates are hardened: the walk stops
+/// at the first pre-existing ancestor (e.g. `$HOME` when `AXIALCAD_MCP_STATE_DIR`
+/// points inside the home directory) and never goes above the state dir root, so a
+/// state dir override can never chmod a directory the state does not own.
 pub(crate) fn ensure_oauth_state_dir(dir: &Path) -> Result<(), String> {
+    // The state dir root this directory belongs to, when `dir` is inside it: nothing
+    // above the root is hardened, even if this call ends up creating those directories.
+    let root = state_dir().filter(|r| dir.starts_with(r));
+    let mut to_harden = vec![dir.to_path_buf()];
+    for ancestor in dir.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        // Never go above the state dir root.
+        if root.as_ref().is_some_and(|r| !ancestor.starts_with(r)) {
+            break;
+        }
+        // Never harden a directory this call did not create.
+        if ancestor.exists() {
+            break;
+        }
+        to_harden.push(ancestor.to_path_buf());
+        // Stop at the state root itself; do not climb above it.
+        if root.as_deref() == Some(ancestor) {
+            break;
+        }
+    }
     std::fs::create_dir_all(dir).map_err(|error| format!("Cannot create the OAuth state directory {}: {error}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // Tighten every level we own so the signing key stays private even if a
-        // previous run left looser permissions behind.
-        for ancestor in dir.ancestors().take(3) {
-            if ancestor.as_os_str().is_empty() {
-                break;
-            }
-            std::fs::set_permissions(ancestor, std::fs::Permissions::from_mode(0o700))
-                .map_err(|error| format!("Cannot secure the OAuth state directory {}: {error}", ancestor.display()))?;
+        for path in to_harden {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("Cannot secure the OAuth state directory {}: {error}", path.display()))?;
         }
     }
     Ok(())
@@ -237,6 +269,26 @@ mod tests {
         assert_ne!(keyring_profile_for("academic"), keyring_profile_for("experimental"));
     }
 
+    /// Regression: a channel composed only of dots (`.`, `..`, `...`) must be rejected,
+    /// because joining it to the state dir would escape the directory
+    /// (`AXIALCAD_MCP_CHANNEL=".."` used to resolve outside the state root).
+    #[test]
+    fn dot_only_channels_are_rejected() {
+        assert_eq!(valid_channel("."), None);
+        assert_eq!(valid_channel(".."), None);
+        assert_eq!(valid_channel("..."), None);
+        assert_eq!(valid_channel(""), None);
+        assert_eq!(valid_channel("   "), None);
+        // Dots inside a real name are fine; only dot-only names are rejected.
+        assert_eq!(valid_channel("..evil").as_deref(), Some("..evil"));
+        assert_eq!(valid_channel("my.channel").as_deref(), Some("my.channel"));
+        assert_eq!(valid_channel("experimental").as_deref(), Some("experimental"));
+        // state_dir_from can never join a dot-only channel into the path.
+        let xdg = Path::new("/xdg/data");
+        assert_eq!(state_dir_from(Some(xdg), None, ".."), Some(PathBuf::from("/xdg/data/axialcad-mcp/academic")));
+        assert_eq!(state_dir_from(Some(xdg), None, "."), Some(PathBuf::from("/xdg/data/axialcad-mcp/academic")));
+    }
+
     #[test]
     fn state_dir_prefers_override_then_xdg_then_channel_isolation() {
         let xdg = Path::new("/xdg/data");
@@ -278,6 +330,31 @@ mod tests {
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Regression: with a state dir override inside an existing directory (e.g.
+    /// `AXIALCAD_MCP_STATE_DIR=~/state`), the pre-existing parent must keep its
+    /// permissions — the old code chmod'ed up to 3 ancestors unconditionally and
+    /// could turn `$HOME` into 0700.
+    #[cfg(unix)]
+    #[test]
+    fn ensure_oauth_state_dir_never_hardens_preexisting_ancestors() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("axialcad-mcp-ancestor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = base.join("state").join("oauth");
+        ensure_oauth_state_dir(&dir).unwrap();
+        // The pre-existing ancestor keeps its permissions.
+        let mode = std::fs::metadata(&base).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "pre-existing ancestor must not be chmod'ed, got {mode:o}");
+        // The directories this call created are hardened.
+        for created in [base.join("state"), dir.clone()] {
+            let mode = std::fs::metadata(&created).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{} must be 0700", created.display());
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

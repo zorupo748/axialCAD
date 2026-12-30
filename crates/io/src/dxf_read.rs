@@ -69,17 +69,23 @@ fn transparency_440(v: i64) -> Transparency {
 fn common(t: &T) -> Common {
     let mut c = Common { layer: t.s(8).unwrap_or_else(|| "0".into()), linetype: t.s(6).unwrap_or_else(|| "ByLayer".into()), ..Common::default() };
     if let Some(v) = t.i(62) {
-        c.color = Color::from_aci(v as i16);
+        // Hostile group 62 (e.g. 65537) must not truncate into a valid ACI: fall back to
+        // 256 = ByLayer, as dxf_mline.rs does.
+        c.color = Color::from_aci(i16::try_from(v).unwrap_or(256));
         if v < 0 {
             c.color = Color::ByLayer;
             c.visible = true;
         }
     }
     if let Some(tc) = t.i(420) {
-        c.color = Color::True(Rgb::from_u32(tc as u32));
+        // Group 420 is 0xRRGGBB: a negative or wider-than-24-bit value is invalid and
+        // keeps the default color instead of truncating `as u32`.
+        if let Some(rgb) = u32::try_from(tc).ok().filter(|v| *v <= 0xFF_FFFF) {
+            c.color = Color::True(Rgb::from_u32(rgb));
+        }
     }
     if let Some(lw) = t.i(370) {
-        c.lineweight = Lineweight::from_dxf(lw as i16);
+        c.lineweight = i16::try_from(lw).map(Lineweight::from_dxf).unwrap_or(Lineweight::ByLayer);
     }
     if let Some(s) = t.f(48) {
         c.ltscale = if s > 0.0 { s } else { 1.0 };
@@ -492,7 +498,10 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
             if kind == "SOLID" { EntityKind::Solid(Solid { corners }) } else { EntityKind::Trace(Solid { corners }) }
         }
         "MLINE" => EntityKind::MLine(crate::dxf_mline::read_entity(tags)),
-        "3DFACE" => EntityKind::Face3d(Face3d { corners: [t.p(10), t.p(11), t.p(12), t.p(13)], hidden_edges: t.i(70).unwrap_or(0) as u8 }),
+        "3DFACE" => EntityKind::Face3d(Face3d {
+            corners: [t.p(10), t.p(11), t.p(12), t.p(13)],
+            hidden_edges: u8::try_from(t.i(70).unwrap_or(0)).unwrap_or(0),
+        }),
         "HATCH" => {
             let mut k = hatch(tags, &t)?;
             if c.extrusion.z < 0.0
@@ -514,7 +523,7 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
             height: t.fd(41, 1.0),
             view_center: Vec2::new(t.fd(12, 0.0), t.fd(22, 0.0)),
             view_height: t.fd(45, 1.0),
-            id: t.i(69).unwrap_or(0) as u32,
+            id: u32::try_from(t.i(69).unwrap_or(0)).unwrap_or(0),
             locked: t.i(90).unwrap_or(0) & 16384 != 0,
             frozen_layers: crate::dxf_ext::read_frozen(tags),
             layer_colors: crate::dxf_ext::read_layer_colors(tags),
@@ -543,7 +552,7 @@ fn entity_with_table_budget(kind: &str, tags: &[Tag], table_cells_left: &mut usi
             })
         }
         "CADCRAFT_SOLID3D" => {
-            let schema_version = t.i(90).unwrap_or(1) as u32;
+            let schema_version = u32::try_from(t.i(90).unwrap_or(1)).unwrap_or(1);
             let status_code = t.i(70).unwrap_or(0);
             let min = t.p(10);
             let max = t.p(11);
@@ -874,7 +883,7 @@ fn hatch(tags: &[Tag], t: &T) -> Option<EntityKind> {
         scale,
         angle,
         associative: t.i(71).unwrap_or(0) != 0,
-        style: t.i(75).unwrap_or(0) as u8,
+        style: u8::try_from(t.i(75).unwrap_or(0)).unwrap_or(0),
         // The first 30 is the elevation point's z (boundary points are 2D).
         elevation: t.f(30).filter(|z| z.is_finite()).unwrap_or(0.0),
         gradient: gradient(tags),
@@ -1278,7 +1287,7 @@ fn parse_entities(
             "3DFACE" => {
                 let x = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP);
                 if x.iter().any(|tg| tg.code == 1000 && tg.str() == "SOLID3D_BEGIN") {
-                    let schema_version = x.iter().find(|tg| tg.code == 1070).map(Tag::i64).unwrap_or(1) as u32;
+                    let schema_version = u32::try_from(x.iter().find(|tg| tg.code == 1070).map(Tag::i64).unwrap_or(1)).unwrap_or(1);
                     // The marker comes first; the recipe's strings follow it, here and (when it
                     // is long) on the faces after this one.
                     let recipe_strings =
@@ -1289,7 +1298,7 @@ fn parse_entities(
                     let first = [t.p(10), t.p(11), t.p(12), t.p(13)];
                     // A face of no size only carries the recipe.
                     if first.iter().any(|c| *c != first[0]) {
-                        faces.push(Face3d { corners: first, hidden_edges: t.i(70).unwrap_or(0) as u8 });
+                        faces.push(Face3d { corners: first, hidden_edges: u8::try_from(t.i(70).unwrap_or(0)).unwrap_or(0) });
                     }
 
                     while let Some((k2, t2)) = recs.get(i) {
@@ -1306,7 +1315,7 @@ fn parse_entities(
                                 let tt2 = T(t2);
                                 faces.push(Face3d {
                                     corners: [tt2.p(10), tt2.p(11), tt2.p(12), tt2.p(13)],
-                                    hidden_edges: tt2.i(70).unwrap_or(0) as u8,
+                                    hidden_edges: u8::try_from(tt2.i(70).unwrap_or(0)).unwrap_or(0),
                                 });
                                 i += 1;
                                 continue;
@@ -1600,7 +1609,7 @@ fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                     name: name.clone(),
                     color: Color::Index(aci.unsigned_abs().clamp(1, 255) as u8),
                     linetype: t.s(6).unwrap_or_else(|| "Continuous".into()),
-                    lineweight: t.i(370).map(|v| Lineweight::from_dxf(v as i16)).unwrap_or(Lineweight::Default),
+                    lineweight: t.i(370).and_then(|v| i16::try_from(v).ok()).map(Lineweight::from_dxf).unwrap_or(Lineweight::Default),
                     on: aci >= 0,
                     frozen: flags & 1 != 0,
                     locked: flags & 4 != 0,
@@ -1608,8 +1617,10 @@ fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                     plot: t.i(290).unwrap_or(1) != 0,
                     ..Layer::default()
                 };
-                if let Some(tc) = t.i(420) {
-                    l.color = Color::True(Rgb::from_u32(tc as u32));
+                if let Some(tc) = t.i(420)
+                    && let Some(rgb) = u32::try_from(tc).ok().filter(|v| *v <= 0xFF_FFFF)
+                {
+                    l.color = Color::True(Rgb::from_u32(rgb));
                 }
                 if let Some(n) = t.s(390).and_then(|h| rx.pstyles.get(&h.trim().to_ascii_uppercase())) {
                     l.plot_style = n.clone();
@@ -1920,7 +1931,12 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize) -> Result<Drawing> {
                         // LAYOUT has two 330s: owner dict and the block record; take the last.
                         let br = tg.iter().rfind(|x| x.code == 330).map(Tag::str).unwrap_or_default();
                         let plot = T(tg.get(..start).unwrap_or(&[]));
-                        layout_objs.push((t.s(1).unwrap_or_default(), t.i(71).unwrap_or(0) as u32, br.to_ascii_uppercase(), page_setup(&plot)));
+                        layout_objs.push((
+                            t.s(1).unwrap_or_default(),
+                            u32::try_from(t.i(71).unwrap_or(0)).unwrap_or(0),
+                            br.to_ascii_uppercase(),
+                            page_setup(&plot),
+                        ));
                     }
                 }
             }
@@ -2642,5 +2658,112 @@ mod table_budget_tests {
         };
         assert_eq!(block.entities.iter().map(|e| count(e)).sum::<usize>(), 2);
         assert_eq!(d.model.iter().map(|e| count(e)).sum::<usize>(), 0);
+    }
+}
+
+#[cfg(test)]
+mod hostile_cast_tests {
+    use super::*;
+
+    /// Group 62 = 65537 used to truncate `as i16` to 1 (red) instead of ByLayer.
+    #[test]
+    fn hostile_color_group_falls_back_to_bylayer() {
+        assert_eq!(common(&T(&[Tag::i(62, 65537)])).color, Color::ByLayer);
+        assert_eq!(common(&T(&[Tag::i(62, 5)])).color, Color::Index(5));
+        let c = common(&T(&[Tag::i(62, -3)]));
+        assert_eq!(c.color, Color::ByLayer);
+        assert!(c.visible, "a negative 62 still means layer-off");
+    }
+
+    /// Group 420 is 0xRRGGBB: a negative or wider-than-24-bit value is invalid, not truncated.
+    #[test]
+    fn hostile_true_color_group_is_ignored() {
+        assert_eq!(common(&T(&[Tag::i(420, -1)])).color, Color::ByLayer);
+        assert_eq!(common(&T(&[Tag::i(420, 0x1FF_FFFF)])).color, Color::ByLayer);
+        assert_eq!(common(&T(&[Tag::i(420, 0xFF0000)])).color, Color::True(Rgb::from_u32(0xFF0000)));
+    }
+
+    /// Group 370 = 65537 used to truncate `as i16` to 1, a real 0.01 mm lineweight.
+    #[test]
+    fn hostile_lineweight_group_does_not_truncate() {
+        assert_eq!(common(&T(&[Tag::i(370, 65537)])).lineweight, Lineweight::ByLayer);
+        assert_eq!(common(&T(&[Tag::i(370, 50)])).lineweight, Lineweight::Mm100(50));
+    }
+
+    /// 3DFACE group 70 = 257 used to truncate `as u8` to 1 (hiding edge 0).
+    #[test]
+    fn hostile_hidden_edges_fall_back_to_zero() {
+        let (_, k) = entity_from_groups("3DFACE", &[Tag::i(70, 257)]).expect("3DFACE parses");
+        let EntityKind::Face3d(f) = k else { panic!("expected Face3d") };
+        assert_eq!(f.hidden_edges, 0);
+        let (_, k) = entity_from_groups("3DFACE", &[Tag::i(70, 3)]).expect("3DFACE parses");
+        let EntityKind::Face3d(f) = k else { panic!("expected Face3d") };
+        assert_eq!(f.hidden_edges, 3);
+    }
+
+    /// VIEWPORT group 69 = -1 used to truncate `as u32` to u32::MAX.
+    #[test]
+    fn hostile_viewport_id_falls_back_to_zero() {
+        let (_, k) = entity_from_groups("VIEWPORT", &[Tag::i(69, -1)]).expect("VIEWPORT parses");
+        let EntityKind::Viewport(v) = k else { panic!("expected Viewport") };
+        assert_eq!(v.id, 0);
+        let (_, k) = entity_from_groups("VIEWPORT", &[Tag::i(69, 7)]).expect("VIEWPORT parses");
+        let EntityKind::Viewport(v) = k else { panic!("expected Viewport") };
+        assert_eq!(v.id, 7);
+    }
+
+    /// HATCH group 75 = 257 used to truncate `as u8` to 1.
+    #[test]
+    fn hostile_hatch_style_falls_back_to_zero() {
+        let tags = vec![
+            Tag::i(70, 1), // solid fill
+            Tag::i(75, 257),
+            Tag::i(91, 1), // one boundary loop
+            Tag::i(92, 3), // outer polyline loop
+            Tag::i(93, 3), // three vertices
+            Tag::f(10, 0.0),
+            Tag::f(20, 0.0),
+            Tag::f(10, 1.0),
+            Tag::f(20, 0.0),
+            Tag::f(10, 0.0),
+            Tag::f(20, 1.0),
+        ];
+        let (_, k) = entity_from_groups("HATCH", &tags).expect("HATCH parses");
+        let EntityKind::Hatch(h) = k else { panic!("expected Hatch") };
+        assert_eq!(h.style, 0);
+    }
+
+    /// CADCRAFT_SOLID3D group 90 = -1 used to truncate `as u32` to u32::MAX.
+    #[test]
+    fn hostile_solid3d_schema_version_falls_back_to_one() {
+        let (_, k) = entity_from_groups("CADCRAFT_SOLID3D", &[Tag::i(90, -1)]).expect("SOLID3D parses");
+        let EntityKind::Solid3d(s) = k else { panic!("expected Solid3d") };
+        assert_eq!(s.schema_version, 1);
+        let (_, k) = entity_from_groups("CADCRAFT_SOLID3D", &[Tag::i(90, 2)]).expect("SOLID3D parses");
+        let EntityKind::Solid3d(s) = k else { panic!("expected Solid3d") };
+        assert_eq!(s.schema_version, 2);
+    }
+
+    /// End to end: hostile LAYER table groups (370/420), a LAYOUT order (71) and the
+    /// SOLID3D_BEGIN xdata (1070) plus face flags (70) must not truncate into valid values.
+    #[test]
+    fn hostile_dxf_groups_do_not_truncate_end_to_end() {
+        let dxf = "0\nSECTION\n2\nTABLES\n0\nLAYER\n2\nHOSTILE\n70\n0\n62\n7\n370\n65537\n420\n-1\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\n3DFACE\n8\n0\n70\n257\n10\n0\n20\n0\n30\n0\n11\n1\n21\n0\n31\n0\n12\n1\n22\n1\n32\n0\n13\n1\n23\n1\n33\n0\n1001\nCADCRAFT\n1000\nSOLID3D_BEGIN\n1070\n-1\n0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n0\nLAYOUT\n100\nAcDbLayout\n1\nLayout1\n71\n-1\n330\nABC123\n0\nENDSEC\n0\nEOF\n";
+        let d = read(dxf.as_bytes()).expect("hostile DXF still reads");
+        let layer = d.layers.iter().find(|l| l.name == "HOSTILE").expect("layer read");
+        assert_eq!(layer.color, Color::Index(7), "420 = -1 is invalid, keeps the ACI color");
+        assert_eq!(layer.lineweight, Lineweight::Default, "370 = 65537 does not truncate to 0.01 mm");
+        let layout = d.layouts.iter().find(|l| l.name == "Layout1").expect("layout read");
+        assert_eq!(layout.tab_order, 0, "71 = -1 does not truncate to u32::MAX");
+        let solid = d
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::Solid3d(s) => Some(s),
+                _ => None,
+            })
+            .expect("SOLID3D entity read");
+        assert_eq!(solid.schema_version, 1, "xdata 1070 = -1 does not truncate to u32::MAX");
+        assert_eq!(solid.faces[0].hidden_edges, 0, "face 70 = 257 does not truncate to 1");
     }
 }

@@ -392,9 +392,17 @@ impl Parser {
     /// of the transformed shape — a linear map sends the unit circle to an ellipse whose
     /// semi-axes are the square roots of the eigenvalues of `A·Aᵀ`.
     fn add_rounded(&mut self, center_user: Vec2, rx: f64, ry: f64) -> Result<()> {
+        // Hostile input: non-finite parameters or a transform that maps them out of range
+        // must never reach the entity as NaN/inf geometry — skip the shape instead.
+        if !center_user.x.is_finite() || !center_user.y.is_finite() || !rx.is_finite() || !ry.is_finite() {
+            return Ok(());
+        }
         let center = self.map(center_user);
         let bx = self.map_vec(Vec2::new(rx, 0.0));
         let by = self.map_vec(Vec2::new(0.0, ry));
+        if !center.x.is_finite() || !center.y.is_finite() || !bx.x.is_finite() || !bx.y.is_finite() || !by.x.is_finite() || !by.y.is_finite() {
+            return Ok(());
+        }
         let len = |v: Vec2| v.x.hypot(v.y);
         let (lbx, lby, dot) = (len(bx), len(by), bx.x * by.x + bx.y * by.y);
         if lbx.is_finite() && lby.is_finite() && (lbx - lby).abs() <= 1e-9 * (lbx + lby) && dot.abs() <= 1e-9 * lbx * lby {
@@ -423,6 +431,11 @@ impl Parser {
         };
         let ratio = (l_min.max(0.0).sqrt() / s_max).clamp(1e-9, 1.0);
         let major = center + axis * s_max;
+        // Huge finite radii (e.g. rx = 1e200) overflow the intermediates to inf/NaN;
+        // NaN.clamp yields NaN — never emit an ellipse with non-finite axes.
+        if !s_max.is_finite() || !ratio.is_finite() || !major.x.is_finite() || !major.y.is_finite() {
+            return Ok(());
+        }
         self.add(EntityKind::Ellipse(Ellipse { center: v3(center), major: v3(major), ratio, start: 0.0, end: std::f64::consts::TAU }))
     }
 
@@ -1020,7 +1033,13 @@ fn flatten_arc(m: &Mat3, p0: Vec2, p1: Vec2, rx: f64, ry: f64, rot_deg: f64, lar
     for k in 0..=steps {
         let t = theta + delta * (k as f64) / (steps as f64);
         let local = Vec2::new(rx * t.cos(), ry * t.sin());
-        out.push(m.apply(c + axes.apply_vec(local)));
+        let p = m.apply(c + axes.apply_vec(local));
+        // Hostile magnitudes (rx = 1e200) can overflow the sampling to NaN/inf: refuse
+        // the arc instead of emitting non-finite vertices into the polyline.
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return Err(IoError::Format("SVG: elliptical arc samples non-finite geometry".into()));
+        }
+        out.push(p);
     }
     Ok(out)
 }
@@ -1029,7 +1048,18 @@ fn flatten_arc(m: &Mat3, p0: Vec2, p1: Vec2, rx: f64, ry: f64, rot_deg: f64, lar
 /// frame the points are given in. Returns the centre, the start parameter and the signed
 /// sweep.
 fn elliptical_params(p0: Vec2, p1: Vec2, rx: f64, ry: f64, phi: f64, large: bool, sweep: bool) -> Option<(Vec2, f64, f64)> {
-    if rx <= 0.0 || ry <= 0.0 {
+    // Hostile input: non-finite or non-positive radii, and non-finite points/rotation,
+    // are rejected up front (NaN comparisons are false, so `rx <= 0.0` alone does not catch them).
+    if !rx.is_finite()
+        || !ry.is_finite()
+        || rx <= 0.0
+        || ry <= 0.0
+        || !p0.x.is_finite()
+        || !p0.y.is_finite()
+        || !p1.x.is_finite()
+        || !p1.y.is_finite()
+        || !phi.is_finite()
+    {
         return None;
     }
     let (sphi, cphi) = phi.sin_cos();
@@ -1062,7 +1092,13 @@ fn elliptical_params(p0: Vec2, p1: Vec2, rx: f64, ry: f64, phi: f64, large: bool
     let (vx, vy) = ((-x1 - cxp) / rx, (-y1 - cyp) / ry);
     let theta = angle(1.0, 0.0, ux, uy);
     let ccw = angle(ux, uy, vx, vy).rem_euclid(std::f64::consts::TAU);
-    Some((center, theta, pick_sweep(ccw, large, sweep)))
+    let delta = pick_sweep(ccw, large, sweep);
+    // Huge finite radii (e.g. rx = 1e200) overflow the intermediates (rx*rx = inf) into
+    // NaN center/theta/delta; refuse them instead of sampling NaN vertices.
+    if !center.x.is_finite() || !center.y.is_finite() || !theta.is_finite() || !delta.is_finite() {
+        return None;
+    }
+    Some((center, theta, delta))
 }
 
 #[cfg(test)]
@@ -1084,5 +1120,46 @@ mod tests {
         assert_eq!(arc_of("M10 10 a20 20 0 0120 20"), spaced);
         assert_eq!(arc_of("M10 10 a20 20 0 1 0 20 20"), (true, false, spaced.2));
         assert!(arc_of("M10 10 a20 20 0 10-20 20").0);
+    }
+
+    /// Regression: huge but finite radii overflow the arc intermediates (rx*rx = inf,
+    /// ry*ry = 0) into a NaN centre/theta/delta that flatten_arc used to sample as NaN
+    /// vertices. They must be refused; sane arcs still flatten to finite points.
+    #[test]
+    fn hostile_arc_radii_are_rejected() {
+        assert!(elliptical_params(Vec2::ZERO, Vec2::new(100.0, 100.0), 1e200, 1e-200, 0.0, false, true).is_none());
+        assert!(elliptical_params(Vec2::ZERO, Vec2::new(100.0, 100.0), f64::NAN, 50.0, 0.0, false, true).is_none());
+        assert!(elliptical_params(Vec2::ZERO, Vec2::new(100.0, 100.0), 50.0, f64::INFINITY, 0.0, false, true).is_none());
+        assert!(flatten_arc(&Mat3::IDENTITY, Vec2::ZERO, Vec2::new(100.0, 100.0), 1e200, 1e-200, 0.0, false, true).is_err());
+        let pts = flatten_arc(&Mat3::IDENTITY, Vec2::ZERO, Vec2::new(100.0, 100.0), 50.0, 50.0, 0.0, false, true).expect("sane arc flattens");
+        assert!(!pts.is_empty() && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    }
+
+    /// Regression: a huge but finite transform overflowed the ellipse axes to inf and
+    /// `NaN.clamp` yielded a NaN ratio that was emitted into the drawing; NaN parameters
+    /// produced a CIRCLE with a NaN centre. Both must be skipped, never emitted.
+    #[test]
+    fn add_rounded_never_emits_non_finite_geometry() {
+        let mut p = Parser::new();
+        p.stack.push(Mat3 { a: 1e200, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 });
+        p.add_rounded(Vec2::ZERO, 10.0, 10.0).expect("hostile ellipse is skipped, not an error");
+        assert_eq!(p.drawing.model.len(), 0, "no NaN-ratio ellipse may be emitted");
+        p.add_rounded(Vec2::new(f64::NAN, 0.0), 10.0, 10.0).expect("NaN centre is skipped");
+        assert_eq!(p.drawing.model.len(), 0);
+        // A sane ellipse under the identity still emits.
+        let mut q = Parser::new();
+        q.add_rounded(Vec2::ZERO, 10.0, 5.0).expect("sane ellipse emits");
+        assert_eq!(q.drawing.model.len(), 1);
+    }
+
+    /// End to end: a hostile SVG must fail cleanly or skip the shape, never emit NaN/inf vertices.
+    #[test]
+    fn hostile_svg_never_yields_non_finite_geometry() {
+        let arc = r#"<svg xmlns="http://www.w3.org/2000/svg"><g transform="scale(2 1)"><path d="M0 0 A 1e200 1e-200 0 0 1 100 100"/></g></svg>"#;
+        assert!(read(arc.as_bytes()).is_err(), "the unconvertible arc is refused, not sampled as NaN");
+        let ellipse =
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><g transform="matrix(1e200 0 0 1 0 0)"><ellipse cx="0" cy="0" rx="10" ry="10"/></g></svg>"#;
+        let d = read(ellipse.as_bytes()).expect("hostile ellipse is skipped, the file still reads");
+        assert_eq!(d.model.len(), 0);
     }
 }

@@ -14,6 +14,9 @@ use crate::solid::BrepSolid;
 #[derive(Default)]
 pub struct TruckBackend {
     solids: Vec<Option<BrepSolid>>,
+    /// Released slot indices available for reuse (free-list, mirror of the C++
+    /// helper's `g_free`): a long session does not grow the slab monotonically.
+    free: Vec<u64>,
 }
 
 impl TruckBackend {
@@ -23,8 +26,16 @@ impl TruckBackend {
     }
 
     fn put(&mut self, solid: BrepSolid) -> KernelHandle {
-        self.solids.push(Some(solid));
-        KernelHandle((self.solids.len() - 1) as u64)
+        match self.free.pop() {
+            Some(slot) => {
+                self.solids[slot as usize] = Some(solid);
+                KernelHandle(slot)
+            }
+            None => {
+                self.solids.push(Some(solid));
+                KernelHandle((self.solids.len() - 1) as u64)
+            }
+        }
     }
 
     fn get(&self, handle: KernelHandle) -> Result<&BrepSolid, BrepError> {
@@ -116,7 +127,7 @@ impl KernelBackend for TruckBackend {
     }
 
     fn bounds(&mut self, handle: KernelHandle) -> Result<([f64; 3], [f64; 3]), BrepError> {
-        let b = self.get(handle)?.bounding_box();
+        let b = self.get(handle)?.try_bounding_box()?;
         Ok(([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
     }
 
@@ -176,7 +187,13 @@ impl KernelBackend for TruckBackend {
 
     fn release(&mut self, handle: KernelHandle) -> Result<(), BrepError> {
         let slot = self.solids.get_mut(handle.0 as usize).ok_or_else(|| BrepError::Backend(format!("truck: bad handle {}", handle.0)))?;
+        if slot.is_none() {
+            // Double release: pushing the slot into the free-list twice would
+            // hand the same slot to two live handles.
+            return Err(BrepError::Backend(format!("truck: handle {} already released", handle.0)));
+        }
         *slot = None;
+        self.free.push(handle.0);
         Ok(())
     }
 }

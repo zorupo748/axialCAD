@@ -30,7 +30,7 @@ mod lm;
 mod model;
 mod residual;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cadcraft_doc::{Constraint, ConstraintKind, Drawing, GeomRef, Handle};
 use cadcraft_geom::Vec2;
@@ -170,8 +170,24 @@ pub fn next_name(d: &Drawing, kind: ConstraintKind) -> String {
 }
 
 /// Next free constraint id.
+///
+/// Never returns an id already in use: when the `max + 1` candidate saturates
+/// (`u32::MAX` already in use, as can happen with ids deserialized from a file
+/// without validation) or is otherwise taken, a bounded scan from 1 finds a
+/// free id — among `used.len() + 1` candidates at least one is free.
 pub fn next_id(d: &Drawing) -> u32 {
-    d.constraints.iter().map(|c| c.id).max().map_or(1, |m| m.saturating_add(1))
+    let mut used = HashSet::with_capacity(d.constraints.len() + 1);
+    let mut max = 0u32;
+    for c in &d.constraints {
+        used.insert(c.id);
+        max = max.max(c.id);
+    }
+    let candidate = max.checked_add(1).unwrap_or(1);
+    if !used.contains(&candidate) {
+        return candidate;
+    }
+    let bound = (used.len() as u32).saturating_add(1);
+    (1..=bound).find(|id| !used.contains(id)).unwrap_or(candidate)
 }
 
 // ---------------- systems ----------------

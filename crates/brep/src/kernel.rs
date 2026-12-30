@@ -297,24 +297,22 @@ const MAX_DISPLAY_DETAIL: f64 = 1e-4;
 
 /// Evaluate a recipe with the active backend.
 ///
-/// Dispatch is decided by the holder itself, not by [`backend_name`]:
-/// a holder without a kernel must report its recorded error through
-/// [`with_backend`] — it must never silently evaluate with Truck
-/// (project rule: no silent fallback).
+/// The dispatch decision is taken inside [`with_backend`], while the registry
+/// lock is held for the whole evaluation: a concurrent [`force_backend`] can
+/// no longer swap the backend between the decision and its use (TOCTOU), so a
+/// result is never labeled with a backend that did not produce it. A holder
+/// without a kernel must report its recorded error through [`with_backend`] —
+/// it must never silently evaluate with Truck (project rule: no silent
+/// fallback).
 pub fn evaluate(recipe: &Recipe) -> Result<EvaluatedSolid, BrepError> {
-    let is_truck = match holder().lock() {
-        Ok(guard) => matches!(&*guard, Holder::Truck(_)),
-        // Poisoned lock: let with_backend report the error.
-        Err(_) => false,
-    };
-    if is_truck { evaluate_truck(recipe) } else { evaluate_occt(recipe) }
+    with_backend(|b| if b.name() == "truck" { evaluate_truck(recipe) } else { evaluate_occt(b, recipe) })
 }
 
 fn evaluate_truck(recipe: &Recipe) -> Result<EvaluatedSolid, BrepError> {
     // Existing Truck path, unchanged (keeps the coplanar through-bore fast
     // path and all BUG-006 fixes in vendor/truck).
     let solid = recipe.evaluate()?;
-    let bbox = solid.bounding_box();
+    let bbox = solid.try_bounding_box()?;
     let boundaries = solid.boundaries_count() as u64;
     let is_empty = solid.is_empty();
     let valid = match solid.triangulate(0.1) {
@@ -342,65 +340,66 @@ fn evaluate_truck(recipe: &Recipe) -> Result<EvaluatedSolid, BrepError> {
     })
 }
 
+/// Evaluate the recipe through an already-dispatched backend (`b`): the
+/// caller (`evaluate`) holds the registry lock via [`with_backend`], so `b` is
+/// guaranteed to be the backend that was selected for this evaluation.
 #[cfg(not(target_arch = "wasm32"))]
-fn evaluate_occt(recipe: &Recipe) -> Result<EvaluatedSolid, BrepError> {
-    with_backend(|b| {
-        let (final_handle, all_handles) = evaluate_recipe_on(b, recipe)?;
-        let result = (|| {
-            let counts = b.counts(final_handle)?;
-            if counts.solids == 0 {
-                // Empty result (e.g. disjoint intersection): report it as an
-                // empty evaluation so the engine rejects it with its own
-                // "empty solid" error instead of a helper "empty bounds"
-                // failure. No bounds/volume queries on a void shape.
-                return Ok(EvaluatedSolid {
-                    bbox: Bounds3::EMPTY,
-                    boundaries: counts.shells,
-                    valid: true,
-                    counts,
-                    backend: "occt",
-                    volume: 0.0,
-                    surface_area: 0.0,
-                    repr: Repr::Occt(Vec::new()),
-                });
-            }
-            let (min, max) = b.bounds(final_handle)?;
-            // OCCT builds a shape even from a self-intersecting profile or a
-            // direction lying in the profile's plane. Such a result has no
-            // inside, so it must not reach the drawing as a solid.
-            let valid = b.is_valid(final_handle)?;
-            if !valid && (0..3).all(|i| max[i] - min[i] < 10.0 * OCCT_PRECISION) {
-                return Err(BrepError::InvalidGeometry(format!("the solid is smaller than the kernel can represent ({OCCT_PRECISION:e} units)")));
-            }
-            if !valid {
-                return Err(BrepError::InvalidGeometry("the result is not a valid solid (self-intersecting or open boundary)".into()));
-            }
-            let volume = b.volume(final_handle)?;
-            if !(volume.is_finite() && volume > 0.0) {
-                return Err(BrepError::InvalidGeometry(format!("the result encloses no volume ({volume})")));
-            }
-            let surface_area = b.surface_area(final_handle)?;
-            let payload = b.serialize(final_handle)?;
-            Ok(EvaluatedSolid {
-                bbox: Bounds3::new(Vec3::new(min[0], min[1], min[2]), Vec3::new(max[0], max[1], max[2])),
+fn evaluate_occt(b: &mut dyn KernelBackend, recipe: &Recipe) -> Result<EvaluatedSolid, BrepError> {
+    let (final_handle, all_handles) = evaluate_recipe_on(b, recipe)?;
+    let result = (|| {
+        let counts = b.counts(final_handle)?;
+        if counts.solids == 0 {
+            // Empty result (e.g. disjoint intersection): report it as an
+            // empty evaluation so the engine rejects it with its own
+            // "empty solid" error instead of a helper "empty bounds"
+            // failure. No bounds/volume queries on a void shape.
+            return Ok(EvaluatedSolid {
+                bbox: Bounds3::EMPTY,
                 boundaries: counts.shells,
-                valid,
+                valid: true,
                 counts,
                 backend: "occt",
-                volume,
-                surface_area,
-                repr: Repr::Occt(payload),
-            })
-        })();
-        for h in all_handles {
-            let _ = b.release(h);
+                volume: 0.0,
+                surface_area: 0.0,
+                repr: Repr::Occt(Vec::new()),
+            });
         }
-        result
-    })
+        let (min, max) = b.bounds(final_handle)?;
+        // OCCT builds a shape even from a self-intersecting profile or a
+        // direction lying in the profile's plane. Such a result has no
+        // inside, so it must not reach the drawing as a solid.
+        let valid = b.is_valid(final_handle)?;
+        if !valid && (0..3).all(|i| max[i] - min[i] < 10.0 * OCCT_PRECISION) {
+            return Err(BrepError::InvalidGeometry(format!("the solid is smaller than the kernel can represent ({OCCT_PRECISION:e} units)")));
+        }
+        if !valid {
+            return Err(BrepError::InvalidGeometry("the result is not a valid solid (self-intersecting or open boundary)".into()));
+        }
+        let volume = b.volume(final_handle)?;
+        if !(volume.is_finite() && volume > 0.0) {
+            return Err(BrepError::InvalidGeometry(format!("the result encloses no volume ({volume})")));
+        }
+        let surface_area = b.surface_area(final_handle)?;
+        let payload = b.serialize(final_handle)?;
+        Ok(EvaluatedSolid {
+            bbox: Bounds3::new(Vec3::new(min[0], min[1], min[2]), Vec3::new(max[0], max[1], max[2])),
+            boundaries: counts.shells,
+            valid,
+            counts,
+            backend: "occt",
+            volume,
+            surface_area,
+            repr: Repr::Occt(payload),
+        })
+    })();
+    for h in all_handles {
+        let _ = b.release(h);
+    }
+    result
 }
 
 #[cfg(target_arch = "wasm32")]
-fn evaluate_occt(_recipe: &Recipe) -> Result<EvaluatedSolid, BrepError> {
+fn evaluate_occt(_b: &mut dyn KernelBackend, _recipe: &Recipe) -> Result<EvaluatedSolid, BrepError> {
     Err(BrepError::Backend("the OCCT backend is not available on wasm32".into()))
 }
 
@@ -499,4 +498,63 @@ pub fn kernel_mesh_to_triangle_mesh(m: &crate::backend::KernelMesh) -> TriangleM
         normals.push(if len > 0.0 { n / len } else { Vec3::ZERO });
     }
     TriangleMesh { positions, triangles, normals }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Regression test for the TOCTOU between the dispatch decision in
+    /// [`evaluate`] and the backend that actually evaluates the recipe: the
+    /// decision is taken inside [`with_backend`], while the registry lock is
+    /// held, so a concurrent registry swap can never label a result with a
+    /// backend that did not produce it.
+    ///
+    /// A churn thread swaps the registry directly between `Truck` and
+    /// `Misconfigured` (no helper process is spawned, so the churn stays
+    /// cheap). With the old two-lock dispatch, an evaluation that read
+    /// `Misconfigured` could reach `with_backend` after the swap to `Truck`
+    /// and return a result labeled `"occt"` built by the Truck backend. With
+    /// the fix no OCCT holder is ever installed, so every successful
+    /// evaluation is labeled `"truck"`.
+    #[test]
+    fn evaluate_dispatch_is_atomic_with_registry_swaps() {
+        let mut recipe = Recipe::new();
+        recipe.add_feature(1, FeatureOp::Box { origin: Vec3::ZERO, size: Vec3::new(10.0, 10.0, 10.0) });
+
+        // Pre-initialize the registry without reading the environment (which
+        // would spawn the OCCT helper), and leave it in a sane state after.
+        let registry = HOLDER.get_or_init(|| Mutex::new(Holder::Truck(TruckBackend::new())));
+        if let Ok(mut guard) = registry.lock() {
+            *guard = Holder::Truck(TruckBackend::new());
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let churn = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok(mut guard) = registry.lock() {
+                        *guard = Holder::Truck(TruckBackend::new());
+                        *guard = Holder::Misconfigured("test churn".into());
+                    }
+                }
+            })
+        };
+
+        for _ in 0..200 {
+            if let Ok(eval) = evaluate(&recipe) {
+                assert_eq!(eval.backend, "truck", "evaluate() labeled a result with a backend that did not produce it (TOCTOU)");
+            }
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = churn.join();
+        if let Ok(mut guard) = registry.lock() {
+            *guard = Holder::Truck(TruckBackend::new());
+        }
+    }
 }

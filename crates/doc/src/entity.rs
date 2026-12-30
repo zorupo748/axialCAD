@@ -1489,18 +1489,21 @@ impl EntityKind {
     /// Preserves parametric solid recipes, 3D polylines, 3D faces, and 2D elevation. The XY part
     /// goes through the affine matrix (uniform scale plus translation); the Z part is scaled about
     /// the origin's Z, which the 2D matrix cannot carry, so the vertical coordinate is scaled here.
-    pub fn scale_3d(&mut self, origin: Vec3, factor: f64, extrusion: Vec3) {
+    ///
+    /// Returns `false`, changing nothing, when the input is invalid or the entity is a parametric
+    /// `Solid3d` whose recipe rejected the scale (`Solid3d::scale` fails atomically); the caller
+    /// can no longer silently lose that failure.
+    pub fn scale_3d(&mut self, origin: Vec3, factor: f64, extrusion: Vec3) -> bool {
         if !origin.is_finite() || !factor.is_finite() || factor <= 0.0 {
-            return;
+            return false;
         }
         if let EntityKind::Solid3d(s) = self {
-            let _ = s.scale(origin, factor);
-            return;
+            return s.scale(origin, factor);
         }
         if let EntityKind::Ellipse(e) = self {
             e.center = origin + (e.center - origin) * factor;
             e.major = e.major * factor;
-            return;
+            return true;
         }
         if let EntityKind::LwPolyline(p) = self
             && !extrusion.near(Vec3::Z, 1e-6)
@@ -1513,7 +1516,7 @@ impl EntityKind {
             }
             p.elevation = o.z + (p.elevation - o.z) * factor;
             p.const_width *= factor;
-            return;
+            return true;
         }
         let m = Mat3::scale_about(origin.xy(), factor);
         self.transform(&m, extrusion);
@@ -1621,6 +1624,7 @@ impl EntityKind {
             EntityKind::Spline(_) => {}
             EntityKind::Unknown(_) => {}
         }
+        true
     }
 
     /// Whether the object is a curve drawn in a plane not parallel to world XY.
@@ -2181,5 +2185,39 @@ mod grip_tests {
         // 3 vertices + 2 segment midpoints.
         assert_eq!(g.len(), 5, "{g:?}");
         assert!(g.contains(&Vec2::new(0.0, 0.0)) && g.contains(&Vec2::new(5.0, 0.0)));
+    }
+}
+
+#[cfg(test)]
+mod scale_3d_tests {
+    use super::*;
+
+    /// Regression: `scale_3d` must propagate the `bool` of `Solid3d::scale` instead of
+    /// discarding it with `let _ =`. A `Solid3d` whose recipe cannot be evaluated makes
+    /// `Solid3d::scale` return `false` without mutating; `scale_3d` must report that failure.
+    #[test]
+    fn scale_3d_propagates_solid3d_scale_failure() {
+        let mut solid = EntityKind::Solid3d(Solid3d::new(crate::solid3d::Recipe::new()));
+        assert!(!solid.scale_3d(Vec3::ZERO, 2.0, Vec3::Z), "unevaluable recipe must report failure");
+
+        // Invalid input is also reported as failure and changes nothing.
+        let mut line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) });
+        assert!(!line.scale_3d(Vec3::ZERO, 0.0, Vec3::Z));
+        assert!(!line.scale_3d(Vec3::ZERO, f64::NAN, Vec3::Z));
+        assert!(!line.scale_3d(Vec3::new(f64::INFINITY, 0.0, 0.0), 2.0, Vec3::Z));
+        match &line {
+            EntityKind::Line(l) => assert_eq!((l.a, l.b), (Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)), "failed scale must not mutate"),
+            _ => panic!("expected line"),
+        }
+
+        // A valid scale reports success and scales.
+        assert!(line.scale_3d(Vec3::ZERO, 2.0, Vec3::Z));
+        match &line {
+            EntityKind::Line(l) => {
+                assert_eq!(l.a, Vec3::new(0.0, 0.0, 0.0));
+                assert_eq!(l.b, Vec3::new(20.0, 0.0, 0.0));
+            }
+            _ => panic!("expected line"),
+        }
     }
 }

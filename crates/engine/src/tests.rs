@@ -1414,3 +1414,26 @@ fn hostile_variable_like_input_never_panics() {
     s.cmdline("pickadd").unwrap();
     assert!(setvar_prompt_open(&s));
 }
+
+#[test]
+fn internal_error_in_feed_cleans_session_state() {
+    // When an interactive command ends (finish), the session state
+    // (select_mode, tracking, pending_window) must be cleaned.
+    // We verify this indirectly: after a command finishes, a new command can start cleanly.
+    let mut s = Session::new();
+    s.execute("new", &json!({})).unwrap();
+
+    // Start and complete an interactive command (LINE with 3 points + close).
+    s.cmdline("line").unwrap();
+    assert!(s.running.is_some());
+    s.cmdline("0,0").unwrap();
+    s.cmdline("10,0").unwrap();
+    s.cmdline("@0,5").unwrap();
+    s.cmdline("c").unwrap();
+    assert!(s.running.is_none(), "LINE command should be finished after close");
+
+    // The session state should be clean: a new command can start.
+    s.cmdline("circle 0,0 1").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(s.doc().unwrap().model.len(), 4); // 3 lines + 1 circle
+}

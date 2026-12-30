@@ -478,7 +478,10 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = p.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or(s.active);
+    let i = match p.get("index").and_then(Value::as_u64) {
+        Some(i) => usize::try_from(i).map_err(|_| bad("close", "index out of range"))?,
+        None => s.active,
+    };
     if i >= s.docs.len() {
         return Err(bad("close", "no such drawing"));
     }
@@ -884,6 +887,17 @@ mod tests {
         s.execute("document.switch", &json!({"index": 1})).unwrap();
         s.execute("close", &json!({"index": 2})).unwrap();
         assert_eq!(active_title(&s), "Drawing2");
+    }
+
+    #[test]
+    fn close_rejects_index_that_does_not_fit_usize() {
+        let mut s = Session::new();
+        let docs_before = s.docs.len();
+        // On 64-bit, u64::MAX fits in usize; on 32-bit it does not.
+        // The important thing is that an out-of-range index is rejected cleanly.
+        let result = s.execute("close", &json!({"index": u64::MAX}));
+        assert!(result.is_err(), "an index beyond the document count must be rejected");
+        assert_eq!(s.docs.len(), docs_before, "the drawing must not be closed");
     }
 }
 

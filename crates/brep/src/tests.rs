@@ -1383,3 +1383,81 @@ fn coplanar_through_bore_recipe_is_closed_and_matches_volume() -> Result<(), Bre
     }
     Ok(())
 }
+
+#[test]
+fn test_stl_binary_rejects_oob_indices_and_missing_normals() {
+    // Regression: write_stl_binary used to silently substitute Vec3::ZERO for
+    // out-of-bounds vertex indices and missing normals, writing a corrupted
+    // STL without any error. Both must now fail with InvalidGeometry.
+    let oob = TriangleMesh {
+        positions: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+        triangles: vec![[0, 1, 7]],
+        normals: vec![Vec3::new(0.0, 0.0, 1.0)],
+    };
+    let err = oob.to_stl_binary_bytes().expect_err("out-of-bounds vertex index must fail");
+    assert!(matches!(err, BrepError::InvalidGeometry(_)), "{err}");
+
+    let no_normals = TriangleMesh {
+        positions: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+        triangles: vec![[0, 1, 2]],
+        normals: vec![],
+    };
+    let err = no_normals.write_stl_binary(&mut Vec::new()).expect_err("missing triangle normal must fail");
+    assert!(matches!(err, BrepError::InvalidGeometry(_)), "{err}");
+}
+
+#[test]
+fn test_truck_backend_reuses_released_handle_slots() {
+    // Regression: the Truck backend slab grew monotonically because released
+    // slots were never reused (the C++ helper keeps a free-list, g_free).
+    use crate::backend::{KernelBackend, TruckBackend};
+    let mut b = TruckBackend::new();
+    let h1 = b.make_box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).expect("box 1");
+    b.release(h1).expect("release h1");
+    // The released slot must be reused instead of appending a new one.
+    let h2 = b.make_box([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]).expect("box 2");
+    assert_eq!(h1, h2, "released slot must be reused (free-list)");
+    // The reused slot must hold the new solid.
+    assert!(b.volume(h2).is_ok(), "reused slot must serve the new solid");
+    // A double release must be rejected: pushing the slot into the free-list
+    // twice would hand the same slot to two live handles.
+    b.release(h2).expect("release h2");
+    assert!(b.release(h2).is_err(), "double release must be rejected");
+    // The free-list still works after the rejected double release.
+    let h3 = b.make_sphere([0.0, 0.0, 0.0], 1.0).expect("sphere");
+    assert_eq!(h2, h3, "slot must be reusable after a rejected double release");
+}
+
+#[test]
+fn test_try_bounding_box_propagates_instead_of_masking() {
+    // Regression: bounding_box() used to mask tessellation failures as
+    // Bounds3::EMPTY (min=+inf/max=-inf), which downstream code turned into
+    // confusing tol=inf errors. The fallible try_bounding_box() propagates the
+    // error with `?`; bounding_box() remains only as an infallible shim for
+    // out-of-crate callers.
+    //
+    // A tessellation failure needs a kernel panic during discretization, which
+    // no safe public constructor triggers deterministically, so this test pins
+    // the contract: the fallible API, correct bounds on the happy path (both
+    // the cached and the triangulated path), and a genuinely empty solid
+    // reported as Ok(EMPTY) rather than as a failure.
+    let b = BrepSolid::box_dimensions(Vec3::new(10.0, 20.0, 30.0), Vec3::new(100.0, 50.0, 25.0)).expect("box");
+    let cached = b.try_bounding_box().expect("box bounds (cached path)");
+    assert_eq!(cached, b.bounding_box(), "shim and fallible API must agree");
+    assert!((cached.min - Vec3::new(10.0, 20.0, 30.0)).len() < 1e-9);
+    assert!((cached.max - Vec3::new(110.0, 70.0, 55.0)).len() < 1e-9);
+
+    // Triangulated path (no cached bounds): must agree with the shim.
+    let cyl = BrepSolid::cylinder(Vec3::ZERO, 10.0, 50.0, Vec3::new(0.0, 0.0, 1.0)).expect("cylinder");
+    let triangulated = cyl.try_bounding_box().expect("cylinder bounds");
+    assert_eq!(triangulated, cyl.bounding_box(), "shim and fallible API must agree");
+    assert!(!triangulated.is_empty());
+
+    // A genuinely empty solid is not a failure: Ok(EMPTY), not Err.
+    let a = BrepSolid::box_dimensions(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).expect("box a");
+    let far = BrepSolid::box_dimensions(Vec3::new(100.0, 100.0, 100.0), Vec3::new(10.0, 10.0, 10.0)).expect("box b");
+    let empty = a.intersect(&far).expect("disjoint intersection");
+    assert!(empty.is_empty());
+    let bounds = empty.try_bounding_box().expect("empty solid bounds are not an error");
+    assert!(bounds.is_empty());
+}
