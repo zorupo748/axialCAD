@@ -386,10 +386,12 @@ impl PreviewRaster {
                 }
                 let z = a.z * weights[0] + b.z * weights[1] + c.z * weights[2];
                 let index = y * self.width + x;
-                if z > self.depth[index] {
-                    self.depth[index] = z;
-                    self.pixels[index] = color;
+                // Early-z test: skip pixels that are already covered by a closer triangle.
+                if z <= self.depth[index] {
+                    continue;
                 }
+                self.depth[index] = z;
+                self.pixels[index] = color;
             }
         }
         Some(())
@@ -526,7 +528,8 @@ pub(crate) fn solid_edges(solid: &Solid3d, out: &mut Vec<WireSegment>) {
     const CREASE_DOT: f64 = 0.866_025_403_784_438_6; // cos(30°), same heuristic as the canvas
     let quantize = |v: Vec3| ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64);
     // Quantized edge -> (original a, original b, first normal, second normal, face count).
-    let mut edges: BTreeMap<((i64, i64, i64), (i64, i64, i64)), (Vec3, Vec3, Vec3, Option<Vec3>, u8)> = BTreeMap::new();
+    // HashMap is faster than BTreeMap here since we don't need ordering.
+    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), (Vec3, Vec3, Vec3, Option<Vec3>, u8)> = std::collections::HashMap::new();
     for face in &solid.faces {
         let c = &face.corners;
         let normal = (c[1] - c[0]).cross(c[2] - c[0]);

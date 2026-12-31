@@ -97,6 +97,29 @@ fn spatial_point_overlay(xf: &Xf) -> bool {
     xf.camera.as_ref().is_some_and(|camera| !camera.is_plan())
 }
 
+fn spatial_point_overlay_for_camera(camera: &OrbitCamera, doc: &cadcraft_doc::Drawing) -> bool {
+    !camera.is_plan() && doc.header.i64("PDMODE", 0) & 32 != 0 && doc.header.i64("PDMODE", 0) & 31 != 1
+}
+
+/// Whether the spatial pass draws `entity` (rather than the 2D display list).
+fn is_spatial_pass_entity(entity: &cadcraft_doc::Entity, point_overlay: bool) -> bool {
+    use cadcraft_doc::EntityKind;
+    match &entity.kind {
+        EntityKind::Face3d(_) => true,
+        EntityKind::Solid3d(s) => !s.faces.is_empty(),
+        EntityKind::Line(l) => l.a.z != 0.0 || l.b.z != 0.0,
+        EntityKind::Circle(c) => c.center.z.abs() > 1e-6 || !entity.common.extrusion.near(Vec3::Z, 1e-6),
+        EntityKind::Ellipse(el) => el.is_spatial(entity.common.extrusion),
+        EntityKind::Arc(a) => a.center.z.abs() > 1e-6 || !entity.common.extrusion.near(Vec3::Z, 1e-6),
+        EntityKind::LwPolyline(pl) => pl.elevation.abs() > 1e-6 || !entity.common.extrusion.near(Vec3::Z, 1e-6),
+        EntityKind::Polyline3d(pl) => pl.is_spatial(),
+        EntityKind::Spline(s) => !s.is_planar(),
+        EntityKind::Text(text) => text.insert.z.abs() > 1e-6 || !entity.common.extrusion.near(Vec3::Z, 1e-6),
+        EntityKind::Point(p) => p.p.z.abs() > 1e-6 || point_overlay,
+        _ => false,
+    }
+}
+
 /// Embed a 2D plane coordinate `p` into 3D world coordinates for the given drawing plane and offset.
 pub(crate) fn point_on_plane(p: Vec2, plane: cadcraft_geom::DrawingPlane, offset: f64) -> Vec3 {
     plane.embed(p, offset)
@@ -242,6 +265,11 @@ pub struct CanvasState {
     spatial3d_key: Option<u64>,
     spatial3d_slot: crate::gpu::Mesh3dSlot,
     spatial3d_origin: Vec3,
+    /// Model-space extents used for the 3D depth range. The key follows the display list's
+    /// content identity contract, so ordinary frames don't walk every entity again.
+    spatial3d_extents_key: Option<(u64, u64, usize)>,
+    spatial3d_extents_space: cadcraft_doc::Space,
+    spatial3d_extents_span: f64,
     /// The dragged objects of a MOVE/COPY/ROTATE/SCALE preview, uploaded once per drag (see
     /// [`draw_drag_gpu`]).
     drag_key: Option<u64>,
@@ -1186,19 +1214,45 @@ fn screen_segment_intersects_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
     (0..4).any(|index| screen_segment_intersects(a, b, corners[index], corners[(index + 1) % 4]))
 }
 
-/// Whether the box of `solid`, as seen on the screen, is within `aperture` of `at`. Cheap test that
-/// spares looking at every face of every solid as the cursor moves.
-fn solid_is_near(solid: &cadcraft_doc::Solid3d, xf: &Xf, at: Pos2, aperture: f32) -> bool {
-    let (min, max) = (solid.bbox.min, solid.bbox.max);
-    let mut area = Rect::NOTHING;
-    for x in [min.x, max.x] {
-        for y in [min.y, max.y] {
-            for z in [min.z, max.z] {
-                area.extend_with(xf.to_screen3(Vec3::new(x, y, z)));
-            }
+/// Whether the screen bounds of a simple entity are within `aperture` of `at`.
+///
+/// This is a broad phase for the projected picker, not a replacement for its exact distance test.
+/// The guards mirror [`screen_entity_polylines`]: entities drawn on their real 3D path use 3D
+/// bounds, while entities drawn through the flattened fallback use their 2D bounds at z = 0.
+/// Other entity kinds keep the full scan because their bounds can require tessellation or text
+/// layout. Invalid/empty bounds fail open rather than losing a pick.
+fn screen_entity_near(doc: &cadcraft_doc::Drawing, entity: &cadcraft_doc::Entity, xf: &Xf, at: Pos2, aperture: f32) -> bool {
+    use cadcraft_doc::EntityKind;
+    let use_3d = match &entity.kind {
+        EntityKind::Line(line) => line.a.z != 0.0 || line.b.z != 0.0,
+        EntityKind::Circle(circle) => !entity.common.extrusion.near(Vec3::Z, 1e-6) || circle.center.z.abs() > 1e-6,
+        EntityKind::Arc(arc) => arc.center.z != 0.0 || !entity.common.extrusion.near(Vec3::Z, 1e-6),
+        EntityKind::Ellipse(ellipse) => ellipse.is_spatial(entity.common.extrusion),
+        EntityKind::LwPolyline(polyline) => !entity.common.extrusion.near(Vec3::Z, 1e-6) || polyline.elevation.abs() > 1e-6,
+        EntityKind::Polyline3d(polyline) => polyline.is_spatial(),
+        EntityKind::Face3d(_) | EntityKind::Solid3d(_) => true,
+        // POINT is picked through the flattened fallback in `screen_entity_polylines`.
+        EntityKind::Point(_) => false,
+        _ => return true,
+    };
+    let flatten = |p: Vec3| Vec3::new(p.x, p.y, 0.0);
+    let bounds3 = match &entity.kind {
+        EntityKind::Line(line) => cadcraft_doc::Bounds3::new(line.a, line.b),
+        EntityKind::Point(point) => {
+            let p = flatten(point.p);
+            cadcraft_doc::Bounds3::new(p, p)
         }
+        _ => cadcraft_doc::entity_bounds3(doc, entity),
+    };
+    if bounds3.is_empty() {
+        return true;
     }
-    // The box is of the exact shape, the faces are drawn a little off it.
+    let bounds = if use_3d { bounds3 } else { cadcraft_doc::Bounds3::new(flatten(bounds3.min), flatten(bounds3.max)) };
+    let mut area = Rect::NOTHING;
+    for corner in bounds.corners() {
+        area.extend_with(xf.to_screen3(corner));
+    }
+    // As with the old solid test, fail open for non-finite projections.
     !area.is_finite() || area.expand(aperture + 1.0).contains(at)
 }
 
@@ -1235,13 +1289,11 @@ fn screen_projected_pick_at(app: &CadApp, xf: &Xf, at: Pos2) -> Option<Handle> {
     let painted = visual_3d_mode(&app.session.settings.vscurrent) != Visual3dMode::Wireframe;
     let view_dir = xf.camera.as_ref().map_or(Vec3::Z, |camera| camera.view_dir());
     for entity in store.iter().filter(|entity| st.doc.is_visible(entity)) {
+        if !screen_entity_near(&st.doc, entity, xf, at, aperture) {
+            continue;
+        }
         let faces = match &entity.kind {
-            cadcraft_doc::EntityKind::Solid3d(solid) if !solid.faces.is_empty() => {
-                if !solid_is_near(solid, xf, at, aperture) {
-                    continue;
-                }
-                solid.faces.as_slice()
-            }
+            cadcraft_doc::EntityKind::Solid3d(solid) if !solid.faces.is_empty() => solid.faces.as_slice(),
             cadcraft_doc::EntityKind::Face3d(face) => std::slice::from_ref(face),
             _ => &[],
         };
@@ -1378,8 +1430,11 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
     let t = Tokens::get();
     let selection_look = Look::selection(&app.session.settings);
     let preview_look = Look::preview(&app.session.settings);
+    let point_overlay = xf.camera.as_ref().is_some_and(|camera| spatial_point_overlay_for_camera(camera, &st.doc));
     for e in store.iter() {
-        if !st.doc.is_visible(e) {
+        // The 2D display list owns planar entities. Avoid resolving their selection, layer and
+        // colour here: on a large 2D drawing this was pure O(N) work before the match fell through.
+        if !st.doc.is_visible(e) || !is_spatial_pass_entity(e, point_overlay) {
             continue;
         }
         let is_sel = sel.contains(&e.handle);
@@ -1788,9 +1843,10 @@ pub(crate) fn build_3d_mesh(
     let camera = session.preview_camera().unwrap_or_else(|| session.camera());
 
     let light = Vec3::new(0.5, 0.5, 0.707).normalized();
+    let point_overlay = spatial_point_overlay_for_camera(&camera, &st.doc);
 
     for e in store.iter() {
-        if !st.doc.is_visible(e) {
+        if !st.doc.is_visible(e) || !is_spatial_pass_entity(e, point_overlay) {
             continue;
         }
         let is_sel = sel.contains(&e.handle);
@@ -2028,6 +2084,11 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     let center = xf.rect.center();
 
     let space = session.space();
+    let state = session.state().ok();
+    let in_mspace = state.is_some_and(|st| st.mspace.is_some());
+    // Outside MSPACE, hover is an overlay rather than a reason to rebuild every 3D solid.
+    // MSPACE keeps the existing mesh path because its highlights use a different transform.
+    let mesh_hover = if in_mspace { c.hover } else { None };
     let view_key = (
         cam.azimuth.to_bits(),
         cam.elevation.to_bits(),
@@ -2042,14 +2103,17 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.list_gen, view_key, c.hover).hash(&mut h);
+        (c.list_gen, view_key, mesh_hover).hash(&mut h);
+        if Look::selection(&session.settings).is_some() {
+            state.map(|st| &st.selection).hash(&mut h);
+        }
         h.finish()
     };
 
     let origin = target;
 
     if c.spatial3d_key != Some(key) {
-        let mesh = build_3d_mesh(session, origin, view_dir, mode, c.hover);
+        let mesh = build_3d_mesh(session, origin, view_dir, mode, mesh_hover);
         if let Ok(mut slot) = c.spatial3d_slot.lock() {
             *slot = Some(mesh);
         }
@@ -2058,13 +2122,18 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     }
 
     let depth_range = {
-        let extents_span = session
-            .state()
-            .map(|st| {
+        let extents_span = if let Some(st) = state {
+            let key = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize);
+            if c.spatial3d_extents_key != Some(key) || c.spatial3d_extents_space != space {
                 let bb = st.doc.extents(&space);
-                (bb.max - bb.min).len()
-            })
-            .unwrap_or(1000.0);
+                c.spatial3d_extents_span = (bb.max - bb.min).len();
+                c.spatial3d_extents_key = Some(key);
+                c.spatial3d_extents_space = space.clone();
+            }
+            c.spatial3d_extents_span
+        } else {
+            1000.0
+        };
         let view_span = (xf.rect.width().max(xf.rect.height()) as f64 / xf.scale.max(1e-6)) * 4.0;
         extents_span.max(view_span).max(2000.0) as f32
     };
@@ -2084,6 +2153,69 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
             depth_range,
         },
     ));
+
+    // Spatial entities are absent from the 2D display list, so the usual highlight pass cannot
+    // draw their hover. Tessellate only the hovered entity, never the whole drawing. Planar
+    // entities keep the existing highlight path and MSPACE keeps its mesh-hover path.
+    if !in_mspace {
+        if let (Some(handle), Some(st)) = (c.hover, state) {
+            let camera = session.preview_camera().unwrap_or_else(|| session.camera());
+            let point_overlay = spatial_point_overlay_for_camera(&camera, &st.doc);
+            if !st.selection.contains(&handle)
+                && let Some(entity) = st.doc.entity(handle)
+                && st.doc.is_visible(entity)
+                && is_spatial_pass_entity(entity, point_overlay)
+            {
+                let look = Look::preview(&session.settings);
+                let t = Tokens::get();
+                let stroke = Stroke::new(look.width, t.hover);
+                let mode = visual_3d_mode(&session.settings.vscurrent);
+                let transparency = if session.settings.transparency_display {
+                    match entity.common.transparency {
+                        cadcraft_doc::Transparency::Percent(p) => p.min(90),
+                        cadcraft_doc::Transparency::ByLayer => st.doc.layer(&entity.common.layer).map_or(0, |layer| layer.transparency.min(90)),
+                        cadcraft_doc::Transparency::ByBlock => 0,
+                    }
+                } else {
+                    0
+                };
+                let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
+                match &entity.kind {
+                    cadcraft_doc::EntityKind::Face3d(face) => draw_face3d(painter, xf, face, stroke, mode, t.hover, alpha),
+                    cadcraft_doc::EntityKind::Solid3d(solid) => draw_solid3d(painter, xf, solid, stroke, mode, t.hover, alpha, cam.view_dir()),
+                    cadcraft_doc::EntityKind::Point(point) => {
+                        let view_height = (xf.rect.height() as f64) / xf.scale.max(1e-12);
+                        let pdmode = st.doc.header.i64("PDMODE", 0);
+                        let pdsize = st.doc.header.f64("PDSIZE", 0.0);
+                        let size = cadcraft_render::point::size(pdsize, view_height);
+                        let fig = cadcraft_render::point::figure(pdmode, size, Vec2::ZERO, point.angle, 0.5 / xf.scale.max(1e-12));
+                        let sp = xf.to_screen3(point.p);
+                        if fig.dot {
+                            painter.rect_filled(Rect::from_center_size(sp, vec2(2.0, 2.0)), 0.0, t.hover);
+                            painter.circle_stroke(sp, 3.0, Stroke::new(1.0, t.hover));
+                        }
+                        for line in fig.lines {
+                            let points = line.into_iter().map(|p| point.p + Vec3::X * p.x + Vec3::Y * p.y).collect::<Vec<_>>();
+                            draw_spatial_polyline(painter, xf, &points, stroke, look.dashed);
+                        }
+                    }
+                    _ => {
+                        for path in screen_entity_polylines(&st.doc, entity, xf) {
+                            if path.len() >= 2 {
+                                if look.dashed {
+                                    painter.extend(Shape::dashed_line(&path, stroke, 6.0, 4.0));
+                                } else {
+                                    painter.add(Shape::line(path, stroke));
+                                }
+                            } else if let Some(&point) = path.first() {
+                                painter.rect_filled(Rect::from_center_size(point, vec2(3.0, 3.0)), 0.0, t.hover);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn clip_infinite(xf: &Xf, base: Vec2, dir: Vec2, ray: bool) -> Option<[Pos2; 2]> {
@@ -2727,6 +2859,43 @@ mod grip_projection_tests {
 
         app.session.pick_cycled(handle, false).unwrap();
         assert_eq!(app.session.selection(), vec![handle]);
+    }
+
+    #[test]
+    fn projected_pick_broad_phase_keeps_planar_and_spatial_hits() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let add_line = |app: &mut CadApp, a, b| {
+            app.session
+                .doc_mut()
+                .unwrap()
+                .add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a, b }))
+                .unwrap()
+        };
+        let planar = add_line(&mut app, Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0));
+        let spatial = add_line(&mut app, Vec3::new(20.0, 20.0, 5.0), Vec3::new(30.0, 20.0, 10.0));
+        let doc = app.session.doc().unwrap();
+        let planar_entity = doc.entity(planar).unwrap();
+        let spatial_entity = doc.entity(spatial).unwrap();
+        assert!(!super::is_spatial_pass_entity(planar_entity.as_ref(), false));
+        assert!(super::is_spatial_pass_entity(spatial_entity.as_ref(), false));
+
+        for preset in ["top", "front", "swiso"] {
+            let mut camera = cadcraft_geom::OrbitCamera::default();
+            camera.set_preset(preset);
+            let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0)), center: camera.target.xy(), scale: 10.0, camera: Some(camera) };
+            for (handle, entity, a, b) in [
+                (planar, planar_entity.as_ref(), Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)),
+                (spatial, spatial_entity.as_ref(), Vec3::new(20.0, 20.0, 5.0), Vec3::new(30.0, 20.0, 10.0)),
+            ] {
+                let mid = xf.to_screen3((a + b) * 0.5);
+                assert!(super::screen_entity_near(&doc, entity, &xf, mid, 4.0), "{preset}: broad phase rejected a hit");
+                assert!(
+                    !super::screen_entity_near(&doc, entity, &xf, mid + vec2(1000.0, 1000.0), 4.0),
+                    "{preset}: broad phase accepted a distant point"
+                );
+                assert_eq!(super::screen_projected_pick_at(&app, &xf, mid), Some(handle), "{preset}: exact pick changed");
+            }
+        }
     }
 
     #[test]

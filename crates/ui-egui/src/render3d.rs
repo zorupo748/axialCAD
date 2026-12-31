@@ -78,7 +78,14 @@ pub(crate) fn render_spatial(
             if normal.len() < 1e-12 {
                 continue;
             }
-            let [r, g, b] = shade_rgb([r, g, b], face_shade(light, normal.normalized(), mode), mode);
+            let normal = normal.normalized();
+            // Back-face culling: skip faces pointing away from the camera.
+            // The view direction is `front`; a face is visible when its normal
+            // has a positive component along the view direction (dot > 0).
+            if normal.dot(front) <= 0.0 {
+                continue;
+            }
+            let [r, g, b] = shade_rgb([r, g, b], face_shade(light, normal, mode), mode);
             let color = egui::Color32::from_rgb(r, g, b);
             let [p0, p1, p2, p3] = face.corners.map(|corner| {
                 let (sx, sy) = view.to_screen(to_plane(corner));
