@@ -270,6 +270,10 @@ pub struct CanvasState {
     spatial3d_extents_key: Option<(u64, u64, usize)>,
     spatial3d_extents_space: cadcraft_doc::Space,
     spatial3d_extents_span: f64,
+    /// Model center used as the fixed 3D mesh origin: the shader reconstructs world space as
+    /// `pos + origin - cam_target`, so the origin never follows the camera and orbiting,
+    /// panning and zooming never rebuild the mesh.
+    spatial3d_extents_center: Vec3,
     /// The dragged objects of a MOVE/COPY/ROTATE/SCALE preview, uploaded once per drag (see
     /// [`draw_drag_gpu`]).
     drag_key: Option<u64>,
@@ -2089,28 +2093,46 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     // Outside MSPACE, hover is an overlay rather than a reason to rebuild every 3D solid.
     // MSPACE keeps the existing mesh path because its highlights use a different transform.
     let mesh_hover = if in_mspace { c.hover } else { None };
-    let view_key = (
-        cam.azimuth.to_bits(),
-        cam.elevation.to_bits(),
-        target.x.to_bits(),
-        target.y.to_bits(),
-        target.z.to_bits(),
-        xf.scale.to_bits(),
-        mode as u8,
-        session.settings.transparency_display,
+    // Content-identity cache for model extents; also provides the fixed mesh origin
+    // (model center) so camera movement never invalidates the 3D mesh.
+    let (extents_span, model_center) = if let Some(st) = state {
+        let ekey = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize);
+        if c.spatial3d_extents_key != Some(ekey) || c.spatial3d_extents_space != space {
+            let bb2 = st.doc.extents(&space);
+            let bb3 = st.doc.extents3(&space);
+            c.spatial3d_extents_span = (bb2.max - bb2.min).len();
+            c.spatial3d_extents_center = if bb3.is_empty() { Vec3::ZERO } else { bb3.center() };
+            c.spatial3d_extents_key = Some(ekey);
+            c.spatial3d_extents_space = space.clone();
+        }
+        (c.spatial3d_extents_span, c.spatial3d_extents_center)
+    } else {
+        (1000.0, Vec3::ZERO)
+    };
+
+    // Fixed mesh origin: the model center. The shader reconstructs world space as
+    // `pos + origin - cam_target`, so the origin never follows the camera and orbiting,
+    // panning and zooming never rebuild the mesh.
+    let origin = model_center;
+
+    // Only the quantized view direction participates in the mesh key: it selects the
+    // silhouette edges of curved (cylinder/sphere) solids. Faceted solids and all face
+    // geometry are view-independent; azimuth/elevation/target/scale are GPU uniforms.
+    let view_q = (
+        (view_dir.x * 20.0).round() as i32,
+        (view_dir.y * 20.0).round() as i32,
+        (view_dir.z * 20.0).round() as i32,
     );
 
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.list_gen, view_key, mesh_hover).hash(&mut h);
+        (c.list_gen, view_q, mode as u8, session.settings.transparency_display, mesh_hover).hash(&mut h);
         if Look::selection(&session.settings).is_some() {
             state.map(|st| &st.selection).hash(&mut h);
         }
         h.finish()
     };
-
-    let origin = target;
 
     if c.spatial3d_key != Some(key) {
         let mesh = build_3d_mesh(session, origin, view_dir, mode, mesh_hover);
@@ -2122,18 +2144,6 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     }
 
     let depth_range = {
-        let extents_span = if let Some(st) = state {
-            let key = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize);
-            if c.spatial3d_extents_key != Some(key) || c.spatial3d_extents_space != space {
-                let bb = st.doc.extents(&space);
-                c.spatial3d_extents_span = (bb.max - bb.min).len();
-                c.spatial3d_extents_key = Some(key);
-                c.spatial3d_extents_space = space.clone();
-            }
-            c.spatial3d_extents_span
-        } else {
-            1000.0
-        };
         let view_span = (xf.rect.width().max(xf.rect.height()) as f64 / xf.scale.max(1e-6)) * 4.0;
         extents_span.max(view_span).max(2000.0) as f32
     };
@@ -2149,7 +2159,7 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
             view_dir: [view_dir.x as f32, view_dir.y as f32, view_dir.z as f32],
             scale: xf.scale as f32,
             center: [center.x, center.y],
-            origin: [origin.x as f32, origin.y as f32, origin.z as f32],
+            origin: [c.spatial3d_origin.x as f32, c.spatial3d_origin.y as f32, c.spatial3d_origin.z as f32],
             depth_range,
         },
     ));
