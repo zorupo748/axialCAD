@@ -67,7 +67,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(StlOutM::new())))
             .noundo(),
         CommandSpec::new("export.stl", "Export STL", run_export_stl)
-            .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64}")
+            .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64} — CLI: path required; desktop MCP: use the export_stl tool instead (path is confined to the configured export folder)")
             .noundo(),
     ]
 }
@@ -1525,7 +1525,13 @@ fn parse_boolean_params(cmd: &str, p: &Value) -> Result<BooleanParams> {
     if let Some(v) = p.get("handles") {
         if let Some(arr) = v.as_array() {
             if arr.len() != 2 {
-                return Err(bad(cmd, "`handles` array must contain exactly 2 solid handles (target and tool)"));
+                let hint = match cmd {
+                    "solid.union" => " Use `tools: [handles...]` for multiple tools, or the `union` command with `handles: [N solids]` for an N-way union.",
+                    "solid.subtract" => " Use `tools`/`remove: [handles...]` for multiple tools, or the `subtract` command with `from`/`remove` arrays.",
+                    "solid.intersect" => " Use `tools: [handles...]` for multiple tools, or the `intersect` command with `handles: [N solids]`.",
+                    _ => " For multiple operands use the `tools` array or the legacy boolean command.",
+                };
+                return Err(bad(cmd, format!("`handles` array must contain exactly 2 solid handles (target and tool).{hint}")));
             }
             let h0 = if let Some(first) = arr.first() {
                 parse_handle(first).ok_or_else(|| bad(cmd, "invalid target handle in `handles`"))?

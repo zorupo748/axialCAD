@@ -21,14 +21,17 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(PlaneM))),
         CommandSpec::new("plane.xy", "Drawing Plane XY", |s, _| set_plane(s, DrawingPlane::XY))
             .menu(&["Tools", "Work Plane", "XY Plane"])
+            .params("{}; sets the drawing plane for interactive cursor input only — programmatic commands (pline, circle…) use the UCS; use ucs.preset {preset:\"top\"} to draw in XY via the UCS")
             .noundo()
             .transparent(),
         CommandSpec::new("plane.xz", "Drawing Plane XZ", |s, _| set_plane(s, DrawingPlane::XZ))
             .menu(&["Tools", "Work Plane", "XZ Plane"])
+            .params("{}; sets the drawing plane for interactive cursor input only — programmatic commands (pline, circle…) use the UCS; use ucs.preset {preset:\"front\"} to draw in XZ via the UCS")
             .noundo()
             .transparent(),
         CommandSpec::new("plane.yz", "Drawing Plane YZ", |s, _| set_plane(s, DrawingPlane::YZ))
             .menu(&["Tools", "Work Plane", "YZ Plane"])
+            .params("{}; sets the drawing plane for interactive cursor input only — programmatic commands (pline, circle…) use the UCS; use ucs.preset {preset:\"right\"} to draw in YZ via the UCS")
             .noundo()
             .transparent(),
         CommandSpec::new("plane.offset", "Drawing Plane Offset", run_plane_offset)

@@ -1496,7 +1496,7 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
                 .filter(|rule| local_policy::allowed_with(backend.edit, backend.destructive, &rule.command))
                 .filter(|rule| cadcraft_engine::find_command(&rule.command).is_some())
                 .map(|rule| rule.command.as_str());
-            execute["description"] = json!("Execute an admitted axialCAD command. Commands that edit the drawing require a unique operationId.");
+            execute["description"] = json!("Execute an admitted axialCAD command by id with JSON params (see list_commands or pack_catalog for parameter docs). Mutating commands require a unique operationId (16-64 chars). Multi-operand 3D booleans in one call: union {handles:[\"A\",\"B\",\"C\"]}, intersect {handles:[...]}, subtract {from:[\"A\"], remove:[\"B\",\"C\"]}. For STL export use the dedicated export_stl tool (tools/list), not the export.stl command.");
             execute["inputSchema"]["properties"]["command"]["enum"] = json!(commands.collect::<Vec<_>>());
             execute["inputSchema"]["properties"]["operationId"] = json!({"type":"string","minLength":16,"maxLength":64});
         }

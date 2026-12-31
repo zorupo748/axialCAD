@@ -97,7 +97,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .transparent(),
         CommandSpec::new("ucs.preset", "UCS Preset", run_ucs_preset)
             .alias(&["scp.predefinido"])
-            .params("{preset: \"top\"|\"bottom\"|\"front\"|\"back\"|\"left\"|\"right\"}")
+            .params("{preset: \"top\"|\"bottom\"|\"front\"|\"back\"|\"left\"|\"right\"} — sets the UCS so programmatic drawing commands (pline, circle, etc. with 2D coordinates) draw in that plane: top=XY, front/back=XZ, left/right=YZ. Note: plane.xz etc. only affect interactive cursor input, not programmatic commands.")
             .noundo()
             .transparent(),
         CommandSpec::new("ucs.object", "UCS Object", run_ucs_object)
