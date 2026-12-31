@@ -1814,13 +1814,19 @@ fn draw_solid3d(
 
     // Step 2: Render classified edges
     if show_edges {
-        let edges = classify_solid_edges(s, view_dir);
-        for (p1, p2) in edges {
-            let s1 = xf.to_screen3(p1);
-            let s2 = xf.to_screen3(p2);
-            if s1.x.is_finite() && s1.y.is_finite() && s2.x.is_finite() && s2.y.is_finite() && s1.distance(s2) >= 0.5 {
-                painter.line_segment([s1, s2], stroke);
-            }
+        draw_solid3d_edges(painter, xf, s, stroke, view_dir);
+    }
+}
+
+/// Draw only the classified visible edges of a solid (no face fills). Used by the hover
+/// overlay so hovering reads as an outline, matching the 2D hover style — filling the faces
+/// of a long horizontal cylinder in plan view reads as an infinite band across the screen.
+fn draw_solid3d_edges(painter: &egui::Painter, xf: &Xf, s: &cadcraft_doc::Solid3d, stroke: Stroke, view_dir: Vec3) {
+    for (p1, p2) in classify_solid_edges(s, view_dir) {
+        let s1 = xf.to_screen3(p1);
+        let s2 = xf.to_screen3(p2);
+        if s1.x.is_finite() && s1.y.is_finite() && s2.x.is_finite() && s2.y.is_finite() && s1.distance(s2) >= 0.5 {
+            painter.line_segment([s1, s2], stroke);
         }
     }
 }
@@ -2232,7 +2238,10 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
                         if solid_hover_uses_bbox(solid.faces.len()) {
                             draw_bbox_wireframe(painter, xf, &solid.bbox, stroke);
                         } else {
-                            draw_solid3d(painter, xf, solid, stroke, mode, t.hover, alpha, cam.view_dir());
+                            // Outline only: no face fills (a filled horizontal cylinder in plan
+                            // view reads as an infinite band) and edges drawn in every shading
+                            // mode so the hover stays visible.
+                            draw_solid3d_edges(painter, xf, solid, stroke, cam.view_dir());
                         }
                     }
                     cadcraft_doc::EntityKind::Point(point) => {
@@ -11465,6 +11474,53 @@ mod mega_solid_hover_tests {
             draw_bbox_wireframe(ui.painter(), &xf, &cadcraft_doc::Bounds3::EMPTY, stroke);
         });
         assert!(output.shapes.is_empty(), "empty bounds draw nothing");
+        output.textures_delta.clear();
+    }
+
+    fn box_solid() -> cadcraft_doc::Solid3d {
+        let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        let quad = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| cadcraft_doc::Face3d { corners: [a, b, c, d], hidden_edges: 0 };
+        let mut solid = cadcraft_doc::Solid3d::with_bbox(cadcraft_doc::Recipe::new(), cadcraft_doc::Bounds3::new(v(0.0, 0.0, 0.0), v(10.0, 10.0, 10.0)));
+        solid.faces = vec![
+            quad(v(0.0, 0.0, 0.0), v(10.0, 0.0, 0.0), v(10.0, 10.0, 0.0), v(0.0, 10.0, 0.0)),
+            quad(v(0.0, 0.0, 10.0), v(0.0, 10.0, 10.0), v(10.0, 10.0, 10.0), v(10.0, 0.0, 10.0)),
+            quad(v(0.0, 0.0, 0.0), v(0.0, 10.0, 0.0), v(0.0, 10.0, 10.0), v(0.0, 0.0, 10.0)),
+            quad(v(10.0, 0.0, 0.0), v(10.0, 0.0, 10.0), v(10.0, 10.0, 10.0), v(10.0, 10.0, 0.0)),
+            quad(v(0.0, 0.0, 0.0), v(0.0, 0.0, 10.0), v(10.0, 0.0, 10.0), v(10.0, 0.0, 0.0)),
+            quad(v(0.0, 10.0, 0.0), v(10.0, 10.0, 0.0), v(10.0, 10.0, 10.0), v(0.0, 10.0, 10.0)),
+        ];
+        solid
+    }
+
+    #[test]
+    fn solid_hover_edges_draw_lines_but_no_fills() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+        let xf = Xf { rect, center: Vec2::ZERO, scale: 11.0, camera: None };
+        let stroke = Stroke::new(1.0, Color32::LIGHT_BLUE);
+        let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            draw_solid3d_edges(ui.painter(), &xf, &box_solid(), stroke, Vec3::Z);
+        });
+        let lines = output.shapes.iter().filter(|s| matches!(s.shape, Shape::LineSegment { .. })).count();
+        let fills = output.shapes.iter().filter(|s| matches!(s.shape, Shape::Path(_))).count();
+        assert!(lines > 0, "edges must be drawn");
+        assert_eq!(fills, 0, "hover outline must not fill faces");
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn solid_render_still_fills_faces_in_shaded_mode() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+        let xf = Xf { rect, center: Vec2::ZERO, scale: 11.0, camera: None };
+        let stroke = Stroke::new(1.0, Color32::LIGHT_BLUE);
+        let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            draw_solid3d(ui.painter(), &xf, &box_solid(), stroke, Visual3dMode::Shaded, Color32::LIGHT_BLUE, 255, Vec3::Z);
+        });
+        let fills = output.shapes.iter().filter(|s| matches!(s.shape, Shape::Path(_))).count();
+        assert!(fills > 0, "normal shaded render must still fill faces");
         output.textures_delta.clear();
     }
 }
