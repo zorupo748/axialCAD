@@ -53,11 +53,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "{handle: string|u64, origin?: [x,y,z] (default [0,0,0]), normal: [nx,ny,nz]} | {handle: string|u64, p1: [x,y,z], p2: [x,y,z], p3: [x,y,z]} (edits in place; optional copy?: bool)",
         ),
         CommandSpec::new("solid.union", "Union Solids", run_union)
-            .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64] (exactly 2: target and tool), tools?: [string|u64] (multi-tool union), delete_operands?: bool}"),
+            .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64] (N>=2: first is target, the rest are tools combined in one call), tools?: [string|u64] (multi-tool union), delete_operands?: bool (default false; set true when chaining booleans to build a model so only the result remains — avoids accumulating redundant mega-solids}"),
         CommandSpec::new("solid.subtract", "Subtract Solids", run_subtract)
-            .params("{target: string|u64, tool: string|u64, handles?: [string|u64] (exactly 2: target and tool), tools?: [string|u64] or remove?: [string|u64] (multi-tool subtract), delete_operands?: bool, oversized?: bool}"),
+            .params("{target: string|u64, tool: string|u64, handles?: [string|u64] (N>=2: first is target, the rest are tools combined in one call), tools?: [string|u64] or remove?: [string|u64] (multi-tool subtract), delete_operands?: bool (default false; set true when chaining booleans to build a model so only the result remains — avoids accumulating redundant mega-solids), oversized?: bool}"),
         CommandSpec::new("solid.intersect", "Intersect Solids", run_intersect)
-            .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64] (exactly 2: target and tool), tools?: [string|u64] (multi-tool intersect), delete_operands?: bool}"),
+            .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64] (N>=2: first is target, the rest are tools combined in one call), tools?: [string|u64] (multi-tool intersect), delete_operands?: bool (default false; set true when chaining booleans to build a model so only the result remains — avoids accumulating redundant mega-solids}"),
         CommandSpec::new("query.solid", "Query Solid", run_query_solid).params("{handle: string|u64}").noundo(),
         CommandSpec::new("query.metrics", "Query Metrics", run_query_metrics).params("{handle: string|u64}").noundo(),
         CommandSpec::new("query.kernel", "Query Kernel", run_query_kernel).params("{}").noundo(),
@@ -1524,26 +1524,18 @@ fn parse_boolean_params(cmd: &str, p: &Value) -> Result<BooleanParams> {
 
     if let Some(v) = p.get("handles") {
         if let Some(arr) = v.as_array() {
-            if arr.len() != 2 {
+            if arr.len() < 2 {
                 let hint = match cmd {
-                    "solid.union" => " Use `tools: [handles...]` for multiple tools, or the `union` command with `handles: [N solids]` for an N-way union.",
-                    "solid.subtract" => " Use `tools`/`remove: [handles...]` for multiple tools, or the `subtract` command with `from`/`remove` arrays.",
-                    "solid.intersect" => " Use `tools: [handles...]` for multiple tools, or the `intersect` command with `handles: [N solids]`.",
+                    "solid.union" => " Pass at least a target and one tool, e.g. `handles: [A, B, C]` to union three solids in one call.",
+                    "solid.subtract" => " Pass a target and at least one tool, e.g. `handles: [T, H1, H2]`.",
+                    "solid.intersect" => " Pass at least a target and one tool, e.g. `handles: [A, B, C]`.",
                     _ => " For multiple operands use the `tools` array or the legacy boolean command.",
                 };
-                return Err(bad(cmd, format!("`handles` array must contain exactly 2 solid handles (target and tool).{hint}")));
+                return Err(bad(cmd, format!("`handles` array must contain at least 2 solid handles (target and at least one tool).{hint}")));
             }
-            let h0 = if let Some(first) = arr.first() {
-                parse_handle(first).ok_or_else(|| bad(cmd, "invalid target handle in `handles`"))?
-            } else {
-                return Err(bad(cmd, "`handles` array must contain exactly 2 solid handles"));
-            };
-            let h1 = if let Some(second) = arr.get(1) {
-                parse_handle(second).ok_or_else(|| bad(cmd, "invalid tool handle in `handles`"))?
-            } else {
-                return Err(bad(cmd, "`handles` array must contain exactly 2 solid handles"));
-            };
-
+            // `handles: [target, tool1, tool2, ...]` — N >= 2: the first handle is the target,
+            // the rest are additional tools combined in one call.
+            let h0 = parse_handle(&arr[0]).ok_or_else(|| bad(cmd, "invalid target handle in `handles`"))?;
             if let Some(t) = target {
                 if t != h0 {
                     return Err(bad(cmd, "conflicting target handle specified in `target` and `handles`"));
@@ -1551,13 +1543,20 @@ fn parse_boolean_params(cmd: &str, p: &Value) -> Result<BooleanParams> {
             } else {
                 target = Some(h0);
             }
-
-            if let Some(t) = tool {
-                if t != h1 {
-                    return Err(bad(cmd, "conflicting tool handle specified in `tool` and `handles`"));
+            for (i, v) in arr[1..].iter().enumerate() {
+                let h = parse_handle(v).ok_or_else(|| bad(cmd, "invalid tool handle in `handles`"))?;
+                if i == 0 {
+                    if let Some(t) = tool {
+                        if t != h {
+                            return Err(bad(cmd, "conflicting tool handle specified in `tool` and `handles`"));
+                        }
+                        // Matches the `tool`/`tools` operand already given: keep it, don't re-add.
+                    } else {
+                        tool = Some(h);
+                    }
+                } else {
+                    more_tools.push(h);
                 }
-            } else {
-                tool = Some(h1);
             }
         } else {
             return Err(bad(cmd, "`handles` parameter must be an array"));

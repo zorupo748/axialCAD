@@ -753,6 +753,17 @@ fn spline_grips3_keep_the_real_elevations_of_control_and_fit_points() {
 }
 
 #[test]
+fn solid3d_has_no_grips() {
+    // Solids are not grip-editable (the grip edit returns None for Solid3d), so they must not
+    // show grips: bbox grips on mega-solids land at the model extremes, far from the clicked
+    // feature, and do nothing when dragged.
+    let solid = Solid3d::with_bbox(Recipe::new(), Bounds3::new(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)));
+    let kind = EntityKind::Solid3d(solid);
+    assert!(kind.grips3().is_empty());
+    assert!(kind.grips3_wcs(Vec3::Z).is_empty());
+}
+
+#[test]
 fn handles_never_collide_after_hostile_handseed() {
     let mut d = Drawing::new_imperial();
     // Simulate a hostile file: an entity numbered FFFFFFFFFFFFFFFF pushes the seed to

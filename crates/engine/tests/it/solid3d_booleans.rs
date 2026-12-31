@@ -230,11 +230,11 @@ fn test_solid_boolean_validation_and_errors() {
     let msg = err_missing.unwrap_err().to_string();
     assert!(msg.contains("missing `target`"), "must complain about target: {msg}");
 
-    // 2. Incomplete handles array
+    // 2. Incomplete handles array (fewer than 2 handles)
     let err_handles = session.execute("solid.union", &json!({ "handles": [h_a.clone()] }));
     assert!(err_handles.is_err());
     let msg = err_handles.unwrap_err().to_string();
-    assert!(msg.contains("exactly 2"), "must complain about array length: {msg}");
+    assert!(msg.contains("at least 2"), "must complain about array length: {msg}");
 
     // 3. Non-existent handle
     let err_nonexistent = session.execute("solid.subtract", &json!({ "target": "DEADBEEF", "tool": h_b.clone() }));
@@ -654,7 +654,8 @@ fn test_conflicting_parameters_rejected() {
     assert!(err2.is_err());
     assert!(err2.unwrap_err().to_string().contains("conflicting"));
 
-    // Handles array with wrong length (e.g. 3)
+    // Handles array with N >= 2 handles: first is the target, the rest are tools combined in one call.
+    // A nonexistent handle in the array is reported as not found (not a length error anymore).
     let err3 = session.execute(
         "solid.union",
         &json!({
@@ -662,7 +663,20 @@ fn test_conflicting_parameters_rejected() {
         }),
     );
     assert!(err3.is_err());
-    assert!(err3.unwrap_err().to_string().contains("exactly 2"));
+    assert!(err3.unwrap_err().to_string().contains("not found"));
+
+    // N-way union in a single call: three boxes united into one result handle.
+    let h_c = session
+        .execute("solid.box", &json!({"origin": [20.0, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
+        .expect("box c")["handle"]
+        .as_str()
+        .expect("h_c")
+        .to_string();
+    let union3 = session
+        .execute("solid.union", &json!({"handles": [h_a.clone(), h_b.clone(), h_c.clone()]}))
+        .expect("N-way union accepts 3 handles");
+    assert_eq!(union3["status"], "ok");
+    assert!(union3["handle"].as_str().is_some(), "returns a single result handle");
 }
 
 #[test]

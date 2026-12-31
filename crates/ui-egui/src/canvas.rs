@@ -1729,6 +1729,42 @@ fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3,
     result
 }
 
+/// Maximum face count of a Solid3d for which the hover overlay still classifies and draws
+/// every edge. Above this, the overlay draws only the bounding-box wireframe: classifying
+/// tens of thousands of degenerate boolean faces on every frame is both a CPU stall and
+/// unreadable (long thin triangles fan across the whole viewport).
+const SOLID_HOVER_OVERLAY_MAX_FACES: usize = 2048;
+
+/// Whether the hover overlay draws only the bounding box instead of every edge of a solid.
+fn solid_hover_uses_bbox(face_count: usize) -> bool {
+    face_count > SOLID_HOVER_OVERLAY_MAX_FACES
+}
+
+/// Draw the 12 edges of a 3D bounding box as a wireframe (used for mega-solid hover).
+fn draw_bbox_wireframe(painter: &egui::Painter, xf: &Xf, bbox: &cadcraft_doc::Bounds3, stroke: Stroke) {
+    if bbox.is_empty() {
+        return;
+    }
+    let (min, max) = (bbox.min, bbox.max);
+    let c = [
+        Vec3::new(min.x, min.y, min.z),
+        Vec3::new(max.x, min.y, min.z),
+        Vec3::new(max.x, max.y, min.z),
+        Vec3::new(min.x, max.y, min.z),
+        Vec3::new(min.x, min.y, max.z),
+        Vec3::new(max.x, min.y, max.z),
+        Vec3::new(max.x, max.y, max.z),
+        Vec3::new(min.x, max.y, max.z),
+    ];
+    for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)] {
+        let s1 = xf.to_screen3(c[a]);
+        let s2 = xf.to_screen3(c[b]);
+        if s1.x.is_finite() && s1.y.is_finite() && s2.x.is_finite() && s2.y.is_finite() {
+            painter.line_segment([s1, s2], stroke);
+        }
+    }
+}
+
 fn draw_solid3d(
     painter: &egui::Painter,
     xf: &Xf,
@@ -2192,7 +2228,13 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
                 let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
                 match &entity.kind {
                     cadcraft_doc::EntityKind::Face3d(face) => draw_face3d(painter, xf, face, stroke, mode, t.hover, alpha),
-                    cadcraft_doc::EntityKind::Solid3d(solid) => draw_solid3d(painter, xf, solid, stroke, mode, t.hover, alpha, cam.view_dir()),
+                    cadcraft_doc::EntityKind::Solid3d(solid) => {
+                        if solid_hover_uses_bbox(solid.faces.len()) {
+                            draw_bbox_wireframe(painter, xf, &solid.bbox, stroke);
+                        } else {
+                            draw_solid3d(painter, xf, solid, stroke, mode, t.hover, alpha, cam.view_dir());
+                        }
+                    }
                     cadcraft_doc::EntityKind::Point(point) => {
                         let view_height = (xf.rect.height() as f64) / xf.scale.max(1e-12);
                         let pdmode = st.doc.header.i64("PDMODE", 0);
@@ -11388,5 +11430,41 @@ mod glm_audit_fixes_tests {
         assert!(lines[0].1.near(p1, 1e-4), "seg1: {:?}", lines[0]);
         assert!(lines[1].1.near(p2, 1e-4), "seg2: {:?}", lines[1]);
         assert!(lines[2].1.near(p3, 1e-4), "seg3: {:?}", lines[2]);
+    }
+}
+
+#[cfg(test)]
+mod mega_solid_hover_tests {
+    use super::*;
+
+    #[test]
+    fn solid_hover_uses_bbox_only_for_mega_solids() {
+        assert!(!solid_hover_uses_bbox(0));
+        assert!(!solid_hover_uses_bbox(SOLID_HOVER_OVERLAY_MAX_FACES));
+        assert!(solid_hover_uses_bbox(SOLID_HOVER_OVERLAY_MAX_FACES + 1));
+        // The observed accumulated boolean solids have 14k-22k faces.
+        assert!(solid_hover_uses_bbox(22_564));
+    }
+
+    #[test]
+    fn bbox_wireframe_draws_twelve_edges_and_skips_empty_bounds() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+        let xf = Xf { rect, center: Vec2::ZERO, scale: 1.0, camera: None };
+        let stroke = Stroke::new(1.0, Color32::LIGHT_BLUE);
+        let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            draw_bbox_wireframe(ui.painter(), &xf, &cadcraft_doc::Bounds3::new(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)), stroke);
+        });
+        let segments = output.shapes.iter().filter(|s| matches!(s.shape, Shape::LineSegment { .. })).count();
+        assert_eq!(segments, 12, "a box wireframe has 12 edges");
+        output.shapes.clear();
+        output.textures_delta.clear();
+
+        let mut output = ctx.run_ui(input, |ui| {
+            draw_bbox_wireframe(ui.painter(), &xf, &cadcraft_doc::Bounds3::EMPTY, stroke);
+        });
+        assert!(output.shapes.is_empty(), "empty bounds draw nothing");
+        output.textures_delta.clear();
     }
 }

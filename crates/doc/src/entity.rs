@@ -2130,13 +2130,10 @@ impl EntityKind {
             EntityKind::MLeader(m) => m.leaders.iter().flatten().copied().chain(std::iter::once(m.landing)).collect(),
             EntityKind::Solid(s) | EntityKind::Trace(s) => s.corners.to_vec(),
             EntityKind::Face3d(f) => f.corners.to_vec(),
-            EntityKind::Solid3d(s) => {
-                if s.bbox.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![s.bbox.min, s.bbox.max, s.bbox.center()]
-                }
-            }
+            // Solids are not grip-editable (the grip edit returns None for Solid3d), so showing
+            // bbox grips would offer handles that do nothing — and on mega-solids they land at
+            // the model extremes, far from the clicked feature.
+            EntityKind::Solid3d(_) => Vec::new(),
             _ => {
                 let z = match self {
                     EntityKind::Text(t) => t.insert.z,
