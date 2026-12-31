@@ -23,7 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pline", "Polyline", run_pline)
             .menu(&["Draw", "Polyline"])
             .alias(&["pl"])
-            .params("{vertices: [[x,y] | {p:[x,y], bulge, startWidth, endWidth}], closed?, width?, elevation?} — explicit vertices are interpreted in the active UCS (use the ucs command to change coordinate system; the drawing plane only affects interactive cursor clicks)")
+            .params("{vertices: [[x,y] | {p:[x,y], bulge, startWidth, endWidth}], closed?, width?, elevation?, plane?: \"xy\"|\"xz\"|\"yz\"} — explicit vertices are interpreted in the active UCS; with `plane` they are interpreted in that plane instead (\"xz\"/\"yz\" produce vertical profiles when extruded; the drawing plane commands only affect interactive cursor clicks)")
             .interactive(|_| Ok(Box::new(PlineM::default()))),
         CommandSpec::new("circle", "Circle", run_circle)
             .menu(&["Draw", "Circle", "Center, Radius"])
@@ -190,7 +190,20 @@ fn run_pline(s: &mut Session, p: &Value) -> Result<Value> {
     let elevation = p.get("elevation").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(first_z);
     let vs: Vec<PolyVertex> = parsed.into_iter().map(|(v, _)| v).collect();
     let width = size_param("pline", p, "width", true)?.unwrap_or(0.0);
-    let ucs = s.ucs();
+    // `plane` interprets the 2D vertices in an explicit plane instead of the active UCS:
+    // "xy" = world XY, "xz" = XZ (vertical rib when extruded), "yz" = YZ.
+    let ucs = match p.get("plane").and_then(Value::as_str) {
+        Some(plane) => {
+            let preset = match plane.trim().to_ascii_lowercase().as_str() {
+                "xy" => "top",
+                "xz" => "front",
+                "yz" => "right",
+                other => return Err(bad("pline", format!("unknown `plane` `{other}`; expected \"xy\", \"xz\" or \"yz\""))),
+            };
+            cadcraft_geom::UcsFrame::preset(preset).ok_or_else(|| bad("pline", format!("unknown `plane` preset `{preset}`")))?
+        }
+        None => s.ucs(),
+    };
     let (k, normal) = pline_in_ucs(&ucs, &vs, elevation, width, bool_or(p, "closed", false));
     added(s.add_entity_with_extrusion(k, normal)?)
 }

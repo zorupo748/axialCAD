@@ -256,3 +256,47 @@ fn test_camera_ray_plane_intersection_produces_3d_points_from_screen_coords() {
     assert_eq!(p2_yz.x, 0.0);
     assert!(p2_yz.z > p1_yz.z);
 }
+
+#[test]
+fn test_pline_plane_param_draws_in_xz_and_extrudes_vertical_rib() {
+    let mut s = Session::new();
+    // Explicit plane param: 2D vertices are interpreted in the XZ plane.
+    let v = s
+        .execute(
+            "pline",
+            &json!({
+                "vertices": [[92.0, 12.0], [112.0, 12.0], [92.0, 42.0]],
+                "closed": true,
+                "plane": "xz"
+            }),
+        )
+        .unwrap();
+    let handle = v["handle"].as_str().unwrap().to_string();
+    let h = cadcraft_doc::Handle::parse_hex(&handle).unwrap();
+    let e = s.doc().unwrap().entity(h).unwrap();
+    // The "front" preset normal is -Y, so the polyline lies in the XZ plane.
+    assert_eq!(e.common.extrusion, Vec3::new(0.0, -1.0, 0.0));
+
+    // Extruding produces a vertical rib (Z extent 12..42), not a flat XY slab.
+    let solid = s.execute("solid.extrude", &json!({"profile": handle, "height": 6.0})).unwrap();
+    let sh = solid["handle"].as_str().unwrap().to_string();
+    let q = s.execute("query.solid", &json!({"handle": sh})).unwrap();
+    let bbox = &q["bbox"];
+    let zmin = bbox["min"][2].as_f64().unwrap();
+    let zmax = bbox["max"][2].as_f64().unwrap();
+    assert!((zmin - 12.0).abs() < 1e-6 && (zmax - 42.0).abs() < 1e-6, "vertical rib z range: {zmin}..{zmax}");
+    let ymin = bbox["min"][1].as_f64().unwrap();
+    let ymax = bbox["max"][1].as_f64().unwrap();
+    assert!((ymax - ymin - 6.0).abs() < 1e-6, "extrusion height along -Y: {ymin}..{ymax}");
+
+    // Without `plane`, the active UCS (world by default) keeps the historical behaviour.
+    let v2 = s.execute("pline", &json!({"vertices": [[0.0, 0.0], [10.0, 0.0]]})).unwrap();
+    let h2 = cadcraft_doc::Handle::parse_hex(v2["handle"].as_str().unwrap()).unwrap();
+    let e2 = s.doc().unwrap().entity(h2).unwrap();
+    assert_eq!(e2.common.extrusion, Vec3::Z);
+
+    // Unknown plane value is rejected with a clear error.
+    let err = s.execute("pline", &json!({"vertices": [[0.0, 0.0], [1.0, 0.0]], "plane": "abc"}));
+    assert!(err.is_err());
+    assert!(err.unwrap_err().to_string().contains("plane"));
+}
