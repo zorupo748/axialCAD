@@ -53,11 +53,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "{handle: string|u64, origin?: [x,y,z] (default [0,0,0]), normal: [nx,ny,nz]} | {handle: string|u64, p1: [x,y,z], p2: [x,y,z], p3: [x,y,z]} (edits in place; optional copy?: bool)",
         ),
         CommandSpec::new("solid.union", "Union Solids", run_union)
-            .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64], delete_operands?: bool}"),
+            .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64] (exactly 2: target and tool), tools?: [string|u64] (multi-tool union), delete_operands?: bool}"),
         CommandSpec::new("solid.subtract", "Subtract Solids", run_subtract)
-            .params("{target: string|u64, tool: string|u64, delete_operands?: bool, oversized?: bool}"),
+            .params("{target: string|u64, tool: string|u64, handles?: [string|u64] (exactly 2: target and tool), tools?: [string|u64] or remove?: [string|u64] (multi-tool subtract), delete_operands?: bool, oversized?: bool}"),
         CommandSpec::new("solid.intersect", "Intersect Solids", run_intersect)
-            .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64], delete_operands?: bool}"),
+            .params("{target?: string|u64, tool?: string|u64, handles?: [string|u64] (exactly 2: target and tool), tools?: [string|u64] (multi-tool intersect), delete_operands?: bool}"),
         CommandSpec::new("query.solid", "Query Solid", run_query_solid).params("{handle: string|u64}").noundo(),
         CommandSpec::new("query.metrics", "Query Metrics", run_query_metrics).params("{handle: string|u64}").noundo(),
         CommandSpec::new("query.kernel", "Query Kernel", run_query_kernel).params("{}").noundo(),

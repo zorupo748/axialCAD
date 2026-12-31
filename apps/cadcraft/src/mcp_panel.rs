@@ -1533,24 +1533,23 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             "inputSchema":{"type":"object","properties":{"pack":{"type":"string","enum":local_policy::PACKS.iter().map(|(_, pack)| *pack).collect::<Vec<_>>()}}},
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
         }));
-        let export_enabled = backend.edit && backend.export_directory.lock().ok().is_some_and(|directory| directory.is_some());
-        if export_enabled {
-            tools.push(json!({
-                "name":"export_stl",
-                "description":"Export selected solid handles as a validated STL into the folder explicitly selected in axialCAD's MCP settings. The filename is generated and existing files are never overwritten.",
-                "inputSchema":{
-                    "type":"object",
-                    "properties":{
-                        "handles":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"string"}},
-                        "name":{"type":"string","minLength":1,"maxLength":48},
-                        "tolerance_mm":{"type":"number","minimum":0.01,"maximum":1},
-                        "operationId":{"type":"string","minLength":16,"maxLength":64}
-                    },
-                    "required":["handles","operationId"]
+        // Always listed so MCP clients can discover STL export; calling it
+        // without a configured export folder returns a clear error.
+        tools.push(json!({
+            "name":"export_stl",
+            "description":"Export selected solid handles as a validated STL into the folder explicitly selected in axialCAD's MCP settings (Tools → MCP → STL export folder). The filename is generated and existing files are never overwritten. Requires drawing edits enabled and an export folder chosen.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "handles":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"string"}},
+                    "name":{"type":"string","minLength":1,"maxLength":48},
+                    "tolerance_mm":{"type":"number","minimum":0.01,"maximum":1},
+                    "operationId":{"type":"string","minLength":16,"maxLength":64}
                 },
-                "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}
-            }));
-        }
+                "required":["handles","operationId"]
+            },
+            "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}
+        }));
     }
     Some(reply)
 }
