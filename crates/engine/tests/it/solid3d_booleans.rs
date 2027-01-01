@@ -666,15 +666,11 @@ fn test_conflicting_parameters_rejected() {
     assert!(err3.unwrap_err().to_string().contains("not found"));
 
     // N-way union in a single call: three boxes united into one result handle.
-    let h_c = session
-        .execute("solid.box", &json!({"origin": [20.0, 0.0, 0.0], "size": [10.0, 10.0, 10.0]}))
-        .expect("box c")["handle"]
+    let h_c = session.execute("solid.box", &json!({"origin": [20.0, 0.0, 0.0], "size": [10.0, 10.0, 10.0]})).expect("box c")["handle"]
         .as_str()
         .expect("h_c")
         .to_string();
-    let union3 = session
-        .execute("solid.union", &json!({"handles": [h_a.clone(), h_b.clone(), h_c.clone()]}))
-        .expect("N-way union accepts 3 handles");
+    let union3 = session.execute("solid.union", &json!({"handles": [h_a.clone(), h_b.clone(), h_c.clone()]})).expect("N-way union accepts 3 handles");
     assert_eq!(union3["status"], "ok");
     assert!(union3["handle"].as_str().is_some(), "returns a single result handle");
 }

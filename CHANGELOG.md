@@ -26,6 +26,10 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
+- Vista 3D: las caras sombreadas ya no parecen translúcidas. El contorno del sólido bajo el cursor queda oculto tras las caras que lo tapan, y un objeto muy lejano ya no estropea la profundidad de los visibles.
+- Vista 3D: los sólidos en coordenadas muy grandes (UTM) dejan de deformarse.
+- `HATCH` y `BOUNDARY` encuentran el contorno aunque haya un objeto suelto muy lejos, y una diagonal larga en un dibujo grande ya no da un área incorrecta.
+- Guardar en DWG conserva la capa y el tipo de línea actuales, y la escala y justificación de multilínea.
 - Elipses inclinadas: dibujo, grips, `MOVE`, `ROTATE`, `SCALE`, `MIRROR`, `ARRAY` y `ALIGN` conservan su plano.
 - Transformaciones 3D: círculos, arcos y polilíneas en planos inclinados, rayos y líneas auxiliares se mueven, giran, escalan y reflejan en el espacio en vez de aplanarse. `ROTATE` y `MIRROR` usan siempre el eje Z y la elevación del UCS activo. El texto de una línea también se gira con su plano. Párrafos, cotas y bloques, que solo existen paralelos a XY, dan un error claro si se intenta sacarlos de ese plano.
 - `MIRROR` de texto multilínea, cotas lineales y sombreados; `ALIGN` y grips con el punto base a otra altura; `COPY`, `MOVE` y las transformaciones rechazan resultados con coordenadas infinitas.

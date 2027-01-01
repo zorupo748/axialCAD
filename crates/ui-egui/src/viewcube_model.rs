@@ -529,7 +529,8 @@ pub(crate) fn solid_edges(solid: &Solid3d, out: &mut Vec<WireSegment>) {
     let quantize = |v: Vec3| ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64);
     // Quantized edge -> (original a, original b, first normal, second normal, face count).
     // HashMap is faster than BTreeMap here since we don't need ordering.
-    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), (Vec3, Vec3, Vec3, Option<Vec3>, u8)> = std::collections::HashMap::new();
+    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), (Vec3, Vec3, Vec3, Option<Vec3>, u8)> =
+        std::collections::HashMap::new();
     for face in &solid.faces {
         let c = &face.corners;
         let normal = (c[1] - c[0]).cross(c[2] - c[0]);
