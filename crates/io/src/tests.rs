@@ -751,6 +751,27 @@ fn viewport_frozen_layers_survive_dwg() {
     // Survives via the CADCraft xdata: the DWG converter does not yet carry group 341 itself.
 }
 
+/// The current layer, linetype and multiline settings are handles or unwritten variables on the
+/// way through DWG, and used to come back as their defaults.
+#[test]
+fn current_properties_survive_dwg() {
+    let mut d = sample();
+    let (layer, linetype) = (d.layers.last().unwrap().name.clone(), d.linetypes.last().unwrap().name.clone());
+    assert!(layer != "0" && !linetype.eq_ignore_ascii_case("ByLayer"));
+    d.mline_styles.push(cadcraft_doc::MLineStyle { name: "WALL".into(), ..Default::default() });
+    d.header.set_str("CLAYER", &layer);
+    d.header.set_str("CELTYPE", &linetype);
+    d.header.set_str("CMLSTYLE", "WALL");
+    d.header.set_i64("CMLJUST", 2);
+    d.header.set_f64("CMLSCALE", 3.5);
+    let back = read(&write(&d, "t.dwg").unwrap(), "t.dwg").unwrap();
+    assert_eq!(back.header.str("CLAYER", ""), layer);
+    assert_eq!(back.header.str("CELTYPE", ""), linetype);
+    assert_eq!(back.header.str("CMLSTYLE", "").to_ascii_uppercase(), "WALL");
+    assert_eq!(back.header.i64("CMLJUST", -1), 2);
+    assert_eq!(back.header.f64("CMLSCALE", 0.0), 3.5);
+}
+
 #[test]
 fn viewport_layer_colors_roundtrip() {
     let mut d = sample();

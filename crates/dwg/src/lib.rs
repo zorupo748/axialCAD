@@ -383,7 +383,7 @@ mod native {
 
     /// Header variables the DWG reader fills in but acadrust's DXF writer (0.6.3) leaves out of
     /// the HEADER section: (name, group code, value).
-    fn unwritten_header_vars(h: &acadrust::document::HeaderVariables) -> [(&'static str, i32, String); 7] {
+    fn unwritten_header_vars(h: &acadrust::document::HeaderVariables) -> [(&'static str, i32, String); 9] {
         [
             // DWG holds radians; `$ANGBASE` is in degrees.
             ("$ANGBASE", 50, h.angle_base.to_degrees().to_string()),
@@ -393,6 +393,8 @@ mod native {
             ("$CHAMFERB", 40, h.chamfer_distance_b.to_string()),
             ("$ELEVATION", 40, h.elevation.to_string()),
             ("$THICKNESS", 40, h.thickness.to_string()),
+            ("$CMLJUST", 70, h.multiline_justification.to_string()),
+            ("$CMLSCALE", 40, h.multiline_scale.to_string()),
         ]
     }
 
@@ -464,9 +466,9 @@ mod native {
         convert(dxf, Some(v))
     }
 
-    /// The current dimension and text styles' names from their handles: a DWG stores the
-    /// handles, and the reader leaves the names at "Standard", so a drawing reopened from DWG
-    /// lost its current dimension style (#1051).
+    /// The names of the current dimension, text and multiline styles and linetype from their
+    /// handles: a DWG stores the handles, and the reader leaves the names at their defaults, so a
+    /// drawing reopened from DWG lost its current dimension style (#1051).
     fn current_style_names(doc: &mut acadrust::CadDocument) {
         let h = doc.header.current_dimstyle_handle;
         if let Some(n) = doc.dim_styles.iter().find(|ds| ds.handle == h && !h.is_null()).map(|ds| ds.name.clone()) {
@@ -475,6 +477,13 @@ mod native {
         let h = doc.header.current_text_style_handle;
         if let Some(n) = doc.text_styles.iter().find(|ts| ts.handle == h && !h.is_null()).map(|ts| ts.name.clone()) {
             doc.header.current_text_style_name = n;
+        }
+        let h = doc.header.current_linetype_handle;
+        if let Some(n) = doc.line_types.iter().find(|lt| lt.handle == h && !h.is_null()).map(|lt| lt.name.clone()) {
+            doc.header.current_linetype_name = n;
+        }
+        if let Some(acadrust::objects::ObjectType::MLineStyle(m)) = doc.objects.get(&doc.header.current_multiline_style_handle) {
+            doc.header.multiline_style = m.name.clone();
         }
     }
 
@@ -495,6 +504,32 @@ mod native {
         let name = doc.header.current_text_style_name.clone();
         if let Some(h) = doc.text_styles.iter().find(|ts| ts.name.eq_ignore_ascii_case(&name)).map(|ts| ts.handle) {
             doc.header.current_text_style_handle = h;
+        }
+    }
+
+    /// The current layer (`$CLAYER`) by its name, the same way as [`current_dimstyle`]: a drawing
+    /// saved as DWG opened with layer 0 current.
+    fn current_layer(doc: &mut acadrust::CadDocument) {
+        let name = doc.header.current_layer_name.clone();
+        if let Some(h) = doc.layers.iter().find(|l| l.name.eq_ignore_ascii_case(&name)).map(|l| l.handle) {
+            doc.header.current_layer_handle = h;
+        }
+    }
+
+    /// The current linetype (`$CELTYPE`) and multiline style (`$CMLSTYLE`) by their names, the same
+    /// way as [`current_dimstyle`].
+    fn current_linetype_and_mline_style(doc: &mut acadrust::CadDocument) {
+        let name = doc.header.current_linetype_name.clone();
+        if let Some(h) = doc.line_types.iter().find(|lt| lt.name.eq_ignore_ascii_case(&name)).map(|lt| lt.handle) {
+            doc.header.current_linetype_handle = h;
+        }
+        let name = doc.header.multiline_style.clone();
+        let style = doc.objects.values().find_map(|o| match o {
+            acadrust::objects::ObjectType::MLineStyle(m) if m.name.eq_ignore_ascii_case(&name) => Some(m.handle),
+            _ => None,
+        });
+        if let Some(h) = style {
+            doc.header.current_multiline_style_handle = h;
         }
     }
 
@@ -533,6 +568,8 @@ mod native {
                 list.join(", ")
             ));
         }
+        current_layer(&mut doc);
+        current_linetype_and_mline_style(&mut doc);
         current_dimstyle(&mut doc);
         add_variable_dictionary(&mut doc);
         current_text_style(&mut doc);
@@ -690,6 +727,27 @@ mod tests {
         let romans = doc.text_styles.iter().find(|ts| ts.name == "ROMANS").map(|ts| ts.handle);
         assert!(romans.is_some(), "ROMANS is missing from the DWG");
         assert_eq!(Some(doc.header.current_text_style_handle), romans);
+    }
+
+    /// The current layer survives DXF → DWG → DXF; the DWG used to have layer 0 current.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn current_layer_reaches_the_dwg() {
+        let header = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  9\n$CLAYER\n  8\nWalls\n  0\nENDSEC\n";
+        let layer = |handle: &str, name: &str| {
+            format!(
+                "  0\nLAYER\n  5\n{handle}\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n  2\n{name}\n 70\n0\n 62\n7\n  6\nContinuous\n"
+            )
+        };
+        let layers = layer("1F0", "0") + &layer("1F1", "Walls");
+        let dxf = format!("{header}  0\nSECTION\n  2\nTABLES\n  0\nTABLE\n  2\nLAYER\n 70\n2\n{layers}  0\nENDTAB\n  0\nENDSEC\n  0\nEOF\n");
+        for (version, _) in VERSIONS {
+            let dwg = dxf_to_dwg_as(dxf.as_bytes(), version).unwrap();
+            let doc = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+            let walls = doc.layers.iter().find(|l| l.name == "Walls").map(|l| l.handle);
+            assert!(walls.is_some(), "{version}: Walls is missing from the DWG");
+            assert_eq!(Some(doc.header.current_layer_handle), walls, "{version}");
+        }
     }
 
     #[test]
