@@ -764,12 +764,18 @@ fn current_properties_survive_dwg() {
     d.header.set_str("CMLSTYLE", "WALL");
     d.header.set_i64("CMLJUST", 2);
     d.header.set_f64("CMLSCALE", 3.5);
+    d.header.set_str("DIMCLAYER", "Dimensions");
+    d.header.set_str("HATCHCLAYER", "Hatches");
+    d.header.set_i64("PROJMODE", 1);
     let back = read(&write(&d, "t.dwg").unwrap(), "t.dwg").unwrap();
     assert_eq!(back.header.str("CLAYER", ""), layer);
     assert_eq!(back.header.str("CELTYPE", ""), linetype);
     assert_eq!(back.header.str("CMLSTYLE", "").to_ascii_uppercase(), "WALL");
     assert_eq!(back.header.i64("CMLJUST", -1), 2);
     assert_eq!(back.header.f64("CMLSCALE", 0.0), 3.5);
+    assert_eq!(back.header.str("DIMCLAYER", ""), "Dimensions");
+    assert_eq!(back.header.str("HATCHCLAYER", ""), "Hatches");
+    assert_eq!(back.header.i64("PROJMODE", -1), 1);
 }
 
 #[test]

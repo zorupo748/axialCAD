@@ -104,6 +104,7 @@ mod native {
         }
         let mut notes = read_notes(&outcome.stats);
         let mut doc = outcome.document;
+        space_record_names(&mut doc);
         current_style_names(&mut doc);
         table_merges(&mut doc);
         table_style_rows(&mut doc, false);
@@ -124,7 +125,20 @@ mod native {
             ));
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_header_vars(out.buf, &doc.header), notes))
+        Ok((add_header_vars(out.buf, &doc.header, extra_header_vars(&doc)), notes))
+    }
+
+    /// Give the model and paper space block records their names back. Entities are found by those
+    /// names, so a damaged one used to drop every object of the space without a note.
+    pub(super) fn space_record_names(doc: &mut acadrust::CadDocument) {
+        for (handle, name) in [(doc.header.model_space_block_handle, "*Model_Space"), (doc.header.paper_space_block_handle, "*Paper_Space")] {
+            if handle.is_null() || doc.block_records.get(name).is_some() {
+                continue;
+            }
+            let Some(damaged) = doc.block_records.iter().find(|r| r.handle == handle).map(|r| r.name.clone()) else { continue };
+            // Can't fail: the old name exists and the new one is free.
+            let _ = doc.block_records.rename(&damaged, name);
+        }
     }
 
     /// Most record types named in the skipped-records note.
@@ -401,7 +415,7 @@ mod native {
     /// Add the [`unwritten_header_vars`] to the HEADER section of acadrust's DXF text, before its
     /// ENDSEC; a variable the writer already wrote is left alone. Text of another layout than
     /// acadrust's (`  0\r\nSECTION\r\n  2\r\nHEADER\r\n` … `  0\r\nENDSEC\r\n`) is returned unchanged.
-    fn add_header_vars(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+    fn add_header_vars(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables, extra: Vec<(&'static str, i32, String)>) -> Vec<u8> {
         const START: &[u8] = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n";
         const END: &[u8] = b"\r\n  0\r\nENDSEC\r\n";
         if !dxf.starts_with(START) {
@@ -410,9 +424,10 @@ mod native {
         let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return dxf };
         let section = dxf.get(..end).unwrap_or_default();
         let mut add = String::new();
-        for (name, code, value) in unwritten_header_vars(h) {
+        let numbers = unwritten_header_vars(h).into_iter().filter(|(_, _, v)| v.parse::<f64>().is_ok_and(f64::is_finite));
+        for (name, code, value) in numbers.chain(extra) {
             let written = section.windows(name.len() + 2).any(|w| w.starts_with(name.as_bytes()) && w.ends_with(b"\r\n"));
-            if !written && value.parse::<f64>().is_ok_and(f64::is_finite) {
+            if !written {
                 add.push_str(&format!("  9\r\n{name}\r\n{code:>3}\r\n{value}\r\n"));
             }
         }
@@ -571,7 +586,7 @@ mod native {
         current_layer(&mut doc);
         current_linetype_and_mline_style(&mut doc);
         current_dimstyle(&mut doc);
-        add_variable_dictionary(&mut doc);
+        add_variable_dictionary(&mut doc, &read_extra_header_vars(dxf));
         current_text_style(&mut doc);
         std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
@@ -601,19 +616,14 @@ mod native {
     /// dictionary either, as CADCraft's and ezdxf's writers don't make one. AutoCAD's AC1032 DWGs
     /// read there without it, so newer output is left as it was, and a dictionary the drawing
     /// does have keeps its own entries and values.
-    fn add_variable_dictionary(doc: &mut acadrust::CadDocument) {
+    fn add_variable_dictionary(doc: &mut acadrust::CadDocument, extra: &[(&str, String)]) {
         use acadrust::objects::{Dictionary, DictionaryVariable, ObjectType};
-        if doc.version >= acadrust::DxfVersion::AC1032 {
-            return;
-        }
         let root_handle = doc.header.named_objects_dict_handle;
-        match doc.objects.get(&root_handle) {
-            Some(ObjectType::Dictionary(root)) => {
-                if root.get(VARIABLE_DICTIONARY).is_some() {
-                    return;
-                }
-            }
-            _ => return,
+        let Some(ObjectType::Dictionary(root)) = doc.objects.get(&root_handle) else { return };
+        let existing = root.get(VARIABLE_DICTIONARY);
+        let defaults_wanted = existing.is_none() && doc.version < acadrust::DxfVersion::AC1032;
+        if !defaults_wanted && extra.is_empty() {
+            return;
         }
         // The variables AutoCAD writes for a drawing with default styles and a 1:1 annotation
         // scale. DIMASSOC and HIDETEXT keep the drawing's own header values; LAYEREVAL and
@@ -627,11 +637,25 @@ mod native {
             ("LAYEREVAL", "0".to_string()),
             ("LAYERNOTIFY", "0".to_string()),
         ];
-        let dictionary_handle = doc.allocate_handle();
-        let mut dictionary = Dictionary::new();
-        dictionary.handle = dictionary_handle;
-        dictionary.owner = root_handle;
-        for (name, value) in variables {
+        let (dictionary_handle, mut dictionary) = if let Some(handle) = existing {
+            let Some(ObjectType::Dictionary(dictionary)) = doc.objects.get(&handle).cloned() else { return };
+            (handle, dictionary)
+        } else {
+            let handle = doc.allocate_handle();
+            let mut dictionary = Dictionary::new();
+            dictionary.handle = handle;
+            dictionary.owner = root_handle;
+            (handle, dictionary)
+        };
+        let defaults = if defaults_wanted { variables.to_vec() } else { Vec::new() };
+        let all_variables: Vec<(&str, String)> = defaults.into_iter().chain(extra.iter().cloned()).collect();
+        for (name, value) in all_variables {
+            if let Some(handle) = dictionary.get(name) {
+                if let Some(ObjectType::DictionaryVariable(variable)) = doc.objects.get_mut(&handle) {
+                    variable.value = value;
+                }
+                continue;
+            }
             let handle = doc.allocate_handle();
             let mut variable = DictionaryVariable::new(name, &value);
             variable.handle = handle;
@@ -640,9 +664,65 @@ mod native {
             doc.objects.insert(handle, ObjectType::DictionaryVariable(variable));
         }
         doc.objects.insert(dictionary_handle, ObjectType::Dictionary(dictionary));
-        if let Some(ObjectType::Dictionary(root)) = doc.objects.get_mut(&root_handle) {
+        if existing.is_none()
+            && let Some(ObjectType::Dictionary(root)) = doc.objects.get_mut(&root_handle)
+        {
             root.add_entry(VARIABLE_DICTIONARY, dictionary_handle);
         }
+    }
+
+    /// Header variables acadrust's header model lacks, with their DXF group codes. A DWG keeps
+    /// them in the variable dictionary.
+    const EXTRA_VARS: [(&str, i32); 3] = [("DIMCLAYER", 2), ("HATCHCLAYER", 2), ("PROJMODE", 70)];
+
+    /// Whether `value` is worth keeping for the variable `name`: not its default, and safe to put
+    /// on a line of DXF text (a damaged or hostile file must not add tags of its own).
+    pub(super) fn extra_value_ok(name: &str, value: &str) -> bool {
+        match name {
+            "PROJMODE" => matches!(value, "1" | "2"),
+            _ => !value.is_empty() && value.len() <= 2049 && !value.chars().any(char::is_control),
+        }
+    }
+
+    /// The [`EXTRA_VARS`] a DWG stores, as DXF header variables.
+    fn extra_header_vars(doc: &acadrust::CadDocument) -> Vec<(&'static str, i32, String)> {
+        use acadrust::objects::ObjectType;
+        let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else { return Vec::new() };
+        let Some(ObjectType::Dictionary(vars)) = root.get(VARIABLE_DICTIONARY).and_then(|h| doc.objects.get(&h)) else { return Vec::new() };
+        EXTRA_VARS
+            .into_iter()
+            .filter_map(|(name, code)| {
+                let Some(ObjectType::DictionaryVariable(v)) = doc.objects.get(&vars.get(name)?) else { return None };
+                let header_name = match name {
+                    "DIMCLAYER" => "$DIMCLAYER",
+                    "HATCHCLAYER" => "$HATCHCLAYER",
+                    _ => "$PROJMODE",
+                };
+                extra_value_ok(name, &v.value).then(|| (header_name, code, v.value.clone()))
+            })
+            .collect()
+    }
+
+    /// The [`EXTRA_VARS`] of a DXF's HEADER section.
+    pub(super) fn read_extra_header_vars(dxf: &[u8]) -> Vec<(&'static str, String)> {
+        let text = String::from_utf8_lossy(dxf);
+        let mut lines = text.lines();
+        let mut name = "";
+        let mut result = Vec::new();
+        while let (Some(code), Some(value)) = (lines.next(), lines.next()) {
+            let (code, value) = (code.trim(), value.trim());
+            if code == "0" && value == "ENDSEC" {
+                break;
+            }
+            if code == "9" {
+                name = value.trim_start_matches('$');
+            } else if let Some((known, _)) = EXTRA_VARS.into_iter().find(|(n, _)| *n == name)
+                && extra_value_ok(known, value)
+            {
+                result.push((known, value.to_string()));
+            }
+        }
+        result
     }
 
     /// Entities of a layout other than the one in `*Paper_Space` are written owned by their block
@@ -705,6 +785,26 @@ pub fn dxf_to_dwg_as(_dxf: &[u8], _version: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_damaged_space_record_name_is_restored() {
+        let mut doc = acadrust::CadDocument::new();
+        doc.block_records.rename("*Model_Space", "*Model_?????").unwrap();
+        native::space_record_names(&mut doc);
+        assert!(doc.block_records.get("*Model_Space").is_some());
+        assert!(doc.block_records.get("*Model_?????").is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn header_variables_from_a_file_cannot_add_dxf_tags() {
+        let dxf = b"0\nSECTION\n2\nHEADER\n9\n$PROJMODE\n70\n0\n9\n$DIMCLAYER\n2\nA\x01B\n9\n$HATCHCLAYER\n2\nHatches\n0\nENDSEC\n";
+        // The default mode and a name with a control character are not kept.
+        assert_eq!(native::read_extra_header_vars(dxf), vec![("HATCHCLAYER", "Hatches".to_string())]);
+        assert!(!native::extra_value_ok("DIMCLAYER", "x\r\n  0\r\nSECTION"));
+        assert!(!native::extra_value_ok("PROJMODE", "7"));
+    }
 
     #[test]
     fn detects_magic() {
