@@ -26,6 +26,9 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
+- DWG: guardar conserva `DIMCLAYER`, `HATCHCLAYER` y `PROJMODE`.
+- DWG dañado: si se corrompía el nombre del espacio modelo, el dibujo se abría vacío y sin aviso; ahora se recuperan los objetos.
+- DXF binario: los números infinitos o no válidos se leen como 0, igual que en el DXF de texto.
 - Vista 3D: las caras sombreadas ya no parecen translúcidas. El contorno del sólido bajo el cursor queda oculto tras las caras que lo tapan, y un objeto muy lejano ya no estropea la profundidad de los visibles.
 - Vista 3D: los sólidos en coordenadas muy grandes (UTM) dejan de deformarse.
 - `HATCH` y `BOUNDARY` encuentran el contorno aunque haya un objeto suelto muy lejos, y una diagonal larga en un dibujo grande ya no da un área incorrecta.
