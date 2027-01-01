@@ -375,7 +375,7 @@ impl Backend for Headless {
             "engine.execute" | "command" => {
                 let id = str_p("command").ok_or("missing `command`")?;
                 let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-                s.execute(&id, &params).map_err(|e| e.to_string())
+                s.execute_external(&id, &params).map_err(|e| e.to_string())
             }
             "cmdline.input" => {
                 let before = s.log.len();

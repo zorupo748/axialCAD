@@ -452,6 +452,9 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().unwrap_or(json!({}));
             let params = if params.is_null() { json!({}) } else { params };
+            if let Err(error) = app.session.refuse_external_write(id) {
+                return err(error);
+            }
             wrap(app.run(id, params))
         }
         "ui.menu.invoke" => {

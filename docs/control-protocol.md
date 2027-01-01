@@ -45,6 +45,10 @@ space still match the calculation's inputs. A concurrent drawing edit can invali
 in which case the command returns an error. A second calculation can receive a busy error while
 the worker is occupied. Requests on the same connection still receive replies in order.
 
+While a command is open in the window and has already changed the drawing (a LINE with segments
+drawn), outside writes, including undo and redo, are refused until it ends. An open command that
+has changed nothing yet does not block them, and they stay undo steps of their own.
+
 The table below describes top-level control-protocol methods: names for the request's `method`
 field. `engine.commands` returns a separate command catalog, not a list of additional methods.
 

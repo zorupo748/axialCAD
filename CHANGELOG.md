@@ -27,6 +27,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
+- Con un comando abierto en la ventana, un `undo` ya no revierte de golpe todo lo hecho después de abrirlo.
 - MCP: se puede conectar Claude (web); el puente OAuth rechazaba su dirección de retorno.
 - El botón **Box** del espacio 3D no hacía nada: ahora pide las dos esquinas y la altura, y también se puede escribir `BOX`.
 - El botón de simetría del espacio 3D usa `MIRROR` en vez de dar un error.

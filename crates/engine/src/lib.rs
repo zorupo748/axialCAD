@@ -1397,6 +1397,39 @@ impl Session {
         self.execute_command(spec, |session| (spec.run)(session, params))
     }
 
+    /// [`Session::execute`] for a caller outside the window (the control channel, MCP), which
+    /// can act while a command is open in it. An open command with unfinished changes would
+    /// have them mixed up with the caller's, so writing is refused until it ends.
+    pub fn execute_external(&mut self, id: &str, params: &Value) -> Result<Value> {
+        self.refuse_external_write(id)?;
+        self.execute(id, params)
+    }
+
+    /// Whether `id` can change the drawing.
+    pub fn writes(&self, id: &str) -> bool {
+        self.programmatic_command(id).is_ok_and(|spec| spec.undoable || matches!(spec.id, "u" | "undo" | "redo" | "oops"))
+    }
+
+    /// Why a caller outside the window may not run `id` right now.
+    pub fn refuse_external_write(&self, id: &str) -> Result<()> {
+        // An id the engine does not have, or a disabled command, is reported by running it.
+        let Ok(spec) = self.programmatic_command(id) else { return Ok(()) };
+        if !self.writes(id) {
+            return Ok(());
+        }
+        let Ok(st) = self.state() else { return Ok(()) };
+        if let Some(open) = [&self.suspended, &self.running].into_iter().flatten().find(|r| !Arc::ptr_eq(&r.before, &st.doc)) {
+            return Err(EngineError::Disabled(
+                spec.id.into(),
+                format!(
+                    "{} is active in the window with unfinished changes; finish it (Enter) or cancel it (Esc) first. Nothing was changed",
+                    open.id.to_ascii_uppercase()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn programmatic_command(&self, id: &str) -> Result<&'static CommandSpec> {
         let id_lower = id.to_ascii_lowercase();
         let real_id = if find_command(&id_lower).is_some() { id_lower } else { cmd::resolve_alias(&id_lower) };
@@ -1416,6 +1449,10 @@ impl Session {
     fn execute_command(&mut self, spec: &CommandSpec, run: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
+        // A command left open in the window that has not changed anything yet must not take
+        // what this one does as its own: its snapshot moves past it.
+        let untouched = |run: &Option<Running>| before.as_ref().is_some_and(|b| run.as_ref().is_some_and(|r| Arc::ptr_eq(&r.before, &b.0)));
+        let (rebase_running, rebase_suspended) = (untouched(&self.running), untouched(&self.suspended));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self)));
         let result = match result {
             Ok(r) => r,
@@ -1452,6 +1489,20 @@ impl Session {
         // successful operation.
         let failed = result.is_err();
         let mut redo_dropped = 0;
+        if (rebase_running || rebase_suspended)
+            && let Some((doc, _, uid)) = &before
+            && let Some(st) = self.docs.iter().find(|d| d.uid == *uid)
+            && !Arc::ptr_eq(doc, &st.doc)
+        {
+            let (now, selected) = (st.doc.clone(), st.selection.clone());
+            let open = [(rebase_running, self.running.as_mut()), (rebase_suspended, self.suspended.as_mut())];
+            for (rebase, run) in open {
+                if rebase && let Some(run) = run {
+                    run.before = now.clone();
+                    run.selection_before = selected.clone();
+                }
+            }
+        }
         if spec.undoable
             && let Some((doc, sel, uid)) = before
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
