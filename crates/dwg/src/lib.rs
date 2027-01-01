@@ -124,7 +124,7 @@ mod native {
             ));
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_header_vars(out.buf, &doc.header), notes))
+        Ok((add_header_vars(out.buf, &doc.header, extra_header_vars(&doc)), notes))
     }
 
     /// Most record types named in the skipped-records note.
@@ -401,7 +401,7 @@ mod native {
     /// Add the [`unwritten_header_vars`] to the HEADER section of acadrust's DXF text, before its
     /// ENDSEC; a variable the writer already wrote is left alone. Text of another layout than
     /// acadrust's (`  0\r\nSECTION\r\n  2\r\nHEADER\r\n` … `  0\r\nENDSEC\r\n`) is returned unchanged.
-    fn add_header_vars(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+    fn add_header_vars(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables, extra: Vec<(&'static str, i32, String)>) -> Vec<u8> {
         const START: &[u8] = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n";
         const END: &[u8] = b"\r\n  0\r\nENDSEC\r\n";
         if !dxf.starts_with(START) {
@@ -410,9 +410,13 @@ mod native {
         let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return dxf };
         let section = dxf.get(..end).unwrap_or_default();
         let mut add = String::new();
-        for (name, code, value) in unwritten_header_vars(h) {
+        for (name, code, value, force) in unwritten_header_vars(h)
+            .into_iter()
+            .map(|(name, code, value)| (name, code, value, false))
+            .chain(extra.into_iter().map(|(name, code, value)| (name, code, value, true)))
+        {
             let written = section.windows(name.len() + 2).any(|w| w.starts_with(name.as_bytes()) && w.ends_with(b"\r\n"));
-            if !written && value.parse::<f64>().is_ok_and(f64::is_finite) {
+            if (force || !written) && (force || value.parse::<f64>().is_ok_and(f64::is_finite)) {
                 add.push_str(&format!("  9\r\n{name}\r\n{code:>3}\r\n{value}\r\n"));
             }
         }
@@ -571,7 +575,7 @@ mod native {
         current_layer(&mut doc);
         current_linetype_and_mline_style(&mut doc);
         current_dimstyle(&mut doc);
-        add_variable_dictionary(&mut doc);
+        add_variable_dictionary(&mut doc, &read_extra_header_vars(dxf));
         current_text_style(&mut doc);
         std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
@@ -601,19 +605,13 @@ mod native {
     /// dictionary either, as CADCraft's and ezdxf's writers don't make one. AutoCAD's AC1032 DWGs
     /// read there without it, so newer output is left as it was, and a dictionary the drawing
     /// does have keeps its own entries and values.
-    fn add_variable_dictionary(doc: &mut acadrust::CadDocument) {
+    fn add_variable_dictionary(doc: &mut acadrust::CadDocument, extra: &[(&str, String)]) {
         use acadrust::objects::{Dictionary, DictionaryVariable, ObjectType};
-        if doc.version >= acadrust::DxfVersion::AC1032 {
-            return;
-        }
         let root_handle = doc.header.named_objects_dict_handle;
-        match doc.objects.get(&root_handle) {
-            Some(ObjectType::Dictionary(root)) => {
-                if root.get(VARIABLE_DICTIONARY).is_some() {
-                    return;
-                }
-            }
-            _ => return,
+        let Some(ObjectType::Dictionary(root)) = doc.objects.get(&root_handle) else { return };
+        let existing = root.get(VARIABLE_DICTIONARY);
+        if doc.version >= acadrust::DxfVersion::AC1032 && existing.is_none() && extra.is_empty() {
+            return;
         }
         // The variables AutoCAD writes for a drawing with default styles and a 1:1 annotation
         // scale. DIMASSOC and HIDETEXT keep the drawing's own header values; LAYEREVAL and
@@ -627,11 +625,25 @@ mod native {
             ("LAYEREVAL", "0".to_string()),
             ("LAYERNOTIFY", "0".to_string()),
         ];
-        let dictionary_handle = doc.allocate_handle();
-        let mut dictionary = Dictionary::new();
-        dictionary.handle = dictionary_handle;
-        dictionary.owner = root_handle;
-        for (name, value) in variables {
+        let (dictionary_handle, mut dictionary) = if let Some(handle) = existing {
+            let Some(ObjectType::Dictionary(dictionary)) = doc.objects.get(&handle).cloned() else { return };
+            (handle, dictionary)
+        } else {
+            let handle = doc.allocate_handle();
+            let mut dictionary = Dictionary::new();
+            dictionary.handle = handle;
+            dictionary.owner = root_handle;
+            (handle, dictionary)
+        };
+        let mut all_variables: Vec<(&str, String)> = variables.into_iter().collect();
+        all_variables.extend(extra.iter().cloned());
+        for (name, value) in all_variables {
+            if let Some(handle) = dictionary.get(name) {
+                if let Some(ObjectType::DictionaryVariable(variable)) = doc.objects.get_mut(&handle) {
+                    variable.value = value;
+                }
+                continue;
+            }
             let handle = doc.allocate_handle();
             let mut variable = DictionaryVariable::new(name, &value);
             variable.handle = handle;
@@ -640,9 +652,57 @@ mod native {
             doc.objects.insert(handle, ObjectType::DictionaryVariable(variable));
         }
         doc.objects.insert(dictionary_handle, ObjectType::Dictionary(dictionary));
-        if let Some(ObjectType::Dictionary(root)) = doc.objects.get_mut(&root_handle) {
+        if existing.is_none()
+            && let Some(ObjectType::Dictionary(root)) = doc.objects.get_mut(&root_handle)
+        {
             root.add_entry(VARIABLE_DICTIONARY, dictionary_handle);
         }
+    }
+
+    /// Header variables not represented in acadrust's header model, stored in the standard
+    /// AcDbVariableDictionary while writing DWG and restored as ordinary DXF header variables.
+    fn extra_header_vars(doc: &acadrust::CadDocument) -> Vec<(&'static str, i32, String)> {
+        use acadrust::objects::ObjectType;
+        let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else { return Vec::new() };
+        let Some(ObjectType::Dictionary(vars)) = root.get(VARIABLE_DICTIONARY).and_then(|h| doc.objects.get(&h)) else { return Vec::new() };
+        [("DIMCLAYER", 2), ("HATCHCLAYER", 2), ("PROJMODE", 70)]
+            .into_iter()
+            .filter_map(|(name, code)| {
+                let h = vars.get(name)?;
+                let Some(ObjectType::DictionaryVariable(v)) = doc.objects.get(&h) else { return None };
+                Some((name, code, v.value.clone()))
+            })
+            .collect()
+    }
+
+    fn read_extra_header_vars(dxf: &[u8]) -> Vec<(&'static str, String)> {
+        let text = String::from_utf8_lossy(dxf);
+        let mut lines = text.lines();
+        let mut in_header = false;
+        let mut name: Option<&str> = None;
+        let mut result = Vec::new();
+        while let (Some(code), Some(value)) = (lines.next(), lines.next()) {
+            match (code.trim().parse::<i32>().ok(), value.trim()) {
+                (Some(2), "HEADER") if name.is_none() => in_header = true,
+                (Some(0), "ENDSEC") if in_header => break,
+                (Some(9), n) if in_header => name = Some(n.trim_start_matches('$')),
+                (Some(1 | 2 | 70), v) if in_header => {
+                    if let Some(key) = name.take() {
+                        let key = match key {
+                            "DIMCLAYER" => Some("DIMCLAYER"),
+                            "HATCHCLAYER" => Some("HATCHCLAYER"),
+                            "PROJMODE" => Some("PROJMODE"),
+                            _ => None,
+                        };
+                        if let Some(key) = key {
+                            result.push((key, v.to_string()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        result
     }
 
     /// Entities of a layout other than the one in `*Paper_Space` are written owned by their block
