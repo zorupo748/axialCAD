@@ -104,6 +104,7 @@ mod native {
         }
         let mut notes = read_notes(&outcome.stats);
         let mut doc = outcome.document;
+        space_record_names(&mut doc);
         current_style_names(&mut doc);
         table_merges(&mut doc);
         table_style_rows(&mut doc, false);
@@ -125,6 +126,19 @@ mod native {
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
         Ok((add_header_vars(out.buf, &doc.header, extra_header_vars(&doc)), notes))
+    }
+
+    /// Give the model and paper space block records their names back. Entities are found by those
+    /// names, so a damaged one used to drop every object of the space without a note.
+    pub(super) fn space_record_names(doc: &mut acadrust::CadDocument) {
+        for (handle, name) in [(doc.header.model_space_block_handle, "*Model_Space"), (doc.header.paper_space_block_handle, "*Paper_Space")] {
+            if handle.is_null() || doc.block_records.get(name).is_some() {
+                continue;
+            }
+            let Some(damaged) = doc.block_records.iter().find(|r| r.handle == handle).map(|r| r.name.clone()) else { continue };
+            // Can't fail: the old name exists and the new one is free.
+            let _ = doc.block_records.rename(&damaged, name);
+        }
     }
 
     /// Most record types named in the skipped-records note.
@@ -771,6 +785,16 @@ pub fn dxf_to_dwg_as(_dxf: &[u8], _version: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_damaged_space_record_name_is_restored() {
+        let mut doc = acadrust::CadDocument::new();
+        doc.block_records.rename("*Model_Space", "*Model_?????").unwrap();
+        native::space_record_names(&mut doc);
+        assert!(doc.block_records.get("*Model_Space").is_some());
+        assert!(doc.block_records.get("*Model_?????").is_none());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
