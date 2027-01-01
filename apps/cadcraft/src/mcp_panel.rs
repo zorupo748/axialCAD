@@ -17,6 +17,8 @@ use crate::mcp_credentials::{self, Action};
 
 const SETTINGS: &str = "axialcad-native-mcp";
 const DEFAULT_PORT: u16 = 7978;
+/// Long enough for a stopped OAuth bridge to exit and free its port.
+const OAUTH_RESTART_DELAY: Duration = Duration::from_secs(2);
 const TOOLS: &[&str] = &[
     "execute",
     "inspect_drawing",
@@ -84,6 +86,14 @@ pub(crate) struct Panel {
     oauth_client_id: String,
     oauth_client_secret: String,
     remember_oauth_secret: bool,
+    /// Callback addresses of other AI clients the user allowed. Only this panel changes them:
+    /// it is deliberately not a command, so a connected AI can't let another one in.
+    oauth_extra_redirects: Vec<String>,
+    /// What is typed in the field that adds one.
+    oauth_redirect_input: String,
+    oauth_redirect_notice: &'static str,
+    /// When to start the bridge again after the list changed.
+    oauth_restart_at: Option<Instant>,
     oauth_bridge: Option<crate::mcp_oauth_bridge::OAuthBridgeProcess>,
     oauth_bridge_status: String,
     oauth_recovery: bool,
@@ -294,6 +304,17 @@ impl Panel {
             oauth_client_id: config.get("oauth_client_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
             oauth_client_secret: String::new(),
             remember_oauth_secret: flag("remember_oauth_secret"),
+            oauth_extra_redirects: config
+                .get("oauth_extra_redirects")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| crate::mcp_oauth_bridge::parse_redirect_uri(v.as_str()?))
+                .take(crate::mcp_oauth_bridge::MAX_EXTRA_REDIRECTS)
+                .collect(),
+            oauth_redirect_input: String::new(),
+            oauth_redirect_notice: "",
+            oauth_restart_at: None,
             oauth_bridge: None,
             oauth_bridge_status: "OAuth bridge is turned off.".into(),
             oauth_recovery: false,
@@ -343,6 +364,7 @@ impl Panel {
             "oauth_allowed_user":self.oauth_allowed_user,
             "oauth_client_id":self.oauth_client_id,
             "remember_oauth_secret":self.remember_oauth_secret,
+            "oauth_extra_redirects":self.oauth_extra_redirects,
             "tutorial_welcome_seen":self.tutorial.welcome_seen,
             "tutorial_completed":self.tutorial.completed
         })
@@ -743,6 +765,14 @@ impl Panel {
             }
         }
 
+        if let Some(at) = self.oauth_restart_at {
+            if now >= at {
+                self.oauth_restart_at = None;
+                self.start_oauth_bridge();
+            } else {
+                next_wake = combine_wake(next_wake, Some(at - now));
+            }
+        }
         if self.oauth_bridge.is_some() && !self.is_running() {
             self.stop_oauth_bridge();
             self.oauth_bridge_status = "The local MCP server is not running.".into();
@@ -933,6 +963,7 @@ impl Panel {
             client_secret: self.oauth_client_secret.clone(),
             oauth_state_dir: self.oauth_state_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
             adopt_legacy_key: self.oauth_adopt_legacy_key,
+            extra_redirect_uris: self.oauth_extra_redirects.clone(),
         };
         self.oauth_generation = self.oauth_generation.wrapping_add(1);
         let result = {
@@ -961,7 +992,45 @@ impl Panel {
         }
     }
 
+    /// Allow the client whose callback address (or refusal message) was pasted.
+    fn allow_redirect(&mut self) {
+        let Some(uri) = crate::mcp_oauth_bridge::parse_redirect_uri(&self.oauth_redirect_input) else {
+            self.oauth_redirect_notice = "Paste the full callback address (https://…) or the whole error message of the client.";
+            return;
+        };
+        if self.oauth_extra_redirects.contains(&uri) {
+            self.oauth_redirect_notice = "That address is already allowed.";
+            return;
+        }
+        if self.oauth_extra_redirects.len() >= crate::mcp_oauth_bridge::MAX_EXTRA_REDIRECTS {
+            self.oauth_redirect_notice = "Remove an address before adding another.";
+            return;
+        }
+        self.oauth_extra_redirects.push(uri);
+        self.oauth_redirect_input.clear();
+        self.oauth_redirect_notice = "Allowed. Connect again from the client.";
+        self.apply_redirects();
+    }
+
+    fn remove_redirect(&mut self, index: usize) {
+        if index < self.oauth_extra_redirects.len() {
+            self.oauth_extra_redirects.remove(index);
+            self.oauth_redirect_notice = "";
+            self.apply_redirects();
+        }
+    }
+
+    /// The bridge reads the list when it starts: restart a running one, once the old process has
+    /// let go of the port.
+    fn apply_redirects(&mut self) {
+        if self.oauth_bridge.is_some() {
+            self.stop_oauth_bridge();
+            self.oauth_restart_at = Some(Instant::now() + OAUTH_RESTART_DELAY);
+        }
+    }
+
     fn stop_oauth_bridge(&mut self) {
+        self.oauth_restart_at = None;
         self.oauth_generation = self.oauth_generation.wrapping_add(1);
         self.oauth_bridge = None;
         if self.oauth_bridge_enabled {
@@ -1221,6 +1290,33 @@ impl Panel {
                     ui.label(tl!("Secret Service is unavailable. The OAuth secret is kept for this session only and will not be saved to a file."));
                 }
                 ui.label(i18n::t(&self.oauth_bridge_status));
+                ui.separator();
+                ui.label(tl!("Other AI clients"));
+                ui.label(tl!("ChatGPT, Claude, Mistral and Perplexity are already allowed. To add another one, paste its callback address or the error it shows when connecting."));
+                let mut add = false;
+                ui.horizontal(|ui| {
+                    let field = ui.add(egui::TextEdit::singleline(&mut self.oauth_redirect_input).hint_text("https://…"));
+                    add = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    add |= ui.add_enabled(!self.oauth_redirect_input.trim().is_empty(), egui::Button::new(tl!("Allow client"))).clicked();
+                });
+                if add {
+                    self.allow_redirect();
+                }
+                let mut remove = None;
+                for (index, uri) in self.oauth_extra_redirects.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.button(tl!("Remove")).clicked() {
+                            remove = Some(index);
+                        }
+                        ui.monospace(uri);
+                    });
+                }
+                if let Some(index) = remove {
+                    self.remove_redirect(index);
+                }
+                if !self.oauth_redirect_notice.is_empty() {
+                    ui.label(i18n::t(self.oauth_redirect_notice));
+                }
             });
             if !self.notice.is_empty() {
                 ui.label(i18n::t(&self.notice));
@@ -1849,6 +1945,28 @@ mod tests {
         });
         let panel = Panel::load_with(None, storage, tx, wake, secret_service, profile.into(), legacy_profile.into(), None, false, runner);
         (panel, rx, wake_rx)
+    }
+
+    #[test]
+    fn callback_addresses_added_in_the_panel_are_kept_and_checked() {
+        let (mut panel, _rx, _wake) = test_panel(None, false, noop_runner());
+        panel.oauth_redirect_input = "Redirect URI 'https://ai.example.org/cb' does not match allowed patterns.".into();
+        panel.allow_redirect();
+        panel.oauth_redirect_input = "https://*.example.org/cb".into();
+        panel.allow_redirect();
+        panel.oauth_redirect_input = "https://ai.example.org/cb".into();
+        panel.allow_redirect();
+        assert_eq!(panel.oauth_extra_redirects, ["https://ai.example.org/cb"]);
+
+        // Saved, and a hand-edited settings entry that isn't an exact address is dropped on load.
+        let mut saved = panel.settings_json();
+        saved["oauth_extra_redirects"].as_array_mut().unwrap().push(json!("https://evil.example/*"));
+        let storage = Storage(Some(saved.to_string()));
+        let (mut loaded, _rx, _wake) = test_panel(Some(&storage), false, noop_runner());
+        assert_eq!(loaded.oauth_extra_redirects, ["https://ai.example.org/cb"]);
+        loaded.remove_redirect(7);
+        loaded.remove_redirect(0);
+        assert!(loaded.oauth_extra_redirects.is_empty());
     }
 
     fn noop_runner() -> CredentialRunner {

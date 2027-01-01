@@ -6,6 +6,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Añadido
 
+- MCP: desde el menú se pueden permitir otras IAs pegando su dirección de retorno o el error que muestran al conectar.
 - **Workspaces 2D/3D**: workspaces «2D Drafting» y «3D Modeling» con cinta propia por workspace, selector en la barra de estado (`ui.workspace.switch/cycle`) y estilos visuales por workspace (2D Wireframe, Shaded, Shaded with Edges) persistidos por workspace; el espacio 2D queda libre de paneles 3D.
 - **Modelado de sólidos 3D**: kernel B-Rep con primitivas (caja, cilindro, esfera), extrusión de perfiles, booleanas UNION/SUSTRAER/INTERSECAR, transformaciones de sólidos (trasladar, rotar, escalar uniforme positivo, espejar plano), métricas analíticas (volumen, caja envolvente) y exportación STL.
 - **Navegador de objetos (Model Browser)**: panel plegable y virtualizado con organización híbrida por tipo, por capa y carpetas personalizadas; renombrado, visibilidad, localizar y seleccionar; nombres y carpetas persistidos en DXF/DWG mediante xdata CADCRAFT.

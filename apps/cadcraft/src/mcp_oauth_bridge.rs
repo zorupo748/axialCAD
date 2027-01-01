@@ -243,6 +243,8 @@ _auth = OAuthProxy(
         "https://www.perplexity.ai/rest/connections/oauth_callback",
         "https://callback.mistral.ai/v1/integrations_auth/oauth2_callback",
         "https://claude.ai/api/mcp/auth_callback",
+        # Added by the user in the MCP panel (validated by axialCAD).
+        *_cfg.get("extra_redirect_uris", []),
     ],
 )
 
@@ -315,6 +317,42 @@ pub(crate) struct BridgeConfig {
     /// Adopt the legacy secret-derived signing key on first run so the existing
     /// encrypted FastMCP client store (and its client registrations) keep working.
     pub(crate) adopt_legacy_key: bool,
+    /// Callback addresses of other AI clients the user allowed (see [`parse_redirect_uri`]).
+    pub(crate) extra_redirect_uris: Vec<String>,
+}
+
+/// The most callback addresses the user can add.
+pub(crate) const MAX_EXTRA_REDIRECTS: usize = 32;
+
+/// The callback address in what the user pasted: the address itself, or the whole error a client
+/// shows when it is refused (`… Redirect URI 'https://…' does not match …`). Authorization codes
+/// are sent to this address, so only an exact one is taken: https (http only on this computer),
+/// with a path, and none of the characters the bridge would read as wildcards.
+pub(crate) fn parse_redirect_uri(input: &str) -> Option<String> {
+    let input = input.trim();
+    let uri = match input.split_once("Redirect URI '") {
+        Some((_, rest)) => rest.split_once('\'')?.0,
+        None => input,
+    };
+    if uri.len() > 512 || !uri.chars().all(|c| c.is_ascii_graphic() && !"*?[]#\\\"'<>".contains(c)) {
+        return None;
+    }
+    let (secure, rest) = match uri.strip_prefix("https://") {
+        Some(rest) => (true, rest),
+        None => (false, uri.strip_prefix("http://")?),
+    };
+    let (authority, path) = rest.split_once('/')?;
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let local = host == "localhost" || host == "127.0.0.1";
+    let named = !host.is_empty() && host.split('.').all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    let port_ok = port.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p != 0));
+    let path_ok =
+        !path.is_empty() && path.split('/').all(|s| !matches!(s.to_ascii_lowercase().as_str(), "." | ".." | "%2e" | "%2e%2e" | ".%2e" | "%2e."));
+    let host_ok = local || (secure && named && host.contains('.'));
+    (host_ok && port_ok && path_ok).then(|| uri.to_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -492,6 +530,7 @@ impl OAuthBridgeProcess {
             "instance_nonce": instance_nonce,
             "oauth_state_dir": config.oauth_state_dir,
             "adopt_legacy_key": config.adopt_legacy_key,
+            "extra_redirect_uris": config.extra_redirect_uris,
         })
         .to_string();
 
@@ -759,6 +798,11 @@ fn validate_config(config: &BridgeConfig) -> Result<(), String> {
         || config.client_secret.chars().any(char::is_control)
     {
         return Err("Enter the GitHub OAuth client secret or save it in Secret Service.".into());
+    }
+    if config.extra_redirect_uris.len() > MAX_EXTRA_REDIRECTS
+        || config.extra_redirect_uris.iter().any(|uri| parse_redirect_uri(uri).as_ref() != Some(uri))
+    {
+        return Err("An allowed callback address is not valid.".into());
     }
     if !config.oauth_state_dir.is_empty()
         && (config.oauth_state_dir.len() > 1024
@@ -1139,6 +1183,42 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_pasted_callback_address_or_error_message_is_understood() {
+        let claude = "https://claude.ai/api/mcp/auth_callback";
+        let error = format!("{{\"error\":\"invalid_request\",\"error_description\":\"Redirect URI '{claude}' does not match allowed patterns.\"}}");
+        for ok in [claude, &error, "  https://example.com:8443/cb  ", "http://localhost:3000/callback", "http://127.0.0.1/cb"] {
+            assert!(super::parse_redirect_uri(ok).is_some(), "{ok}");
+        }
+        assert_eq!(super::parse_redirect_uri(&error).as_deref(), Some(claude));
+        for bad in [
+            "",
+            "claude.ai",
+            "https://claude.ai",
+            "https://claude.ai/",
+            "http://example.com/cb",
+            "ftp://example.com/cb",
+            "javascript:alert(1)",
+            "https://*.example.com/cb",
+            "https://example.com/*",
+            "https://example.com/c?",
+            "https://example.com/[a]",
+            "https://user@example.com/cb",
+            "https://localhost@evil.com/cb",
+            "https://example.com/a/../cb",
+            "https://example.com/%2E%2E/cb",
+            "https://example.com/cb#x",
+            "https://example.com/cb\\x",
+            "https://example.com/a b",
+            "https://example..com/cb",
+            "https://example.com:0/cb",
+            "Redirect URI 'https://unterminated",
+        ] {
+            assert_eq!(super::parse_redirect_uri(bad), None, "{bad}");
+        }
+        assert_eq!(super::parse_redirect_uri(&format!("https://example.com/{}", "a".repeat(600))), None);
+    }
+
+    #[test]
     fn the_bridge_accepts_the_callbacks_of_the_supported_web_clients() {
         for callback in [
             "https://chatgpt.com/connector_platform_oauth_redirect",
@@ -1213,6 +1293,7 @@ srv.serve_forever()
             client_secret: "synthetic-client-secret".into(),
             oauth_state_dir: String::new(),
             adopt_legacy_key: false,
+            extra_redirect_uris: Vec::new(),
         };
 
         let mut bridge = OAuthBridgeProcess::start_with(
@@ -1392,6 +1473,7 @@ while sys.stdin.buffer.read(1) != b"":
             client_secret: "synthetic-client-secret".into(),
             oauth_state_dir: String::new(),
             adopt_legacy_key: false,
+            extra_redirect_uris: Vec::new(),
         };
         let bridge = OAuthBridgeProcess::start_with(
             config,
@@ -1554,6 +1636,7 @@ while sys.stdin.buffer.read(1) != b"":
             client_secret: "synthetic-client-secret".into(),
             oauth_state_dir: String::new(),
             adopt_legacy_key: false,
+            extra_redirect_uris: Vec::new(),
         };
         // Empty (ephemeral) is accepted.
         assert!(validate_config(&base()).is_ok());
@@ -1616,6 +1699,7 @@ while sys.stdin.buffer.read(1) != b"":
             client_secret: "synthetic-client-secret".into(),
             oauth_state_dir: "/tmp/axialcad-oauth-state".into(),
             adopt_legacy_key: true,
+            extra_redirect_uris: Vec::new(),
         };
         let bridge = OAuthBridgeProcess::start_with(config, &py_link, &synthetic_script, None, Arc::new(|| {})).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);

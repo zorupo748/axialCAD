@@ -1470,6 +1470,13 @@
 	Public OAuth URL	URL pública OAuth
 	Allowed GitHub user	Usuario de GitHub autorizado
 	GitHub OAuth client ID	Client ID de GitHub OAuth
+	Other AI clients	Otros clientes de IA
+	ChatGPT, Claude, Mistral and Perplexity are already allowed. To add another one, paste its callback address or the error it shows when connecting.	ChatGPT, Claude, Mistral y Perplexity ya están permitidos. Para añadir otro, pega su dirección de retorno o el error que muestra al conectar.
+	Allow client	Permitir cliente
+	Paste the full callback address (https://…) or the whole error message of the client.	Pega la dirección de retorno completa (https://…) o el mensaje de error entero del cliente.
+	That address is already allowed.	Esa dirección ya está permitida.
+	Remove an address before adding another.	Quita una dirección antes de añadir otra.
+	Allowed. Connect again from the client.	Permitido. Vuelve a conectar desde el cliente.
 	GitHub OAuth client secret	Client Secret de GitHub OAuth
 	Save OAuth secret	Guardar secreto OAuth
 	Start OAuth bridge	Iniciar puente OAuth
