@@ -1398,6 +1398,8 @@ struct LocalBackend {
 
 /// What became of a write, by `operationId`.
 enum Outcome {
+    /// Sent, and its caller is still waiting for it.
+    Waiting,
     /// It outlived the caller's wait and had not finished when last asked.
     Running(PendingReply),
     Finished(Value),
@@ -1416,7 +1418,19 @@ fn operation_status(outcomes: &Mutex<HashMap<String, Outcome>>, id: &str) -> Val
     match outcome {
         Outcome::Finished(reply) if reply["ok"] == true => json!({"status": "done", "result": reply["result"]}),
         Outcome::Finished(reply) => json!({"status": "failed", "error": reply["error"], "state": reply["state"]}),
-        Outcome::Running(_) => json!({"status": "running"}),
+        Outcome::Waiting | Outcome::Running(_) => json!({"status": "running"}),
+    }
+}
+
+impl LocalBackend {
+    /// Remember what has become of the write this copy carries out, if it is one.
+    fn record(&self, outcome: Outcome) {
+        if let Some(id) = &self.operation
+            && let Ok(mut outcomes) = self.outcomes.lock()
+            && (outcomes.len() < MAX_OUTCOMES || outcomes.contains_key(id))
+        {
+            outcomes.insert(id.clone(), outcome);
+        }
     }
 }
 
@@ -1441,22 +1455,23 @@ impl Backend for LocalBackend {
             _ => return Err("Method is outside the desktop MCP policy".into()),
         }
         let (request, pending) = ControlRequest::new(method, params);
-        self.tx.try_send(request.with_permission(Arc::clone(&self.permission))).map_err(|_| "Desktop control queue unavailable")?;
+        // Known before it is sent: it can be asked about while this call still waits.
+        self.record(Outcome::Waiting);
+        if self.tx.try_send(request.with_permission(Arc::clone(&self.permission))).is_err() {
+            self.record(Outcome::Finished(json!({"ok": false, "error": "Desktop control queue unavailable", "state": "not-run"})));
+            return Err("Desktop control queue unavailable".into());
+        }
         (self.wake)();
         let (reply, running) = pending.wait_or_keep(Duration::from_secs(60));
         let mut hint = String::new();
-        if let Some(id) = &self.operation
-            && let Ok(mut outcomes) = self.outcomes.lock()
-            && outcomes.len() < MAX_OUTCOMES
-        {
-            let outcome = match running {
-                Some(pending) => {
+        match running {
+            Some(pending) => {
+                if let Some(id) = &self.operation {
                     hint = format!("; it may still be running: call operation_status with operationId {id}");
-                    Outcome::Running(pending)
                 }
-                None => Outcome::Finished(reply.clone()),
-            };
-            outcomes.insert(id.clone(), outcome);
+                self.record(Outcome::Running(pending));
+            }
+            None => self.record(Outcome::Finished(reply.clone())),
         }
         if reply["ok"] != true {
             return Err(format!(
@@ -1872,6 +1887,108 @@ mod tests {
             assert_eq!(operation_status(&outcomes, "op"), json!({"status": "done", "result": {"handle": "2A"}}));
         }
         assert_eq!(operation_status(&outcomes, "other")["status"], "unknown");
+    }
+
+    /// Process ids of the kernel helpers this test process started.
+    #[cfg(target_os = "linux")]
+    fn helpers() -> HashSet<u32> {
+        let me = std::process::id().to_string();
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|pid| {
+                let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+                let Some((name, rest)) = stat.rsplit_once(") ") else { return false };
+                name.ends_with("(occt-helper") && rest.split(' ').nth(1) == Some(me.as_str())
+            })
+            .collect()
+    }
+
+    /// The kernel helper dies in the middle of a boolean asked for over MCP.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_killed_during_a_boolean_fails_it_cleanly_and_the_next_one_works() {
+        use cadcraft_ui_egui::{CadApp, Services};
+        let (tx, rx) = mpsc::sync_channel(8);
+        let wake: ControlWake = Arc::new(|| {});
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), Services::default()).with_control(rx, Arc::clone(&wake));
+        let plate = app.run("solid.box", json!({"origin": [0, 0, 0], "size": [800, 800, 20]})).unwrap()["handle"].clone();
+        let tools: Vec<Value> = (0..200)
+            .map(|i| {
+                let center = [20 + 40 * (i % 20), 40 + 80 * (i / 20), -10];
+                app.run("solid.cylinder", json!({"center": center, "radius": 12, "height": 40})).unwrap()["handle"].clone()
+            })
+            .collect();
+        let backend = LocalBackend {
+            tx,
+            wake,
+            edit: true,
+            destructive: true,
+            export_directory: Arc::default(),
+            permission: Arc::new(AtomicBool::new(true)),
+            operation: None,
+            outcomes: Arc::default(),
+        };
+        let operations = Arc::new(Mutex::new(HashSet::new()));
+        let document = app.session.state().unwrap().doc.clone();
+        let undo_depth = app.session.undo_depth();
+        let ctx = egui::Context::default();
+
+        let subtract = |id: &str| {
+            let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{
+                "command":"subtract","params":{"from":[plate],"remove":tools},"operationId":id}}});
+            let (backend, operations) = (backend.clone(), Arc::clone(&operations));
+            std::thread::spawn(move || dispatch(&backend, &operations, message).unwrap()["result"].clone())
+        };
+        let status = |id: &str| {
+            let message = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"operation_status","arguments":{"operationId":id}}});
+            dispatch(&backend, &operations, message).unwrap()["result"]["structuredContent"].clone()
+        };
+
+        let before = helpers();
+        let first = subtract("killed-operation-0001");
+        let started = Instant::now();
+        let victim = loop {
+            app.logic(&ctx);
+            if let Some(pid) = helpers().difference(&before).next().copied() {
+                break pid;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "the calculation never got its own helper");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // Well into the calculation, which takes seconds.
+        while started.elapsed() < Duration::from_secs(1) {
+            app.logic(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(status("killed-operation-0001")["status"], "running");
+        assert!(!first.is_finished(), "it finished before it could be killed");
+        assert!(std::process::Command::new("kill").args(["-KILL", &victim.to_string()]).status().unwrap().success());
+
+        while !first.is_finished() {
+            app.logic(&ctx);
+            assert!(started.elapsed() < Duration::from_secs(30), "no answer after the helper died");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let reply = first.join().unwrap();
+        assert_eq!(reply["isError"], true, "{reply}");
+        let failed = status("killed-operation-0001");
+        assert_eq!(failed["status"], "failed", "{failed}");
+        assert!(failed["error"].as_str().is_some_and(|e| e.contains("occt helper")), "{failed}");
+        assert!(Arc::ptr_eq(&document, &app.session.state().unwrap().doc), "the drawing was touched");
+        assert_eq!(app.session.undo_depth(), undo_depth);
+
+        let second = subtract("following-operation-02");
+        let restarted = Instant::now();
+        while !second.is_finished() {
+            app.logic(&ctx);
+            assert!(restarted.elapsed() < Duration::from_secs(60), "the next boolean never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let reply = second.join().unwrap();
+        assert_ne!(reply["isError"], true, "{reply}");
+        assert_eq!(status("following-operation-02")["status"], "done");
+        assert_eq!(app.session.doc().unwrap().entity_count(), 1);
     }
 
     #[derive(Default)]
