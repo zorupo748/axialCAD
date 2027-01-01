@@ -1454,6 +1454,7 @@ impl Backend for LocalBackend {
             }
             _ => return Err("Method is outside the desktop MCP policy".into()),
         }
+        let measuring = params["command"] == "query.metrics";
         let (request, pending) = ControlRequest::new(method, params);
         // Known before it is sent: it can be asked about while this call still waits.
         self.record(Outcome::Waiting);
@@ -1467,7 +1468,9 @@ impl Backend for LocalBackend {
         match running {
             Some(pending) => {
                 if let Some(id) = &self.operation {
-                    hint = format!("; it may still be running: call operation_status with operationId {id}");
+                    hint = format!("; it may still be running: ask operation_status (or execute operation.status) with operationId {id}");
+                } else if measuring {
+                    hint = "; it keeps calculating and the result is kept: ask again".into();
                 }
                 self.record(Outcome::Running(pending));
             }
@@ -1537,6 +1540,11 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
     if message["method"] == "tools/call" {
         let tool = message["params"]["name"].as_str().unwrap_or_default();
         let args = &message["params"]["arguments"];
+        // Also through `execute`, for clients still holding a tool list without `operation_status`.
+        if tool == "execute" && args["command"] == "operation.status" {
+            let Some(id) = args["params"]["operationId"].as_str() else { return invalid("params.operationId is required") };
+            return Some(tool_reply(message["id"].clone(), operation_status(&backend.outcomes, id), false));
+        }
         if tool == "operation_status" {
             let Some(id) = args.get("operationId").and_then(Value::as_str) else { return invalid("operationId is required") };
             return Some(tool_reply(message["id"].clone(), operation_status(&backend.outcomes, id), false));
@@ -1668,9 +1676,10 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
                 .flatten()
                 .filter(|rule| local_policy::allowed_with(backend.edit, backend.destructive, &rule.command))
                 .filter(|rule| cadcraft_engine::find_command(&rule.command).is_some())
-                .map(|rule| rule.command.as_str());
+                .map(|rule| rule.command.as_str())
+                .chain(["operation.status"]);
             execute["description"] = json!(
-                "Execute an admitted axialCAD command by id with JSON params (see list_commands or pack_catalog for parameter docs). Mutating commands require a unique operationId (16-64 chars). Multi-operand 3D booleans in one call: union {handles:[\"A\",\"B\",\"C\"]}, intersect {handles:[...]}, subtract {from:[\"A\"], remove:[\"B\",\"C\"]}. When chaining solid booleans to build a model, pass delete_operands:true so only the result remains (the default false keeps every operand and accumulates redundant mega-solids). For STL export use the dedicated export_stl tool (tools/list), not the export.stl command."
+                "Execute an admitted axialCAD command by id with JSON params (see list_commands or pack_catalog for parameter docs). Mutating commands require a unique operationId (16-64 chars). Multi-operand 3D booleans in one call: union {handles:[\"A\",\"B\",\"C\"]}, intersect {handles:[...]}, subtract {from:[\"A\"], remove:[\"B\",\"C\"]}. When chaining solid booleans to build a model, pass delete_operands:true so only the result remains (the default false keeps every operand and accumulates redundant mega-solids). For STL export use the dedicated export_stl tool (tools/list), not the export.stl command. To ask how a timed-out write ended, send command operation.status with params {operationId: the one it was sent with}."
             );
             execute["inputSchema"]["properties"]["command"]["enum"] = json!(commands.collect::<Vec<_>>());
             execute["inputSchema"]["properties"]["operationId"] = json!({"type":"string","minLength":16,"maxLength":64});
@@ -1887,6 +1896,22 @@ mod tests {
             assert_eq!(operation_status(&outcomes, "op"), json!({"status": "done", "result": {"handle": "2A"}}));
         }
         assert_eq!(operation_status(&outcomes, "other")["status"], "unknown");
+
+        // The same answer through `execute`, which a client with an old tool list still has.
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let backend = LocalBackend {
+            tx,
+            wake: Arc::new(|| {}),
+            edit: false,
+            destructive: false,
+            export_directory: Arc::default(),
+            permission: Arc::new(AtomicBool::new(true)),
+            operation: None,
+            outcomes: Arc::new(outcomes),
+        };
+        let ask = execute("operation.status", json!({"operationId": "op"}));
+        let reply = dispatch(&backend, &Mutex::new(HashSet::new()), ask).unwrap();
+        assert_eq!(reply["result"]["structuredContent"]["status"], "done", "{reply}");
     }
 
     /// Process ids of the kernel helpers this test process started.
