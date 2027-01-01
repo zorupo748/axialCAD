@@ -507,6 +507,11 @@ recover_transaction() {
     release_lock
     return 0
   fi
+  # A dry run changes nothing, so there is nothing to recover or to report.
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    release_lock
+    return 0
+  fi
 
   echo "" >&2
   echo "error: operation did not complete successfully (exit code $orig_exit_code). Initiating rollback recovery..." >&2
