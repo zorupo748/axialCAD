@@ -332,7 +332,7 @@ pub const TABS: &[RibbonTab] = &[
                     RibbonItem::Large { icon: Icon::Circle, id: "cylinder", label: "Cylinder", tip: "Cylinder (CYL)" },
                     RibbonItem::Large { icon: Icon::Ellipse, id: "sphere", label: "Sphere", tip: "Sphere (SPH)" },
                 ],
-                more: &[("solid.cylinder", "Cylinder (JSON form)", Icon::Circle), ("solid.sphere", "Sphere (JSON form)", Icon::Ellipse)],
+                more: &[],
             },
             // Extrusion of drawn profiles. (Revolution is not implemented yet: no button.)
             RibbonPanel {
@@ -346,7 +346,7 @@ pub const TABS: &[RibbonTab] = &[
                         tip: "Planar Extrude (DMEXTRUDE)",
                     }]),
                 ],
-                more: &[("solid.extrude", "Extrude Profile (JSON form)", Icon::Extend)],
+                more: &[],
             },
             // Boolean operations on solids and regions.
             RibbonPanel {
@@ -356,13 +356,9 @@ pub const TABS: &[RibbonTab] = &[
                     RibbonItem::Large { icon: Icon::Trim, id: "subtract", label: "Subtract", tip: "Subtract (SU)" },
                     RibbonItem::Large { icon: Icon::Region, id: "intersect", label: "Intersect", tip: "Intersect (IN)" },
                 ],
-                more: &[
-                    ("solid.union", "Union Solids (JSON form)", Icon::Join),
-                    ("solid.subtract", "Subtract Solids (JSON form)", Icon::Trim),
-                    ("solid.intersect", "Intersect Solids (JSON form)", Icon::Region),
-                ],
+                more: &[],
             },
-            // Modification: the general tools work on solids; the solid.* JSON forms edit in place.
+            // Modification: the general tools work on solids.
             RibbonPanel {
                 title: "Modify",
                 items: &[
@@ -373,18 +369,7 @@ pub const TABS: &[RibbonTab] = &[
                         CompactItem::Button { icon: Icon::Scale, id: "scale", label: "", tip: "Scale (SC)" },
                     ]),
                     RibbonItem::CompactColumn(&[
-                        CompactItem::Dropdown {
-                            icon: Icon::Mirror,
-                            id: "mirror",
-                            label: "",
-                            tip: "Mirror (MI)",
-                            menu: &[
-                                ("solid.translate", "3D Translate", Icon::Move),
-                                ("solid.rotate", "3D Rotate", Icon::Rotate),
-                                ("solid.scale", "3D Scale", Icon::Scale),
-                                ("solid.mirror", "3D Mirror", Icon::Mirror),
-                            ],
-                        },
+                        CompactItem::Button { icon: Icon::Mirror, id: "mirror", label: "", tip: "Mirror (MI)" },
                         CompactItem::Button { icon: Icon::Erase, id: "erase", label: "", tip: "Erase (E)" },
                     ]),
                 ],
