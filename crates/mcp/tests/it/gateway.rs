@@ -23,7 +23,10 @@ fn cli_path() -> PathBuf {
             return candidate;
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/cadcraft-cli")
+    let fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/cadcraft-cli");
+    // Without the binary every request answers 502, which says nothing about the cause.
+    assert!(fallback.is_file(), "cadcraft-cli is not built; run `cargo build -p cadcraft-cli` first");
+    fallback
 }
 
 fn http_exchange(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, Vec<(String, String)>, Vec<u8>) {
