@@ -265,14 +265,16 @@ pub struct CanvasState {
     spatial3d_key: Option<u64>,
     spatial3d_slot: crate::gpu::Mesh3dSlot,
     spatial3d_origin: Vec3,
-    /// Model-space extents used for the 3D depth range. The key follows the display list's
+    /// Edges of the hovered solid, hidden by the mesh like its own edges (see [`build_hover_mesh`]).
+    hover3d_key: Option<u64>,
+    hover3d_slot: crate::gpu::Mesh3dSlot,
+    /// Model-space bounds used for the 3D depth range. The key follows the display list's
     /// content identity contract, so ordinary frames don't walk every entity again.
     spatial3d_extents_key: Option<(u64, u64, usize)>,
     spatial3d_extents_space: cadcraft_doc::Space,
-    spatial3d_extents_span: f64,
-    /// Model center used as the fixed 3D mesh origin: the shader reconstructs world space as
-    /// `pos + origin - cam_target`, so the origin never follows the camera and orbiting,
-    /// panning and zooming never rebuild the mesh.
+    /// Bounds of every object in the 3D pass, for the depth range (see [`depth_window`]).
+    spatial3d_bounds: Vec<cadcraft_doc::Bounds3>,
+    /// Model center, the preferred 3D mesh origin (see [`spatial_mesh_origin`]).
     spatial3d_extents_center: Vec3,
     /// The dragged objects of a MOVE/COPY/ROTATE/SCALE preview, uploaded once per drag (see
     /// [`draw_drag_gpu`]).
@@ -1740,10 +1742,10 @@ fn solid_hover_uses_bbox(face_count: usize) -> bool {
     face_count > SOLID_HOVER_OVERLAY_MAX_FACES
 }
 
-/// Draw the 12 edges of a 3D bounding box as a wireframe (used for mega-solid hover).
-fn draw_bbox_wireframe(painter: &egui::Painter, xf: &Xf, bbox: &cadcraft_doc::Bounds3, stroke: Stroke) {
+/// The 12 edges of a 3D bounding box (used for mega-solid hover).
+fn bbox_edges(bbox: &cadcraft_doc::Bounds3) -> Vec<(Vec3, Vec3)> {
     if bbox.is_empty() {
-        return;
+        return Vec::new();
     }
     let (min, max) = (bbox.min, bbox.max);
     let c = [
@@ -1756,13 +1758,47 @@ fn draw_bbox_wireframe(painter: &egui::Painter, xf: &Xf, bbox: &cadcraft_doc::Bo
         Vec3::new(max.x, max.y, max.z),
         Vec3::new(min.x, max.y, max.z),
     ];
-    for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)] {
-        let s1 = xf.to_screen3(c[a]);
-        let s2 = xf.to_screen3(c[b]);
-        if s1.x.is_finite() && s1.y.is_finite() && s2.x.is_finite() && s2.y.is_finite() {
-            painter.line_segment([s1, s2], stroke);
+    [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)].map(|(a, b)| (c[a], c[b])).to_vec()
+}
+
+/// The hover outline of a solid: lines only, no face fills (a filled horizontal cylinder in plan
+/// view reads as an infinite band). It is drawn on the GPU against the depth of the shaded faces,
+/// so edges behind them stay hidden; drawn on top they made opaque solids look see-through.
+fn build_hover_mesh(solid: &cadcraft_doc::Solid3d, origin: Vec3, view_dir: Vec3, color: Color32) -> crate::gpu::Mesh3dData {
+    let mut m = crate::gpu::Mesh3dData::default();
+    let edges = if solid_hover_uses_bbox(solid.faces.len()) { bbox_edges(&solid.bbox) } else { classify_solid_edges(solid, view_dir) };
+    let color = crate::gpu::premultiplied_u8([color.r(), color.g(), color.b()], 255);
+    for (a, b) in edges {
+        for p in [a, b] {
+            let p = p - origin;
+            crate::gpu::push_vertex3d(&mut m.lines, [p.x as f32, p.y as f32, p.z as f32], color);
         }
     }
+    m
+}
+
+/// The depth interval to spread the z-buffer over: `(middle, half)`, along the view direction and
+/// relative to `target`. Only the objects that can show in the view (`half_view`: half its width
+/// and height in drawing units) count, so one far away doesn't cost the visible ones the precision
+/// that tells their front faces from their back ones.
+fn depth_window(bounds: &[cadcraft_doc::Bounds3], axes: [Vec3; 3], target: Vec3, half_view: [f64; 2]) -> (f64, f64) {
+    let [right, up, view_dir] = axes;
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for b in bounds {
+        let (c, h) = (b.center() - target, b.size() * 0.5);
+        let reach = |axis: Vec3| axis.x.abs() * h.x + axis.y.abs() * h.y + axis.z.abs() * h.z;
+        if c.dot(right).abs() > reach(right) + half_view[0] || c.dot(up).abs() > reach(up) + half_view[1] {
+            continue;
+        }
+        let (d, r) = (c.dot(view_dir), reach(view_dir));
+        if d.is_finite() && r.is_finite() {
+            lo = lo.min(d - r);
+            hi = hi.max(d + r);
+        }
+    }
+    // Room for what the bounds leave out (point markers are sized on screen).
+    let margin = (half_view[0] + half_view[1]).max(1e-9);
+    if lo > hi { (0.0, margin) } else { ((lo + hi) * 0.5, (hi - lo) * 0.505 + margin) }
 }
 
 fn draw_solid3d(
@@ -1818,9 +1854,7 @@ fn draw_solid3d(
     }
 }
 
-/// Draw only the classified visible edges of a solid (no face fills). Used by the hover
-/// overlay so hovering reads as an outline, matching the 2D hover style — filling the faces
-/// of a long horizontal cylinder in plan view reads as an infinite band across the screen.
+/// Draw only the classified edges of a solid (no face fills).
 fn draw_solid3d_edges(painter: &egui::Painter, xf: &Xf, s: &cadcraft_doc::Solid3d, stroke: Stroke, view_dir: Vec3) {
     for (p1, p2) in classify_solid_edges(s, view_dir) {
         let s1 = xf.to_screen3(p1);
@@ -2120,6 +2154,15 @@ pub(crate) fn build_3d_mesh(
     m
 }
 
+/// Where the 3D mesh's vertices are measured from. `built` is the origin of the mesh on the GPU,
+/// kept while f32 positions relative to it stay within a fraction of a pixel near `target` (the
+/// middle of the view); then the model's `center`, or `target` itself when that is too far too.
+fn spatial_mesh_origin(built: Option<Vec3>, center: Vec3, target: Vec3, scale: f64) -> Vec3 {
+    const MAX_ERROR_PX: f64 = 0.25;
+    let exact = |o: &Vec3| (*o - target).len() * f64::from(f32::EPSILON) * scale <= MAX_ERROR_PX;
+    built.filter(exact).or_else(|| Some(center).filter(exact)).unwrap_or(target)
+}
+
 pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::Session, painter: &egui::Painter, xf: &Xf) {
     let cam = xf.camera.unwrap_or_else(|| session.preview_camera().unwrap_or_else(|| session.camera()));
     let mode = visual_3d_mode(&session.settings.vscurrent);
@@ -2137,39 +2180,36 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     let mesh_hover = if in_mspace { c.hover } else { None };
     // Content-identity cache for model extents; also provides the fixed mesh origin
     // (model center) so camera movement never invalidates the 3D mesh.
-    let (extents_span, model_center) = if let Some(st) = state {
-        let ekey = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize);
-        if c.spatial3d_extents_key != Some(ekey) || c.spatial3d_extents_space != space {
-            let bb2 = st.doc.extents(&space);
-            let bb3 = st.doc.extents3(&space);
-            c.spatial3d_extents_span = (bb2.max - bb2.min).len();
-            c.spatial3d_extents_center = if bb3.is_empty() { Vec3::ZERO } else { bb3.center() };
-            c.spatial3d_extents_key = Some(ekey);
-            c.spatial3d_extents_space = space.clone();
-        }
-        (c.spatial3d_extents_span, c.spatial3d_extents_center)
-    } else {
-        (1000.0, Vec3::ZERO)
-    };
+    let content_key = state.map(|st| (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize));
+    if let Some(st) = state
+        && (c.spatial3d_extents_key != content_key || c.spatial3d_extents_space != space)
+    {
+        let bb3 = st.doc.extents3(&space);
+        c.spatial3d_extents_center = if bb3.is_empty() { Vec3::ZERO } else { bb3.center() };
+        c.spatial3d_bounds = st.doc.space(&space).map_or_else(Vec::new, |store| {
+            let shown = store.iter().filter(|e| st.doc.is_visible(e) && is_spatial_pass_entity(e, true));
+            shown.map(|e| cadcraft_doc::entity_bounds3(&st.doc, e)).filter(|b| !b.is_empty()).collect()
+        });
+        c.spatial3d_extents_key = content_key;
+        c.spatial3d_extents_space = space.clone();
+    }
+    let model_center = if state.is_some() { c.spatial3d_extents_center } else { Vec3::ZERO };
 
-    // Fixed mesh origin: the model center. The shader reconstructs world space as
-    // `pos + origin - cam_target`, so the origin never follows the camera and orbiting,
-    // panning and zooming never rebuild the mesh.
-    let origin = model_center;
+    // The mesh keeps its origin while the camera moves, so orbiting, panning and zooming don't
+    // rebuild it, unless the view is so deep and far away that f32 positions would show.
+    let built_origin = c.spatial3d_key.map(|_| c.spatial3d_origin);
+    let origin = spatial_mesh_origin(built_origin, model_center, target, xf.scale);
 
     // Only the quantized view direction participates in the mesh key: it selects the
     // silhouette edges of curved (cylinder/sphere) solids. Faceted solids and all face
     // geometry are view-independent; azimuth/elevation/target/scale are GPU uniforms.
-    let view_q = (
-        (view_dir.x * 20.0).round() as i32,
-        (view_dir.y * 20.0).round() as i32,
-        (view_dir.z * 20.0).round() as i32,
-    );
+    let view_q = ((view_dir.x * 20.0).round() as i32, (view_dir.y * 20.0).round() as i32, (view_dir.z * 20.0).round() as i32);
 
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (c.list_gen, view_q, mode as u8, session.settings.transparency_display, mesh_hover).hash(&mut h);
+        [origin.x.to_bits(), origin.y.to_bits(), origin.z.to_bits()].hash(&mut h);
         if Look::selection(&session.settings).is_some() {
             state.map(|st| &st.selection).hash(&mut h);
         }
@@ -2185,92 +2225,111 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
         c.spatial3d_origin = origin;
     }
 
-    let depth_range = {
-        let view_span = (xf.rect.width().max(xf.rect.height()) as f64 / xf.scale.max(1e-6)) * 4.0;
-        extents_span.max(view_span).max(2000.0) as f32
-    };
+    let scale = xf.scale.max(1e-12);
+    let half_view = [f64::from(xf.rect.width()) * 0.5 / scale, f64::from(xf.rect.height()) * 0.5 / scale];
+    let (mid_depth, half_depth) = depth_window(&c.spatial3d_bounds, [right, up, view_dir], target, half_view);
 
+    // The hovered solid's outline goes to the GPU too, so the faces in front hide it. MSPACE
+    // recolours the mesh instead.
+    let look = Look::preview(&session.settings);
+    let hover_color = Tokens::get().hover;
+    let hovered_solid = state.filter(|_| !in_mspace).and_then(|st| {
+        let handle = c.hover.filter(|h| !st.selection.contains(h))?;
+        let entity = st.doc.entity(handle).filter(|e| st.doc.is_visible(e))?;
+        match &entity.kind {
+            cadcraft_doc::EntityKind::Solid3d(s) if !s.faces.is_empty() => Some((handle, s)),
+            _ => None,
+        }
+    });
+    let hover_key = hovered_solid.map(|(handle, solid)| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (handle, content_key, view_q, hover_color.to_array()).hash(&mut h);
+        [origin.x.to_bits(), origin.y.to_bits(), origin.z.to_bits()].hash(&mut h);
+        let key = h.finish();
+        if c.hover3d_key != Some(key) {
+            if let Ok(mut slot) = c.hover3d_slot.lock() {
+                *slot = Some(build_hover_mesh(solid, origin, view_dir, hover_color));
+            }
+            c.hover3d_key = Some(key);
+        }
+        key
+    });
+
+    // Subtracted here in f64: in the shader, two large f32 coordinates would lose the difference.
+    // Moving along the view direction puts depth 0 in the middle of what is visible and changes
+    // nothing else, since the projection is parallel.
+    let offset = origin - (target + view_dir * mid_depth);
     painter.add(egui_wgpu::Callback::new_paint_callback(
         xf.rect,
         crate::gpu::Spatial3dCallback {
             key,
             slot: c.spatial3d_slot.clone(),
-            target: [target.x as f32, target.y as f32, target.z as f32],
             right: [right.x as f32, right.y as f32, right.z as f32],
             up: [up.x as f32, up.y as f32, up.z as f32],
             view_dir: [view_dir.x as f32, view_dir.y as f32, view_dir.z as f32],
             scale: xf.scale as f32,
             center: [center.x, center.y],
-            origin: [c.spatial3d_origin.x as f32, c.spatial3d_origin.y as f32, c.spatial3d_origin.z as f32],
-            depth_range,
+            offset: [offset.x as f32, offset.y as f32, offset.z as f32],
+            depth_range: half_depth as f32,
+            hover: hover_key.map(|key| crate::gpu::Hover3d { key, slot: c.hover3d_slot.clone(), width: look.width }),
         },
     ));
 
     // Spatial entities are absent from the 2D display list, so the usual highlight pass cannot
     // draw their hover. Tessellate only the hovered entity, never the whole drawing. Planar
     // entities keep the existing highlight path and MSPACE keeps its mesh-hover path.
-    if !in_mspace {
-        if let (Some(handle), Some(st)) = (c.hover, state) {
-            let camera = session.preview_camera().unwrap_or_else(|| session.camera());
-            let point_overlay = spatial_point_overlay_for_camera(&camera, &st.doc);
-            if !st.selection.contains(&handle)
-                && let Some(entity) = st.doc.entity(handle)
-                && st.doc.is_visible(entity)
-                && is_spatial_pass_entity(entity, point_overlay)
-            {
-                let look = Look::preview(&session.settings);
-                let t = Tokens::get();
-                let stroke = Stroke::new(look.width, t.hover);
-                let mode = visual_3d_mode(&session.settings.vscurrent);
-                let transparency = if session.settings.transparency_display {
-                    match entity.common.transparency {
-                        cadcraft_doc::Transparency::Percent(p) => p.min(90),
-                        cadcraft_doc::Transparency::ByLayer => st.doc.layer(&entity.common.layer).map_or(0, |layer| layer.transparency.min(90)),
-                        cadcraft_doc::Transparency::ByBlock => 0,
+    if !in_mspace && let (Some(handle), Some(st)) = (c.hover, state) {
+        let camera = session.preview_camera().unwrap_or_else(|| session.camera());
+        let point_overlay = spatial_point_overlay_for_camera(&camera, &st.doc);
+        if !st.selection.contains(&handle)
+            && let Some(entity) = st.doc.entity(handle)
+            && st.doc.is_visible(entity)
+            && is_spatial_pass_entity(entity, point_overlay)
+        {
+            let t = Tokens::get();
+            let stroke = Stroke::new(look.width, t.hover);
+            let mode = visual_3d_mode(&session.settings.vscurrent);
+            let transparency = if session.settings.transparency_display {
+                match entity.common.transparency {
+                    cadcraft_doc::Transparency::Percent(p) => p.min(90),
+                    cadcraft_doc::Transparency::ByLayer => st.doc.layer(&entity.common.layer).map_or(0, |layer| layer.transparency.min(90)),
+                    cadcraft_doc::Transparency::ByBlock => 0,
+                }
+            } else {
+                0
+            };
+            let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
+            match &entity.kind {
+                cadcraft_doc::EntityKind::Face3d(face) => draw_face3d(painter, xf, face, stroke, mode, t.hover, alpha),
+                // Drawn by the GPU callback above, behind the faces that hide it.
+                cadcraft_doc::EntityKind::Solid3d(_) => {}
+                cadcraft_doc::EntityKind::Point(point) => {
+                    let view_height = (xf.rect.height() as f64) / xf.scale.max(1e-12);
+                    let pdmode = st.doc.header.i64("PDMODE", 0);
+                    let pdsize = st.doc.header.f64("PDSIZE", 0.0);
+                    let size = cadcraft_render::point::size(pdsize, view_height);
+                    let fig = cadcraft_render::point::figure(pdmode, size, Vec2::ZERO, point.angle, 0.5 / xf.scale.max(1e-12));
+                    let sp = xf.to_screen3(point.p);
+                    if fig.dot {
+                        painter.rect_filled(Rect::from_center_size(sp, vec2(2.0, 2.0)), 0.0, t.hover);
+                        painter.circle_stroke(sp, 3.0, Stroke::new(1.0, t.hover));
                     }
-                } else {
-                    0
-                };
-                let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
-                match &entity.kind {
-                    cadcraft_doc::EntityKind::Face3d(face) => draw_face3d(painter, xf, face, stroke, mode, t.hover, alpha),
-                    cadcraft_doc::EntityKind::Solid3d(solid) => {
-                        if solid_hover_uses_bbox(solid.faces.len()) {
-                            draw_bbox_wireframe(painter, xf, &solid.bbox, stroke);
-                        } else {
-                            // Outline only: no face fills (a filled horizontal cylinder in plan
-                            // view reads as an infinite band) and edges drawn in every shading
-                            // mode so the hover stays visible.
-                            draw_solid3d_edges(painter, xf, solid, stroke, cam.view_dir());
-                        }
+                    for line in fig.lines {
+                        let points = line.into_iter().map(|p| point.p + Vec3::X * p.x + Vec3::Y * p.y).collect::<Vec<_>>();
+                        draw_spatial_polyline(painter, xf, &points, stroke, look.dashed);
                     }
-                    cadcraft_doc::EntityKind::Point(point) => {
-                        let view_height = (xf.rect.height() as f64) / xf.scale.max(1e-12);
-                        let pdmode = st.doc.header.i64("PDMODE", 0);
-                        let pdsize = st.doc.header.f64("PDSIZE", 0.0);
-                        let size = cadcraft_render::point::size(pdsize, view_height);
-                        let fig = cadcraft_render::point::figure(pdmode, size, Vec2::ZERO, point.angle, 0.5 / xf.scale.max(1e-12));
-                        let sp = xf.to_screen3(point.p);
-                        if fig.dot {
-                            painter.rect_filled(Rect::from_center_size(sp, vec2(2.0, 2.0)), 0.0, t.hover);
-                            painter.circle_stroke(sp, 3.0, Stroke::new(1.0, t.hover));
-                        }
-                        for line in fig.lines {
-                            let points = line.into_iter().map(|p| point.p + Vec3::X * p.x + Vec3::Y * p.y).collect::<Vec<_>>();
-                            draw_spatial_polyline(painter, xf, &points, stroke, look.dashed);
-                        }
-                    }
-                    _ => {
-                        for path in screen_entity_polylines(&st.doc, entity, xf) {
-                            if path.len() >= 2 {
-                                if look.dashed {
-                                    painter.extend(Shape::dashed_line(&path, stroke, 6.0, 4.0));
-                                } else {
-                                    painter.add(Shape::line(path, stroke));
-                                }
-                            } else if let Some(&point) = path.first() {
-                                painter.rect_filled(Rect::from_center_size(point, vec2(3.0, 3.0)), 0.0, t.hover);
+                }
+                _ => {
+                    for path in screen_entity_polylines(&st.doc, entity, xf) {
+                        if path.len() >= 2 {
+                            if look.dashed {
+                                painter.extend(Shape::dashed_line(&path, stroke, 6.0, 4.0));
+                            } else {
+                                painter.add(Shape::line(path, stroke));
                             }
+                        } else if let Some(&point) = path.first() {
+                            painter.rect_filled(Rect::from_center_size(point, vec2(3.0, 3.0)), 0.0, t.hover);
                         }
                     }
                 }
@@ -2949,9 +3008,9 @@ mod grip_projection_tests {
                 (spatial, spatial_entity.as_ref(), Vec3::new(20.0, 20.0, 5.0), Vec3::new(30.0, 20.0, 10.0)),
             ] {
                 let mid = xf.to_screen3((a + b) * 0.5);
-                assert!(super::screen_entity_near(&doc, entity, &xf, mid, 4.0), "{preset}: broad phase rejected a hit");
+                assert!(super::screen_entity_near(doc, entity, &xf, mid, 4.0), "{preset}: broad phase rejected a hit");
                 assert!(
-                    !super::screen_entity_near(&doc, entity, &xf, mid + vec2(1000.0, 1000.0), 4.0),
+                    !super::screen_entity_near(doc, entity, &xf, mid + vec2(1000.0, 1000.0), 4.0),
                     "{preset}: broad phase accepted a distant point"
                 );
                 assert_eq!(super::screen_projected_pick_at(&app, &xf, mid), Some(handle), "{preset}: exact pick changed");
@@ -11447,6 +11506,20 @@ mod mega_solid_hover_tests {
     use super::*;
 
     #[test]
+    fn mesh_origin_stays_put_until_f32_error_would_show() {
+        let center = Vec3::new(5e5, 4e6, 0.0);
+        let near = center + Vec3::new(30.0, -20.0, 5.0);
+        // Ordinary navigation keeps the origin, so the mesh isn't rebuilt.
+        assert_eq!(spatial_mesh_origin(None, center, near, 10.0), center);
+        assert_eq!(spatial_mesh_origin(Some(center), Vec3::ZERO, near, 10.0), center);
+        // Zoomed deep into a place far from the model's center, the origin moves to the view.
+        let far = center + Vec3::new(1e6, 0.0, 0.0);
+        assert_eq!(spatial_mesh_origin(Some(center), center, far, 1000.0), far);
+        // And then it stays there while panning nearby.
+        assert_eq!(spatial_mesh_origin(Some(far), center, far + Vec3::X, 1000.0), far);
+    }
+
+    #[test]
     fn solid_hover_uses_bbox_only_for_mega_solids() {
         assert!(!solid_hover_uses_bbox(0));
         assert!(!solid_hover_uses_bbox(SOLID_HOVER_OVERLAY_MAX_FACES));
@@ -11456,31 +11529,36 @@ mod mega_solid_hover_tests {
     }
 
     #[test]
-    fn bbox_wireframe_draws_twelve_edges_and_skips_empty_bounds() {
-        let ctx = egui::Context::default();
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
-        let xf = Xf { rect, center: Vec2::ZERO, scale: 1.0, camera: None };
-        let stroke = Stroke::new(1.0, Color32::LIGHT_BLUE);
-        let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
-        let mut output = ctx.run_ui(input.clone(), |ui| {
-            draw_bbox_wireframe(ui.painter(), &xf, &cadcraft_doc::Bounds3::new(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)), stroke);
-        });
-        let segments = output.shapes.iter().filter(|s| matches!(s.shape, Shape::LineSegment { .. })).count();
-        assert_eq!(segments, 12, "a box wireframe has 12 edges");
-        output.shapes.clear();
-        output.textures_delta.clear();
+    fn bbox_wireframe_has_twelve_edges_and_skips_empty_bounds() {
+        let b = cadcraft_doc::Bounds3::new(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(bbox_edges(&b).len(), 12);
+        assert!(bbox_edges(&cadcraft_doc::Bounds3::EMPTY).is_empty());
+    }
 
-        let mut output = ctx.run_ui(input, |ui| {
-            draw_bbox_wireframe(ui.painter(), &xf, &cadcraft_doc::Bounds3::EMPTY, stroke);
-        });
-        assert!(output.shapes.is_empty(), "empty bounds draw nothing");
-        output.textures_delta.clear();
+    #[test]
+    fn a_far_object_out_of_view_does_not_spoil_the_depth_precision() {
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let at = Vec3::new(4.5e6, 5.2e6, 0.0);
+        let near = cadcraft_doc::Bounds3::new(at, at + Vec3::new(4.0, 3.0, 2.0));
+        let far = cadcraft_doc::Bounds3::new(Vec3::new(0.0, 0.0, -1e7), Vec3::new(4.0, 3.0, 1.0));
+        let alone = depth_window(&[near], axes, at, [5.0, 5.0]);
+        assert_eq!(depth_window(&[near, far], axes, at, [5.0, 5.0]), alone);
+        assert!(alone.1 < 20.0, "half range {}", alone.1);
+        // Everything visible fits, also when the camera target is far above it.
+        let (mid, half) = depth_window(&[near], axes, at + Vec3::new(0.0, 0.0, 1e6), [5.0, 5.0]);
+        assert!(mid - half < -1e6 && mid + half > -1e6 + 2.0, "{mid} {half}");
+        // A view wide enough to show both holds both.
+        let (mid, half) = depth_window(&[near, far], axes, at, [1e7, 1e7]);
+        assert!(mid - half < -1e7 && mid + half > 2.0);
+        // Nothing visible still gives a usable range.
+        assert!(depth_window(&[], axes, at, [5.0, 5.0]).1 > 0.0);
     }
 
     fn box_solid() -> cadcraft_doc::Solid3d {
         let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
         let quad = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| cadcraft_doc::Face3d { corners: [a, b, c, d], hidden_edges: 0 };
-        let mut solid = cadcraft_doc::Solid3d::with_bbox(cadcraft_doc::Recipe::new(), cadcraft_doc::Bounds3::new(v(0.0, 0.0, 0.0), v(10.0, 10.0, 10.0)));
+        let mut solid =
+            cadcraft_doc::Solid3d::with_bbox(cadcraft_doc::Recipe::new(), cadcraft_doc::Bounds3::new(v(0.0, 0.0, 0.0), v(10.0, 10.0, 10.0)));
         solid.faces = vec![
             quad(v(0.0, 0.0, 0.0), v(10.0, 0.0, 0.0), v(10.0, 10.0, 0.0), v(0.0, 10.0, 0.0)),
             quad(v(0.0, 0.0, 10.0), v(0.0, 10.0, 10.0), v(10.0, 10.0, 10.0), v(10.0, 0.0, 10.0)),
@@ -11493,20 +11571,10 @@ mod mega_solid_hover_tests {
     }
 
     #[test]
-    fn solid_hover_edges_draw_lines_but_no_fills() {
-        let ctx = egui::Context::default();
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
-        let xf = Xf { rect, center: Vec2::ZERO, scale: 11.0, camera: None };
-        let stroke = Stroke::new(1.0, Color32::LIGHT_BLUE);
-        let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
-        let mut output = ctx.run_ui(input, |ui| {
-            draw_solid3d_edges(ui.painter(), &xf, &box_solid(), stroke, Vec3::Z);
-        });
-        let lines = output.shapes.iter().filter(|s| matches!(s.shape, Shape::LineSegment { .. })).count();
-        let fills = output.shapes.iter().filter(|s| matches!(s.shape, Shape::Path(_))).count();
-        assert!(lines > 0, "edges must be drawn");
-        assert_eq!(fills, 0, "hover outline must not fill faces");
-        output.textures_delta.clear();
+    fn solid_hover_is_an_outline_without_fills() {
+        let m = build_hover_mesh(&box_solid(), Vec3::ZERO, Vec3::Z, Color32::LIGHT_BLUE);
+        assert_eq!(m.lines.len(), 12 * 2 * crate::gpu::VERTEX3D_SIZE, "a box has 12 edges");
+        assert!(m.tris.is_empty(), "hover outline must not fill faces");
     }
 
     #[test]

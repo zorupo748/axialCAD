@@ -447,6 +447,8 @@ struct Resources {
     mesh3d_key: Option<u64>,
     mesh3d_tris: Vec<Batch>,
     mesh3d_lines: Vec<Batch>,
+    hover3d_key: Option<u64>,
+    hover3d_lines: Vec<Batch>,
 }
 
 struct ClipPipelines {
@@ -461,12 +463,12 @@ const UNIFORM_SIZE: u64 = 80;
 
 const SHADER_3D: &str = r#"
 struct View3D {
-    cam_target: vec4<f32>,     // target.x, target.y, target.z, depth_range
+    depth: vec4<f32>,      // 0, 0, 0, half the visible depth
     right: vec4<f32>,      // right.x, right.y, right.z, scale
     up: vec4<f32>,         // up.x, up.y, up.z, 0.0
     view_dir: vec4<f32>,   // view_dir.x, view_dir.y, view_dir.z, 0.0
     screen: vec4<f32>,     // center.x, center.y, width, height
-    origin: vec4<f32>,     // origin.x, origin.y, origin.z, linear_out (1 or 0)
+    offset: vec4<f32>,     // mesh origin - middle of the visible depth (x, y, z), linear_out (1 or 0)
 };
 @group(0) @binding(0) var<uniform> view3d: View3D;
 
@@ -486,10 +488,9 @@ fn out_color_3d(c: vec4<f32>, linear: bool) -> vec4<f32> {
 }
 
 @vertex
-fn vs_3d(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> V3DOut {
+fn vs_3d(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>, @builtin(instance_index) copy: u32) -> V3DOut {
     var o: V3DOut;
-    let p_world = pos + view3d.origin.xyz;
-    let d = p_world - view3d.cam_target.xyz;
+    let d = pos + view3d.offset.xyz;
 
     let u = dot(d, view3d.right.xyz);
     let v = dot(d, view3d.up.xyz);
@@ -500,17 +501,26 @@ fn vs_3d(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> V3DOut {
     let sw = view3d.screen.z;
     let sh = view3d.screen.w;
 
-    let px_x = center.x + u * scale;
-    let px_y = center.y - v * scale;
+    // Lines are one pixel wide; wider ones are drawn again around it (see line_copies).
+    var nudge = vec2<f32>(0.0, 0.0);
+    switch copy {
+        case 1u: { nudge = vec2<f32>(1.0, 0.0); }
+        case 2u: { nudge = vec2<f32>(0.0, 1.0); }
+        case 3u: { nudge = vec2<f32>(-1.0, 0.0); }
+        case 4u: { nudge = vec2<f32>(0.0, -1.0); }
+        default: {}
+    }
+    let px_x = center.x + u * scale + nudge.x;
+    let px_y = center.y - v * scale + nudge.y;
 
     let clip_x = (px_x / sw) * 2.0 - 1.0;
     let clip_y = 1.0 - (px_y / sh) * 2.0;
 
-    let depth_range = max(view3d.cam_target.w, 1.0);
+    let depth_range = max(view3d.depth.w, 1e-9);
     let clip_z = clamp(0.5 - (w / (2.0 * depth_range)), 0.0001, 0.9999);
 
     o.pos = vec4<f32>(clip_x, clip_y, clip_z, 1.0);
-    o.color = out_color_3d(color, view3d.origin.w > 0.5);
+    o.color = out_color_3d(color, view3d.offset.w > 0.5);
     return o;
 }
 
@@ -815,6 +825,8 @@ impl Resources {
             mesh3d_key: None,
             mesh3d_tris: Vec::new(),
             mesh3d_lines: Vec::new(),
+            hover3d_key: None,
+            hover3d_lines: Vec::new(),
         }
     }
 }
@@ -997,17 +1009,39 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
     }
 }
 
+/// How many times to draw one-pixel lines so they look `px` physical pixels wide.
+fn line_copies(px: f32) -> u32 {
+    if px < 1.5 {
+        1
+    } else if px < 2.5 {
+        3
+    } else {
+        5
+    }
+}
+
+/// The outline of the hovered solid, drawn over the mesh with its depth.
+pub struct Hover3d {
+    pub key: u64,
+    /// Lines measured from the same origin as the mesh.
+    pub slot: Mesh3dSlot,
+    /// Line width in points.
+    pub width: f32,
+}
+
 pub struct Spatial3dCallback {
     pub key: u64,
     pub slot: Mesh3dSlot,
-    pub target: [f32; 3],
     pub right: [f32; 3],
     pub up: [f32; 3],
     pub view_dir: [f32; 3],
     pub scale: f32,
     pub center: [f32; 2],
-    pub origin: [f32; 3],
+    /// The mesh origin relative to the middle of the visible depth, on the camera axis.
+    pub offset: [f32; 3],
+    /// Half the visible depth, in drawing units.
     pub depth_range: f32,
+    pub hover: Option<Hover3d>,
 }
 
 impl egui_wgpu::CallbackTrait for Spatial3dCallback {
@@ -1033,19 +1067,27 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
                 res.mesh3d_key = Some(self.key);
             }
         }
+        if let Some(hover) = &self.hover
+            && res.hover3d_key != Some(hover.key)
+            && let Some(mut m) = hover.slot.lock().ok().and_then(|mut s| s.take())
+        {
+            m.upload_now(device);
+            res.hover3d_lines = m.uploaded.map_or_else(Vec::new, |u| u.lines);
+            res.hover3d_key = Some(hover.key);
+        }
         if let Some(uniform) = &res.uniform3d {
             let ppp = screen.pixels_per_point;
             let [sw, sh] = screen.size_in_pixels;
             let linear_out = if res.linear_out { 1.0f32 } else { 0.0f32 };
-            let v_target = [self.target[0], self.target[1], self.target[2], self.depth_range];
+            let v_depth = [0.0, 0.0, 0.0, self.depth_range];
             let v_right = [self.right[0], self.right[1], self.right[2], self.scale * ppp];
             let v_up = [self.up[0], self.up[1], self.up[2], 0.0];
             let v_view = [self.view_dir[0], self.view_dir[1], self.view_dir[2], 0.0];
             let v_screen = [self.center[0] * ppp, self.center[1] * ppp, sw.max(1) as f32, sh.max(1) as f32];
-            let v_origin = [self.origin[0], self.origin[1], self.origin[2], linear_out];
+            let v_offset = [self.offset[0], self.offset[1], self.offset[2], linear_out];
 
             let bytes: Vec<u8> =
-                v_target.iter().chain(&v_right).chain(&v_up).chain(&v_view).chain(&v_screen).chain(&v_origin).flat_map(|v| v.to_le_bytes()).collect();
+                v_depth.iter().chain(&v_right).chain(&v_up).chain(&v_view).chain(&v_screen).chain(&v_offset).flat_map(|v| v.to_le_bytes()).collect();
             queue.write_buffer(uniform, 0, &bytes);
         }
         Vec::new()
@@ -1086,6 +1128,19 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
                 if b.count > 0 {
                     pass.set_vertex_buffer(0, b.buffer.slice(..));
                     pass.draw(0..b.count, 0..1);
+                }
+            }
+        }
+
+        // 3. The hovered solid's outline, over its own edges but behind the faces in front
+        if let (Some(line_pipe), Some(hover)) = (&shared.line3d_pipeline, &self.hover)
+            && shared.hover3d_key == Some(hover.key)
+        {
+            pass.set_pipeline(line_pipe);
+            for b in &shared.hover3d_lines {
+                if b.count > 0 {
+                    pass.set_vertex_buffer(0, b.buffer.slice(..));
+                    pass.draw(0..b.count, 0..line_copies(hover.width * info.pixels_per_point));
                 }
             }
         }
