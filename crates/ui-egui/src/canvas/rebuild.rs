@@ -22,6 +22,8 @@ use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::{DisplayList, Kind, Options};
 
 /// What a build needs: the drawing (shared, never copied), the space and the options.
+// The web build constructs these but never reads the fields (no worker thread runs `run`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(super) struct Request {
     pub doc: Arc<Drawing>,
     pub space: Space,
@@ -32,6 +34,8 @@ pub(super) struct Request {
 
 /// How to convert the list for the GPU: the view the vertex origin is chosen for and the
 /// background the colours resolve against (paper when the list is a layout's sheet).
+// The web build constructs these but never reads the fields (no worker thread runs `run`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(super) struct MeshRequest {
     pub view_center: Vec2,
     pub view_height: f64,
@@ -100,6 +104,8 @@ impl Job {
 
 /// Build `req` on the calling thread; `None` once it has been cancelled (the partial list is
 /// thrown away, and no vertex data is made for it).
+// Only the threaded build and tests call it; the web build has no threads.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn run(req: Request) -> Option<Built> {
     let t0 = crate::now_ms();
     let list = cadcraft_render::build(&req.doc, &req.space, &req.opts);
