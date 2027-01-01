@@ -9,6 +9,7 @@ The **Manage → MCP** ribbon button or **Tools → MCP…** menu configures axi
 3. Choose **Start**, copy the displayed `http://127.0.0.1:PORT/mcp` URL and pairing key, and configure a local MCP client to send `Authorization: Bearer <pairing key>`.
 4. Choose **Test connection**. **Start with axialCAD** starts the local server on later app launches. Pairing is ephemeral unless saved in Secret Service. **Revoke pairing** stops the server and invalidates the key.
 5. To export an STL through MCP, choose an existing **STL export folder** in the panel and enable drawing edits. The `export_stl` tool accepts solid handles and a safe filename stem; axialCAD generates a random filename in that folder and refuses to overwrite an existing file.
+6. A call that waits more than 60 s answers `timeout (may-have-run)`. Ask `operation_status` with the same `operationId`: it reports `running`, `done` with the result, `failed` or `unknown`. Do not send the command again.
 
 The server is loopback-only. It limits request bodies and concurrent connections, checks Host/Origin when supplied, authenticates every request, and only exposes reviewed commands. Operation IDs are single-use for the lifetime of the running server. Paths, scripts, LISP, shell execution and arbitrary file operations are not available through this desktop policy.
 

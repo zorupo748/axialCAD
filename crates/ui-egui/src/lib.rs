@@ -1421,7 +1421,10 @@ impl CadApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorVisible(false));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.start_desktop_solid(ui.ctx());
+        {
+            self.start_desktop_solid(ui.ctx());
+            self.show_solid_progress(ui.ctx());
+        }
         self.frame_ms = now_ms() - t0;
     }
 

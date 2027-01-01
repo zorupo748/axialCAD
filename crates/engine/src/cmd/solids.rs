@@ -1887,6 +1887,93 @@ fn apply_boolean(s: &mut Session, params: BooleanParams, cmd: &'static str, soli
     Ok(resp)
 }
 
+/// One boolean over any number of solids, as UNION, SUBTRACT and INTERSECT ask for it: every
+/// tool goes into one calculation per target, and the operands are replaced by the results.
+pub(crate) struct BooleanPlan {
+    kind: BooleanKind,
+    cmd: &'static str,
+    jobs: Vec<(Handle, Recipe)>,
+    tools: Vec<Handle>,
+}
+
+pub(crate) struct EvaluatedPlan {
+    kind: BooleanKind,
+    cmd: &'static str,
+    done: Vec<(Handle, Solid3d, Option<SolidMetrics>)>,
+    tools: Vec<Handle>,
+}
+
+pub(crate) fn plan_boolean(s: &Session, kind: BooleanKind, targets: &[Handle], tools: &[Handle]) -> Result<BooleanPlan> {
+    let cmd = match kind {
+        BooleanKind::Union => "solid.union",
+        BooleanKind::Difference => "solid.subtract",
+        BooleanKind::Intersection => "solid.intersect",
+    };
+    s.programmatic_command(cmd)?;
+    let mut seen = std::collections::HashSet::new();
+    let tools: Vec<Handle> = tools.iter().copied().filter(|h| seen.insert(*h)).collect();
+    if targets.iter().any(|t| seen.contains(t)) {
+        return Err(bad(cmd, "a solid can't be combined with itself"));
+    }
+    let mut jobs = Vec::new();
+    for target in targets {
+        if !seen.insert(*target) {
+            continue;
+        }
+        let params = BooleanParams { target: *target, tools: tools.clone(), delete_operands: true, oversized: false };
+        jobs.push((*target, boolean_recipe(s, &params, cmd, kind)?));
+    }
+    Ok(BooleanPlan { kind, cmd, jobs, tools })
+}
+
+impl BooleanPlan {
+    pub(crate) fn evaluate(self) -> Result<EvaluatedPlan> {
+        let mut done = Vec::new();
+        for (target, recipe) in self.jobs {
+            let (solid, metrics) = evaluate_boolean(self.cmd, recipe)?;
+            done.push((target, solid, metrics));
+        }
+        Ok(EvaluatedPlan { kind: self.kind, cmd: self.cmd, done, tools: self.tools })
+    }
+}
+
+impl EvaluatedPlan {
+    pub(crate) fn apply(self, s: &mut Session) -> Result<Value> {
+        let backup = s.state()?.doc.clone();
+        let mut results = Vec::new();
+        let mut cache = Vec::new();
+        let mut operands = self.tools;
+        for (target, solid, metrics) in self.done {
+            operands.push(target);
+            if let Some(metrics) = metrics {
+                cache.push((solid.recipe.clone(), metrics));
+            }
+            match s.add_entity(EntityKind::Solid3d(solid)) {
+                Ok(h) => results.push(h.hex()),
+                Err(e) => {
+                    s.state_mut()?.doc = backup;
+                    return Err(e);
+                }
+            }
+        }
+        let doc = s.doc_mut()?;
+        // Each is removed, even after one that was already gone.
+        let missing = operands.iter().filter(|h| doc.remove_entity(**h).is_none()).count();
+        if missing > 0 {
+            s.state_mut()?.doc = backup;
+            return Err(bad(self.cmd, "failed to remove operand entities cleanly; document restored"));
+        }
+        for (recipe, metrics) in cache {
+            remember_metrics(s, recipe, metrics);
+        }
+        let first = results.first().cloned().unwrap_or_default();
+        Ok(match self.kind {
+            BooleanKind::Difference => json!({ "handle": first, "handles": results, "message": "" }),
+            _ => json!({ "handle": first, "message": "" }),
+        })
+    }
+}
+
 /// A solid calculation whose inputs are captured on the session thread and whose result is
 /// committed through the normal command transaction on that same thread.
 pub type SolidWork = Box<dyn FnOnce() -> Result<SolidCommit> + Send>;
@@ -1895,14 +1982,18 @@ pub type SolidCommit = Box<dyn FnOnce(&mut Session) -> Result<Value> + Send>;
 /// Return background work for the expensive programmatic solid commands. Cached inquiries
 /// are cheap enough to go through the ordinary dispatch path.
 pub fn background_work(s: &Session, id: &str, p: &Value) -> Result<Option<SolidWork>> {
-    let cmd = match id.to_ascii_lowercase().as_str() {
-        "solid.union" => "solid.union",
-        "solid.subtract" => "solid.subtract",
-        "solid.intersect" => "solid.intersect",
-        "query.metrics" => "query.metrics",
+    // An unknown or disabled command is reported by the ordinary dispatch.
+    let Ok(spec) = s.programmatic_command(id) else { return Ok(None) };
+    let cmd = spec.id;
+    let combined = match cmd {
+        "union" | "subtract" | "intersect" => match crate::cmd::inquiry::solid_operands(s, cmd, p)? {
+            Some(operands) => Some(operands),
+            // Regions, or operands the command itself will refuse.
+            None => return Ok(None),
+        },
+        "solid.union" | "solid.subtract" | "solid.intersect" | "query.metrics" => None,
         _ => return Ok(None),
     };
-    s.programmatic_command(cmd)?;
     let state = s.state()?;
     let uid = state.uid;
     let space = s.space();
@@ -1916,7 +2007,17 @@ pub fn background_work(s: &Session, id: &str, p: &Value) -> Result<Option<SolidW
         Ok(())
     };
 
-    let work: SolidWork = if cmd == "query.metrics" {
+    let work: SolidWork = if let Some((kind, targets, tools)) = combined {
+        let plan = plan_boolean(s, kind, &targets, &tools)?;
+        Box::new(move || {
+            let evaluated = plan.evaluate()?;
+            Ok(Box::new(move |s| {
+                check_context(s)?;
+                let spec = s.programmatic_command(cmd)?;
+                s.execute_command(spec, |s| evaluated.apply(s))
+            }))
+        })
+    } else if cmd == "query.metrics" {
         let (handle, recipe) = metrics_input(s, p)?;
         if primitive_metrics(recipe).is_some() || cached_metrics(s, recipe).is_some() {
             return Ok(None);

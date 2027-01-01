@@ -38,12 +38,12 @@ The server waits up to 60 s for the app to answer a request. After that it repli
   It may still finish and change the drawing, and its late result is discarded. Inspect the drawing
   (`drawing.inspect`) before sending it again.
 
-On native axialCAD, `engine.execute` computes `solid.union`, `solid.subtract`, `solid.intersect`
-and uncached `query.metrics` on a worker. Other connections can still use the app while a result
-is pending. The app applies a boolean through the normal Undo transaction if the drawing and
-space still match the calculation's inputs. A concurrent drawing edit can invalidate those inputs,
-in which case the command returns an error. A second calculation can receive a busy error while
-the worker is occupied. Requests on the same connection still receive replies in order.
+On native axialCAD, `engine.execute` computes `union`, `subtract`, `intersect` (and their
+`solid.*` forms) and uncached `query.metrics` on a worker with a kernel helper of its own. Reads
+keep answering while a result is pending; commands that would change the drawing are refused as
+busy, and the window shows the elapsed time with a Cancel button. The app applies a boolean as one
+Undo step if the drawing and space still match the calculation's inputs. Requests on the same
+connection still receive replies in order.
 
 While a command is open in the window and has already changed the drawing (a LINE with segments
 drawn), outside writes, including undo and redo, are refused until it ends. An open command that

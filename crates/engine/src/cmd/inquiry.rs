@@ -12,6 +12,7 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 mod loops;
 mod regions;
+pub(crate) use regions::solid_operands;
 mod shapes;
 mod usage;
 

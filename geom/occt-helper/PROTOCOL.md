@@ -1,4 +1,4 @@
-# OCCT helper protocol (version 2)
+# OCCT helper protocol (version 3)
 
 Transport: the helper reads **one JSON object per line** from stdin and
 writes **one JSON object per line** to stdout. Every request has `op`
@@ -15,14 +15,14 @@ exit; a released number can be handed out again. The Rust client maps them to it
 
 | op | request fields | response fields |
 |---|---|---|
-| `ping` | — | `pong: true`, `protocol: 2`, `occt` (version string) |
+| `ping` | — | `pong: true`, `protocol: 3`, `occt` (version string) |
 | `reset` | — | `ok: true` (clears all handles) |
 | `free` | `handle` | `ok: true` |
 | `box` | `origin:[x,y,z]`, `size:[dx,dy,dz]` | `handle` |
 | `cylinder` | `center:[x,y,z]`, `axis:[x,y,z]`, `radius`, `height` | `handle` |
 | `sphere` | `center:[x,y,z]`, `radius` | `handle` |
 | `extrude` | `profile:[[x,y,z],...]` (closed, coplanar 3D polygon), `direction:[dx,dy,dz]` | `handle` |
-| `fuse` / `cut` / `common` | `a`, `b` (handles) | `handle` |
+| `fuse` / `cut` / `common` | `a`, `b` (handles); `fuse` and `cut` also take `tools: [handle, ...]` instead of `b`, all in one operation | `handle` |
 | `transform` | `handle`, `kind`, plus kind fields | `handle` |
 | `volume` | `handle` | `value` |
 | `area` | `handle` | `value` (surface area) |
@@ -51,12 +51,14 @@ wound consistently outward).
 
 ## Limits
 
-- Single-threaded, one request at a time (request/response).
+- One request at a time (request/response); a boolean with `tools` uses OCCT's
+  parallel mode.
+- Long calculations run in a helper of their own, which is killed to cancel them.
 - Response lines are capped client-side at 512 MiB.
 - The client kills a helper that takes longer than 120 s over one request
   (`AXIALCAD_OCCT_TIMEOUT` changes the seconds).
 - The client rejects a helper whose `protocol` is not its own. Raise the number
   on both sides whenever a field changes meaning. Version 2 widened `mesh`
-  coordinates from f32 to f64.
+  coordinates from f32 to f64; version 3 added `tools`.
 - No authentication: the helper must only be spawned by the application
   itself (stdin/stdout pipes, never a network socket).

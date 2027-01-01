@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use super::super::machines::{SelOutcome, SelectPhase, SelectRun};
 use super::super::*;
 use super::SelfCheck;
+use crate::cmd::solids::plan_boolean;
 use crate::{EngineError, Input, Interactive, Prompt, Result, Session, Step};
+use cadcraft_doc::BooleanKind;
 
 /// UNION, SUBTRACT and INTERSECT combine solids or regions, MASSPROP measures regions.
 pub fn specs() -> Vec<CommandSpec> {
@@ -164,57 +166,37 @@ fn classify_operands(s: &Session, hs: &[Handle]) -> Result<(Vec<Handle>, Vec<Han
 }
 
 fn fold_solids(s: &mut Session, solids: &[Handle], op: Op) -> Result<Value> {
-    if solids.len() < 2 {
-        return Err(other("Select at least two solids to combine."));
-    }
-    let Some((h0, rest)) = solids.split_first() else {
+    let Some((h0, rest)) = solids.split_first().filter(|(_, rest)| !rest.is_empty()) else {
         return Err(other("Select at least two solids to combine."));
     };
-
-    let cmd_name = match op {
-        Op::Union => "solid.union",
-        Op::Subtract => "solid.subtract",
-        Op::Intersect => "solid.intersect",
+    let (id, kind) = match op {
+        Op::Union => ("union", BooleanKind::Union),
+        Op::Subtract => ("subtract", BooleanKind::Difference),
+        Op::Intersect => ("intersect", BooleanKind::Intersection),
     };
-
-    if let [tool] = rest
-        && s.defer_solid_pair(cmd_name, *h0, *tool)?
-    {
+    let listed: Vec<String> = solids.iter().map(|h| h.hex()).collect();
+    if s.defer_solids(id, &json!({ "handles": listed }))? {
         return Ok(json!({ "message": "Calculating solid boolean…" }));
     }
+    plan_boolean(s, kind, &[*h0], rest)?.evaluate()?.apply(s)
+}
 
-    // Validate the registered command, then run its body under the outer
-    // transaction so intermediate successes do not create undo entries.
-    let run = s.programmatic_command(cmd_name)?.run;
-    let doc_backup = s.state()?.doc.clone();
-    let mut current_handle = h0.hex();
-
-    for tool_h in rest {
-        let params = json!({
-            "target": current_handle,
-            "tool": tool_h.hex(),
-            "delete_operands": true,
-        });
-        match run(s, &params) {
-            Ok(val) => {
-                if let Some(h) = val.get("handle").and_then(Value::as_str) {
-                    current_handle = h.to_string();
-                } else {
-                    s.state_mut()?.doc = doc_backup.clone();
-                    return Err(other("Solid boolean operation returned no handle."));
-                }
-            }
-            Err(e) => {
-                s.state_mut()?.doc = doc_backup.clone();
-                return Err(e);
-            }
-        }
+/// The operands of a UNION, SUBTRACT or INTERSECT over solids: targets and tools. `None` for
+/// regions, and for what the command refuses with its own message.
+pub(crate) fn solid_operands(s: &Session, id: &str, p: &Value) -> Result<Option<(BooleanKind, Vec<Handle>, Vec<Handle>)>> {
+    if id == "subtract" {
+        let (from_reg, from) = classify_operands(s, &handles(p, "from")?)?;
+        let (rem_reg, remove) = classify_operands(s, &handles(p, "remove")?)?;
+        let solids = from_reg.is_empty() && rem_reg.is_empty() && !from.is_empty() && !remove.is_empty();
+        return Ok(solids.then_some((BooleanKind::Difference, from, remove)));
     }
-
-    Ok(json!({
-        "handle": current_handle,
-        "message": ""
-    }))
+    let (regions, mut solids) = classify_operands(s, &targets(s, p)?)?;
+    if !regions.is_empty() || solids.len() < 2 {
+        return Ok(None);
+    }
+    let tools = solids.split_off(1);
+    let kind = if id == "union" { BooleanKind::Union } else { BooleanKind::Intersection };
+    Ok(Some((kind, solids, tools)))
 }
 
 fn fold(s: &mut Session, hs: &[Handle], op: Op) -> Result<Value> {
@@ -270,52 +252,11 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
             return Err(other("Select solids to subtract."));
         }
 
-        if let ([target], [tool]) = (from_sol.as_slice(), rem_sol.as_slice())
-            && s.defer_solid_pair("solid.subtract", *target, *tool)?
-        {
+        let listed = |hs: &[Handle]| hs.iter().map(|h| h.hex()).collect::<Vec<_>>();
+        if s.defer_solids("subtract", &json!({ "from": listed(&from_sol), "remove": listed(&rem_sol) }))? {
             return Ok(json!({ "message": "Calculating solid boolean…" }));
         }
-
-        let run = s.programmatic_command("solid.subtract")?.run;
-        let doc_backup = s.state()?.doc.clone();
-        let mut results = Vec::new();
-
-        for target in &from_sol {
-            let mut curr = target.hex();
-            for tool in &rem_sol {
-                if target == tool {
-                    s.state_mut()?.doc = doc_backup.clone();
-                    return Err(other("A solid can't be subtracted from itself."));
-                }
-                let params = json!({
-                    "target": curr,
-                    "tool": tool.hex(),
-                    "delete_operands": true,
-                });
-                match run(s, &params) {
-                    Ok(val) => {
-                        if let Some(h) = val.get("handle").and_then(Value::as_str) {
-                            curr = h.to_string();
-                        } else {
-                            s.state_mut()?.doc = doc_backup.clone();
-                            return Err(other("Solid subtraction returned no handle."));
-                        }
-                    }
-                    Err(e) => {
-                        s.state_mut()?.doc = doc_backup.clone();
-                        return Err(e);
-                    }
-                }
-            }
-            results.push(curr);
-        }
-
-        let first = results.first().cloned().unwrap_or_default();
-        return Ok(json!({
-            "handle": first,
-            "handles": results,
-            "message": ""
-        }));
+        return plan_boolean(s, BooleanKind::Difference, &from_sol, &rem_sol)?.evaluate()?.apply(s);
     }
 
     let (a, b) = (regions(s, from)?, regions(s, remove)?);

@@ -66,6 +66,18 @@ enum Holder {
 
 static HOLDER: OnceLock<Mutex<Holder>> = OnceLock::new();
 
+/// Which backend is in use, without waiting for a calculation that holds it.
+fn configured_kind() -> &'static str {
+    match holder().try_lock().as_deref() {
+        Ok(Holder::Truck(_)) => "truck",
+        #[cfg(not(target_arch = "wasm32"))]
+        Ok(Holder::Occt(_)) => "occt",
+        Ok(_) => "unavailable",
+        Err(_) if std::env::var("AXIALCAD_KERNEL").is_ok_and(|k| k == "truck") => "truck",
+        Err(_) => "occt",
+    }
+}
+
 fn init_from_env() -> Holder {
     match std::env::var("AXIALCAD_KERNEL").unwrap_or_default().as_str() {
         "" => new_holder(DEFAULT_BACKEND),
@@ -164,7 +176,18 @@ pub fn debug_kill_occt_helper() -> bool {
 /// status bar and MCP inspection. Never falls back: a failed helper reports
 /// `ok: false` with its error.
 pub fn backend_status() -> serde_json::Value {
-    match holder().lock() {
+    // Asked for by status reports on the UI thread: never wait for a calculation to end, but
+    // answer with what was last seen.
+    static LAST: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+    let lock = match holder().try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let last = LAST.lock().ok().and_then(|last| last.clone());
+            return last.unwrap_or_else(|| serde_json::json!({ "backend": configured_kind(), "ok": true, "busy": true }));
+        }
+        Err(std::sync::TryLockError::Poisoned(_)) => Err(()),
+    };
+    let status = match lock {
         Ok(mut guard) => match &mut *guard {
             Holder::Truck(_) => serde_json::json!({
                 "backend": "truck",
@@ -190,13 +213,28 @@ pub fn backend_status() -> serde_json::Value {
             "ok": false,
             "error": "kernel backend lock poisoned",
         }),
+    };
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some(status.clone());
     }
+    status
 }
 
 /// Run a closure with the active backend. A helper that died or never started
 /// is started again first; the operation during which it dies still returns
 /// its error (no silent retry, no fallback).
 pub fn with_backend<R>(f: impl FnOnce(&mut dyn KernelBackend) -> Result<R, BrepError>) -> Result<R, BrepError> {
+    // A thread inside [`isolated`] has a helper of its own.
+    #[cfg(not(target_arch = "wasm32"))]
+    if OWN.with(|own| own.borrow().is_some()) {
+        return OWN.with(|own| match own.try_borrow_mut() {
+            Ok(mut own) => match own.as_mut() {
+                Some(client) => f(client),
+                None => Err(BrepError::Backend("kernel helper of this calculation is gone".into())),
+            },
+            Err(_) => Err(BrepError::Backend("kernel helper of this calculation is already in use".into())),
+        });
+    }
     let mut guard = holder().lock().map_err(|_| BrepError::Backend("kernel backend lock poisoned".into()))?;
     let restart = match &mut *guard {
         #[cfg(not(target_arch = "wasm32"))]
@@ -219,6 +257,36 @@ pub fn with_backend<R>(f: impl FnOnce(&mut dyn KernelBackend) -> Result<R, BrepE
         }
         Holder::Unavailable(e) | Holder::Misconfigured(e) => Err(BrepError::Backend(e.clone())),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    static OWN: std::cell::RefCell<Option<crate::backend::OcctProcessBackend>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run a long calculation with a kernel helper of its own on this thread, so that nothing else
+/// waits for it. Setting `cancel` kills that helper, which ends the calculation with an error.
+/// With a backend other than OCCT, or when no helper starts, `f` uses the shared backend.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn isolated<R>(cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> R) -> R {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            OWN.with(|own| {
+                if let Ok(mut own) = own.try_borrow_mut() {
+                    *own = None;
+                }
+            });
+        }
+    }
+    let shared_is_occt = configured_kind() == "occt";
+    let client = shared_is_occt.then(crate::backend::OcctProcessBackend::spawn).and_then(Result::ok);
+    let _clear = Clear;
+    if let Some(mut client) = client {
+        client.cancel_with(cancel);
+        OWN.with(|own| *own.borrow_mut() = Some(client));
+    }
+    f()
 }
 
 /// Result of evaluating a recipe with the active backend.
@@ -411,6 +479,28 @@ fn evaluate_occt(_b: &mut dyn KernelBackend, _recipe: &Recipe) -> Result<Evaluat
 fn evaluate_recipe_on(b: &mut dyn KernelBackend, recipe: &Recipe) -> Result<(KernelHandle, Vec<KernelHandle>), BrepError> {
     let mut solids: HashMap<u64, KernelHandle> = HashMap::new();
     let mut all: Vec<KernelHandle> = Vec::new();
+    // A union or difference whose only use is to be the target of the next one of its kind is
+    // not computed: its tools wait for the end of the chain and go in one operation.
+    let mut uses: HashMap<u64, usize> = HashMap::new();
+    let mut chained: HashMap<u64, BooleanKind> = HashMap::new();
+    for feature in &recipe.features {
+        match &feature.op {
+            FeatureOp::Translation { target_id, .. }
+            | FeatureOp::Rotation { target_id, .. }
+            | FeatureOp::Scale { target_id, .. }
+            | FeatureOp::Mirror { target_id, .. } => *uses.entry(*target_id).or_default() += 1,
+            FeatureOp::Boolean { kind, target_id, tool_id, .. } => {
+                *uses.entry(*target_id).or_default() += 1;
+                *uses.entry(*tool_id).or_default() += 1;
+                if !matches!(kind, BooleanKind::Intersection) {
+                    chained.insert(*target_id, *kind);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Per deferred feature: the solid the chain starts from and the tools so far.
+    let mut pending: HashMap<u64, (KernelHandle, Vec<KernelHandle>)> = HashMap::new();
     let mut walk = || -> Result<KernelHandle, BrepError> {
         let mut last_id: Option<u64> = None;
         for feature in &recipe.features {
@@ -447,14 +537,17 @@ fn evaluate_recipe_on(b: &mut dyn KernelBackend, recipe: &Recipe) -> Result<(Ker
                     b.transform(t, Transform::Mirror { origin: [origin.x, origin.y, origin.z], normal: [normal.x, normal.y, normal.z] })?
                 }
                 FeatureOp::Boolean { kind, target_id, tool_id, .. } => {
-                    let target = get(target_id, "boolean target")?;
-                    let tool = get(tool_id, "boolean tool")?;
-                    let kind = match kind {
-                        BooleanKind::Union => BooleanKind::Union,
-                        BooleanKind::Difference => BooleanKind::Difference,
-                        BooleanKind::Intersection => BooleanKind::Intersection,
+                    let (base, mut tools) = match pending.remove(target_id) {
+                        Some(chain) => chain,
+                        None => (get(target_id, "boolean target")?, Vec::new()),
                     };
-                    b.boolean(kind, target, tool)?
+                    tools.push(get(tool_id, "boolean tool")?);
+                    let continues = uses.get(&feature.id) == Some(&1) && chained.get(&feature.id) == Some(kind);
+                    if continues {
+                        pending.insert(feature.id, (base, tools));
+                        continue;
+                    }
+                    b.boolean_many(*kind, base, &tools)?
                 }
             };
             all.push(h);

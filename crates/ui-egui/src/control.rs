@@ -103,14 +103,32 @@ impl PendingReply {
     ///   it may still finish and change the drawing (its late reply is discarded). Inspect before
     ///   sending it again.
     pub fn wait(self, timeout: Duration) -> ControlResponse {
+        self.wait_or_keep(timeout).0
+    }
+
+    /// [`PendingReply::wait`], handing the reply's channel back when the request may still
+    /// finish, so its outcome can be asked for later with [`PendingReply::late`].
+    pub fn wait_or_keep(self, timeout: Duration) -> (ControlResponse, Option<Self>) {
         if let Ok(r) = self.rx.recv_timeout(timeout) {
-            return r;
+            return (r, None);
         }
         if self.state.compare_exchange(QUEUED, CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            return json!({"ok": false, "error": "timeout", "state": "not-run"});
+            return (json!({"ok": false, "error": "timeout", "state": "not-run"}), None);
         }
         // Started: a reply that arrived just now still counts.
-        self.rx.try_recv().unwrap_or_else(|_| json!({"ok": false, "error": "timeout", "state": "may-have-run"}))
+        match self.rx.try_recv() {
+            Ok(r) => (r, None),
+            Err(_) => (json!({"ok": false, "error": "timeout", "state": "may-have-run"}), Some(self)),
+        }
+    }
+
+    /// The reply of a request that outlived its wait: `None` while it is still running.
+    pub fn late(&self) -> Option<ControlResponse> {
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(json!({"ok": false, "error": "the application dropped the request"})),
+        }
     }
 }
 
@@ -119,6 +137,9 @@ pub(crate) struct SolidJob {
     result: Receiver<cadcraft_engine::Result<cadcraft_engine::cmd::solids::SolidCommit>>,
     reply: Option<Sender<ControlResponse>>,
     cancelled: bool,
+    /// Stops the calculation itself (its kernel helper is killed).
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    started: std::time::Instant,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -157,17 +178,20 @@ fn spawn_solid(
         return Err("busy: a solid calculation is already running".into());
     }
     let (tx, result) = std::sync::mpsc::channel();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let kernel_cancel = Arc::clone(&cancel);
     let command = command.to_owned();
     std::thread::Builder::new()
         .name("cadcraft-solid".into())
         .spawn(move || {
+            let work = || cadcraft_engine::brep::kernel::isolated(kernel_cancel, work);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .unwrap_or_else(|_| Err(cadcraft_engine::EngineError::Internal(command, "solid calculation panicked".into())));
             let _ = tx.send(result);
             wake();
         })
         .map_err(|error| error.to_string())?;
-    app.control_solid = Some(SolidJob { result, reply, cancelled: false });
+    app.control_solid = Some(SolidJob { result, reply, cancelled: false, cancel, started: std::time::Instant::now() });
     Ok(())
 }
 
@@ -182,12 +206,53 @@ impl CadApp {
         }
     }
 
-    pub(crate) fn finish_solid(&mut self, cancel_desktop: bool) {
+    /// Stop the running calculation and discard whatever it returns.
+    pub(crate) fn cancel_solid(&mut self) {
         let Some(mut job) = self.control_solid.take() else { return };
-        if job.reply.is_none() && cancel_desktop && !job.cancelled {
+        if !job.cancelled {
             job.cancelled = true;
+            job.cancel.store(true, Ordering::Release);
             self.session.echo("*Cancel*");
+            if let Some(reply) = job.reply.take() {
+                send_solid_reply(self, &reply, Err("cancelled in the window; the drawing is unchanged".into()));
+            }
         }
+        self.control_solid = Some(job);
+    }
+
+    /// The progress box of a running calculation, with its Cancel button.
+    pub(crate) fn show_solid_progress(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.control_solid.as_ref().filter(|job| !job.cancelled) else { return };
+        let seconds = job.started.elapsed().as_secs();
+        // A short calculation needs no box.
+        if job.started.elapsed() < Duration::from_millis(400) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        let mut cancel = false;
+        egui::Area::new(egui::Id::new("solid-progress")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(
+            ctx,
+            |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("{} {seconds} s", crate::i18n::t("Calculating solids…")));
+                        cancel = ui.button(crate::i18n::t("Cancel")).clicked();
+                    });
+                });
+            },
+        );
+        ctx.request_repaint_after(Duration::from_millis(250));
+        if cancel {
+            self.cancel_solid();
+        }
+    }
+
+    pub(crate) fn finish_solid(&mut self, cancel_desktop: bool) {
+        if cancel_desktop && self.control_solid.as_ref().is_some_and(|job| job.reply.is_none()) {
+            self.cancel_solid();
+        }
+        let Some(job) = self.control_solid.take() else { return };
         let ready = match job.result.try_recv() {
             Ok(result) => Some(result),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
@@ -454,6 +519,16 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             let params = if params.is_null() { json!({}) } else { params };
             if let Err(error) = app.session.refuse_external_write(id) {
                 return err(error);
+            }
+            // A change now would make the running calculation discard its result.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(job) = app.control_solid.as_ref().filter(|job| !job.cancelled)
+                && app.session.writes(id)
+            {
+                return err(format!(
+                    "busy: a solid calculation has been running for {} s; wait for it or cancel it in the window. Nothing was changed",
+                    job.started.elapsed().as_secs()
+                ));
             }
             wrap(app.run(id, params))
         }
@@ -808,7 +883,7 @@ mod tests {
     fn cancelled_desktop_job_keeps_worker_slot_and_discards_late_result() {
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         let (send, result) = std::sync::mpsc::channel();
-        app.control_solid = Some(SolidJob { result, reply: None, cancelled: false });
+        app.control_solid = Some(SolidJob { result, reply: None, cancelled: false, cancel: Default::default(), started: std::time::Instant::now() });
 
         app.finish_solid(true);
         assert!(app.control_solid.as_ref().is_some_and(|job| job.cancelled));
@@ -816,6 +891,73 @@ mod tests {
         app.finish_solid(false);
         assert!(app.control_solid.is_none());
         assert_eq!(app.session.doc().unwrap().entity_count(), 0);
+    }
+
+    /// A plate and `holes` cylinders through it; the handles of both.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drilled_plate(app: &mut CadApp, holes: usize) -> (Value, Vec<Value>) {
+        let plate = app.run("solid.box", json!({"origin": [0, 0, 0], "size": [800, 400, 20]})).unwrap()["handle"].clone();
+        let tools = (0..holes)
+            .map(|i| {
+                let center = [20 + 40 * (i % 20), 40 + 80 * (i / 20)];
+                let params = json!({"center": [center[0], center[1], -10], "radius": 12, "height": 40});
+                app.run("solid.cylinder", params).unwrap()["handle"].clone()
+            })
+            .collect();
+        (plate, tools)
+    }
+
+    /// `subtract {from, remove}` froze the window: it ran on the UI thread, tool by tool.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_large_subtract_runs_in_the_background_and_reads_still_answer() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        let wake: ControlWake = Arc::new(|| {});
+        let (plate, tools) = drilled_plate(&mut app, 60);
+        let (req, pending) = ControlRequest::new("engine.execute", json!({"command": "subtract", "params": {"from": [plate], "remove": tools}}));
+        assert!(req.begin());
+        assert!(start_solid(&mut app, &wake, &req), "subtract is background work");
+        assert!(app.control_solid.is_some());
+
+        let asked = std::time::Instant::now();
+        let (inspect, _p) = ControlRequest::new("ui.inspect", json!({}));
+        assert!(matches!(handle(&mut app, &ctx, &inspect), Outcome::Done(v) if v["ok"] == true));
+        assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+        let (write, _p) = ControlRequest::new("engine.execute", json!({"command": "circle", "params": {"center": [0, 0], "radius": 1}}));
+        assert!(matches!(handle(&mut app, &ctx, &write), Outcome::Done(v) if v["error"].as_str().is_some_and(|e| e.starts_with("busy"))));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while app.control_solid.is_some() && std::time::Instant::now() < deadline {
+            app.finish_solid(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let reply = pending.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(app.session.doc().unwrap().entity_count(), 1);
+        app.run("undo", json!({"count": 1})).unwrap();
+        assert_eq!(app.session.doc().unwrap().entity_count(), 61, "one undo step");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn cancelling_a_calculation_answers_and_leaves_the_drawing_alone() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let wake: ControlWake = Arc::new(|| {});
+        let (plate, tools) = drilled_plate(&mut app, 200);
+        let (req, pending) = ControlRequest::new("engine.execute", json!({"command": "subtract", "params": {"from": [plate], "remove": tools}}));
+        assert!(req.begin());
+        assert!(start_solid(&mut app, &wake, &req));
+        app.cancel_solid();
+        let reply = pending.wait(Duration::from_secs(1));
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("cancelled")), "{reply}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.control_solid.is_some() && std::time::Instant::now() < deadline {
+            app.finish_solid(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.control_solid.is_none(), "the helper was stopped");
+        assert_eq!(app.session.doc().unwrap().entity_count(), 201);
     }
 
     #[test]

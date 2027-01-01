@@ -1,5 +1,5 @@
 //! Desktop lifecycle and pairing for the loopback MCP endpoint.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cadcraft_mcp::{Backend, PROTOCOL_VERSION, Server, gateway::NativeGateway, local_policy};
-use cadcraft_ui_egui::control::{ControlRequest, ControlWake};
+use cadcraft_ui_egui::{ControlRequest, PendingReply, control::ControlWake};
 use cadcraft_ui_egui::{i18n, tf, tl};
 use serde_json::{Value, json};
 
@@ -18,6 +18,8 @@ use crate::mcp_credentials::{self, Action};
 const SETTINGS: &str = "axialcad-native-mcp";
 const DEFAULT_PORT: u16 = 7978;
 /// Long enough for a stopped OAuth bridge to exit and free its port.
+/// Most writes whose outcome is remembered; as many as operation ids are accepted.
+const MAX_OUTCOMES: usize = 4096;
 const OAUTH_RESTART_DELAY: Duration = Duration::from_secs(2);
 const TOOLS: &[&str] = &[
     "execute",
@@ -260,6 +262,8 @@ impl Panel {
             destructive: false,
             export_directory: Arc::new(Mutex::new(resolve_export_directory(&export_directory))),
             permission: Arc::clone(&permission),
+            operation: None,
+            outcomes: Arc::default(),
         };
         let mut panel = Self {
             enabled: flag("enabled"),
@@ -1387,6 +1391,33 @@ struct LocalBackend {
     destructive: bool,
     export_directory: Arc<Mutex<Option<PathBuf>>>,
     permission: Arc<AtomicBool>,
+    /// `operationId` of the write this copy is carrying out.
+    operation: Option<String>,
+    outcomes: Arc<Mutex<HashMap<String, Outcome>>>,
+}
+
+/// What became of a write, by `operationId`.
+enum Outcome {
+    /// It outlived the caller's wait and had not finished when last asked.
+    Running(PendingReply),
+    Finished(Value),
+}
+
+/// The `operation_status` answer for `id`. It never waits, nor asks the window for anything.
+fn operation_status(outcomes: &Mutex<HashMap<String, Outcome>>, id: &str) -> Value {
+    let Ok(mut outcomes) = outcomes.lock() else { return json!({"status": "unknown"}) };
+    let Some(outcome) = outcomes.get_mut(id) else { return json!({"status": "unknown"}) };
+    if let Outcome::Running(pending) = outcome {
+        match pending.late() {
+            Some(reply) => *outcome = Outcome::Finished(reply),
+            None => return json!({"status": "running"}),
+        }
+    }
+    match outcome {
+        Outcome::Finished(reply) if reply["ok"] == true => json!({"status": "done", "result": reply["result"]}),
+        Outcome::Finished(reply) => json!({"status": "failed", "error": reply["error"], "state": reply["state"]}),
+        Outcome::Running(_) => json!({"status": "running"}),
+    }
 }
 
 impl Backend for LocalBackend {
@@ -1412,9 +1443,27 @@ impl Backend for LocalBackend {
         let (request, pending) = ControlRequest::new(method, params);
         self.tx.try_send(request.with_permission(Arc::clone(&self.permission))).map_err(|_| "Desktop control queue unavailable")?;
         (self.wake)();
-        let reply = pending.wait(Duration::from_secs(60));
+        let (reply, running) = pending.wait_or_keep(Duration::from_secs(60));
+        let mut hint = String::new();
+        if let Some(id) = &self.operation
+            && let Ok(mut outcomes) = self.outcomes.lock()
+            && outcomes.len() < MAX_OUTCOMES
+        {
+            let outcome = match running {
+                Some(pending) => {
+                    hint = format!("; it may still be running: call operation_status with operationId {id}");
+                    Outcome::Running(pending)
+                }
+                None => Outcome::Finished(reply.clone()),
+            };
+            outcomes.insert(id.clone(), outcome);
+        }
         if reply["ok"] != true {
-            return Err(format!("{} ({})", reply["error"].as_str().unwrap_or("Control request failed"), reply["state"].as_str().unwrap_or("error")));
+            return Err(format!(
+                "{} ({}){hint}",
+                reply["error"].as_str().unwrap_or("Control request failed"),
+                reply["state"].as_str().unwrap_or("error")
+            ));
         }
         let mut result = reply["result"].clone();
         if method == "engine.commands"
@@ -1473,6 +1522,10 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
     if message["method"] == "tools/call" {
         let tool = message["params"]["name"].as_str().unwrap_or_default();
         let args = &message["params"]["arguments"];
+        if tool == "operation_status" {
+            let Some(id) = args.get("operationId").and_then(Value::as_str) else { return invalid("operationId is required") };
+            return Some(tool_reply(message["id"].clone(), operation_status(&backend.outcomes, id), false));
+        }
         if tool == "pack_catalog" {
             let pack = args.get("pack").and_then(Value::as_str);
             if pack.is_some_and(|pack| !local_policy::PACKS.iter().any(|(_, id)| *id == pack)) {
@@ -1532,6 +1585,7 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
                 "tolerance_mm":tolerance
             });
             let mut call_backend = backend.clone();
+            call_backend.operation = args.get("operationId").and_then(Value::as_str).map(str::to_owned);
             return Some(match call_backend.call("engine.execute", json!({"command":"export.stl","params":params})) {
                 Ok(result) => tool_reply(message["id"].clone(), result, false),
                 Err(error) => tool_reply(message["id"].clone(), json!({"error":error}), true),
@@ -1553,6 +1607,7 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
                 return invalid("Command is outside this pack");
             }
             let mut call_backend = backend.clone();
+            call_backend.operation = operation_needed(command).then(|| args.get("operationId").and_then(Value::as_str).map(str::to_owned)).flatten();
             return Some(match call_backend.call("engine.execute", json!({"command":command,"params":params})) {
                 Ok(result) => tool_reply(message["id"].clone(), result, false),
                 Err(error) => tool_reply(message["id"].clone(), json!({"error":error}), true),
@@ -1577,7 +1632,14 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
         }
     }
     let listing = message["method"] == "tools/list";
-    let mut reply = Server::new(Box::new(backend.clone())).handle(message)?;
+    let mut call_backend = backend.clone();
+    if message["method"] == "tools/call" && message["params"]["name"] == "execute" {
+        let args = &message["params"]["arguments"];
+        if args["command"].as_str().is_some_and(operation_needed) {
+            call_backend.operation = args["operationId"].as_str().map(str::to_owned);
+        }
+    }
+    let mut reply = Server::new(Box::new(call_backend)).handle(message)?;
     if listing && let Some(tools) = reply["result"]["tools"].as_array_mut() {
         tools.retain(|tool| tool["name"].as_str().is_some_and(|name| TOOLS.contains(&name)));
         for tool in tools.iter_mut().filter(|tool| matches!(tool["name"].as_str(), Some("render" | "screenshot"))) {
@@ -1629,6 +1691,12 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             "name":"pack_catalog",
             "description":"List admitted commands in the eight reviewed packs with command-specific accepted parameters, required-field alternatives, and access level.",
             "inputSchema":{"type":"object","properties":{"pack":{"type":"string","enum":local_policy::PACKS.iter().map(|(_, pack)| *pack).collect::<Vec<_>>()}}},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
+        }));
+        tools.push(json!({
+            "name":"operation_status",
+            "description":"Ask how a write ended, by the operationId it was sent with: running, done (with its result), failed or unknown. Use it after a timeout instead of sending the command again.",
+            "inputSchema":{"type":"object","properties":{"operationId":{"type":"string","minLength":16,"maxLength":64}},"required":["operationId"]},
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
         }));
         // Always listed so MCP clients can discover STL export; calling it
@@ -1790,6 +1858,22 @@ mod tests {
         }})
     }
 
+    #[test]
+    fn a_write_that_outlived_its_wait_can_be_asked_about() {
+        let outcomes = Mutex::new(HashMap::new());
+        let (request, pending) = ControlRequest::new("engine.execute", json!({}));
+        assert!(request.begin());
+        let (first, running) = pending.wait_or_keep(Duration::from_millis(1));
+        assert_eq!(first["state"], "may-have-run");
+        outcomes.lock().unwrap().insert("op".to_string(), Outcome::Running(running.unwrap()));
+        assert_eq!(operation_status(&outcomes, "op")["status"], "running");
+        request.reply.send(json!({"ok": true, "result": {"handle": "2A"}})).unwrap();
+        for _ in 0..2 {
+            assert_eq!(operation_status(&outcomes, "op"), json!({"status": "done", "result": {"handle": "2A"}}));
+        }
+        assert_eq!(operation_status(&outcomes, "other")["status"], "unknown");
+    }
+
     #[derive(Default)]
     struct Storage(Option<String>);
     impl eframe::Storage for Storage {
@@ -1835,6 +1919,8 @@ mod tests {
             destructive: false,
             export_directory: Arc::new(Mutex::new(None)),
             permission: Arc::new(AtomicBool::new(true)),
+            operation: None,
+            outcomes: Arc::default(),
         };
         let operations = Mutex::new(HashSet::new());
         let point = execute("point", json!({"at":[0,0]}));
@@ -1888,6 +1974,8 @@ mod tests {
             destructive: false,
             export_directory: Arc::new(Mutex::new(Some(selected.clone()))),
             permission: Arc::new(AtomicBool::new(true)),
+            operation: None,
+            outcomes: Arc::default(),
         };
         let operations = Mutex::new(HashSet::new());
         let listing = dispatch(&backend, &operations, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();

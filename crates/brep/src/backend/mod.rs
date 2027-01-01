@@ -104,6 +104,21 @@ pub trait KernelBackend {
     /// Boolean operation: `op` ∈ {union, difference (a − b), intersection}.
     fn boolean(&mut self, op: crate::BooleanKind, a: KernelHandle, b: KernelHandle) -> Result<KernelHandle, BrepError>;
 
+    /// `a` combined with every one of `tools` (at least one), in order. A backend that can do
+    /// unions and differences in one operation overrides this.
+    fn boolean_many(&mut self, op: crate::BooleanKind, a: KernelHandle, tools: &[KernelHandle]) -> Result<KernelHandle, BrepError> {
+        let Some((first, rest)) = tools.split_first() else {
+            return Err(BrepError::InvalidGeometry("a boolean needs at least one tool".into()));
+        };
+        let mut result = self.boolean(op, a, *first)?;
+        for tool in rest {
+            let next = self.boolean(op, result, *tool);
+            let _ = self.release(result);
+            result = next?;
+        }
+        Ok(result)
+    }
+
     /// Apply a spatial transformation, producing a new handle.
     fn transform(&mut self, handle: KernelHandle, xform: Transform) -> Result<KernelHandle, BrepError>;
 

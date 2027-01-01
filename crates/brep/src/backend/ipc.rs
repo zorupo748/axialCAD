@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -31,7 +33,7 @@ const MAX_RESPONSE_BYTES: usize = 512 * 1024 * 1024;
 /// Protocol revision this client speaks (see `geom/occt-helper/PROTOCOL.md`).
 /// A helper built from other sources is rejected at startup instead of
 /// returning data in a layout the client would misread.
-const PROTOCOL_VERSION: u64 = 2;
+const PROTOCOL_VERSION: u64 = 3;
 
 /// Longest a single kernel operation may take before the helper is considered
 /// hung (override in seconds with `AXIALCAD_OCCT_TIMEOUT`).
@@ -42,6 +44,9 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Grace period for the helper to exit on its own once its stdin closes.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
+
+/// How often a wait looks at its cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// File name of the helper binary.
 const HELPER_NAME: &str = if cfg!(windows) { "occt-helper.exe" } else { "occt-helper" };
@@ -101,6 +106,8 @@ pub struct OcctProcessBackend {
     dead: bool,
     program: PathBuf,
     occt_version: String,
+    /// Set by whoever waits for the operation to stop it: the helper is then killed.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl OcctProcessBackend {
@@ -167,6 +174,7 @@ impl OcctProcessBackend {
             dead: false,
             program: program.to_path_buf(),
             occt_version: String::new(),
+            cancel: None,
         };
         let pong = backend.request("ping", json!({}))?;
         if pong.get("pong").and_then(Value::as_bool) != Some(true) {
@@ -182,6 +190,11 @@ impl OcctProcessBackend {
         backend.occt_version = pong.get("occt").and_then(Value::as_str).unwrap_or_default().to_string();
         backend.timeout = timeout;
         Ok(backend)
+    }
+
+    /// Stop the operation in progress, by killing the helper, once `cancel` is set.
+    pub fn cancel_with(&mut self, cancel: Arc<AtomicBool>) {
+        self.cancel = Some(cancel);
     }
 
     /// Path of the helper this client runs.
@@ -230,7 +243,18 @@ impl OcctProcessBackend {
     fn exchange(&mut self, op: &str, line: &str) -> Result<Value, BrepError> {
         let stdin = self.stdin.as_mut().ok_or_else(|| BrepError::IoError("occt helper stdin closed".into()))?;
         stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).map_err(|e| BrepError::IoError(format!("occt helper write: {e}")))?;
-        let response = match self.responses.recv_timeout(self.timeout) {
+        let started = Instant::now();
+        let received = loop {
+            if self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err(BrepError::Backend("cancelled; the drawing is unchanged".into()));
+            }
+            let left = self.timeout.saturating_sub(started.elapsed());
+            match self.responses.recv_timeout(left.min(CANCEL_POLL)) {
+                Err(RecvTimeoutError::Timeout) if left > CANCEL_POLL => continue,
+                other => break other,
+            }
+        };
+        let response = match received {
             Ok(Ok(response)) => response,
             Ok(Err(e)) => return Err(BrepError::IoError(format!("occt helper read: {e}"))),
             Err(RecvTimeoutError::Timeout) => {
@@ -372,6 +396,24 @@ impl KernelBackend for OcctProcessBackend {
             BooleanKind::Intersection => "common",
         };
         let r = self.request(op_str, json!({"a": ha, "b": hb}))?;
+        self.new_handle_from(&r)
+    }
+
+    fn boolean_many(&mut self, op: BooleanKind, a: KernelHandle, tools: &[KernelHandle]) -> Result<KernelHandle, BrepError> {
+        let op_str = match (op, tools) {
+            (BooleanKind::Union, [_, _, ..]) => "fuse",
+            (BooleanKind::Difference, [_, _, ..]) => "cut",
+            (op, _) => {
+                let mut result = a;
+                for tool in tools {
+                    result = self.boolean(op, result, *tool)?;
+                }
+                return Ok(result);
+            }
+        };
+        let ha = self.helper_handle(a)?;
+        let helpers = tools.iter().map(|t| self.helper_handle(*t)).collect::<Result<Vec<_>, _>>()?;
+        let r = self.request(op_str, json!({"a": ha, "tools": helpers}))?;
         self.new_handle_from(&r)
     }
 
@@ -597,7 +639,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hung_helper_times_out_and_is_stopped() {
-        let path = fake_helper("hang", r#"read l; echo '{"id":1,"pong":true,"protocol":2,"occt":"test"}'; exec sleep 60"#);
+        let path = fake_helper("hang", r#"read l; echo '{"id":1,"pong":true,"protocol":3,"occt":"test"}'; exec sleep 60"#);
         let mut b = OcctProcessBackend::spawn_path(&path, Duration::from_millis(400)).expect("answers ping");
         let started = Instant::now();
         let err = b.make_box([0.0; 3], [1.0; 3]).unwrap_err().to_string();
@@ -613,7 +655,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_that_dies_fails_the_operation_and_is_noticed() {
-        let path = fake_helper("crash", r#"read l; echo '{"id":1,"pong":true,"protocol":2,"occt":"test"}'; read l; kill -SEGV $$"#);
+        let path = fake_helper("crash", r#"read l; echo '{"id":1,"pong":true,"protocol":3,"occt":"test"}'; read l; kill -SEGV $$"#);
         let mut b = OcctProcessBackend::spawn_path(&path, Duration::from_secs(10)).expect("answers ping");
         assert!(!b.is_dead());
         let err = b.make_box([0.0; 3], [1.0; 3]).unwrap_err().to_string();
@@ -647,7 +689,7 @@ mod tests {
     fn zero_axis_and_zero_direction_are_rejected_before_talking_to_the_helper() {
         let path = fake_helper(
             "validate",
-            r#"read l; echo '{"id":1,"pong":true,"protocol":2,"occt":"test"}'; read l; echo '{"id":2,"handle":1}'; cat >/dev/null"#,
+            r#"read l; echo '{"id":1,"pong":true,"protocol":3,"occt":"test"}'; read l; echo '{"id":2,"handle":1}'; cat >/dev/null"#,
         );
         let mut b = OcctProcessBackend::spawn_path(&path, Duration::from_secs(10)).expect("answers ping");
         let err = b.make_cylinder([0.0; 3], [0.0; 3], 1.0, 1.0).expect_err("zero axis must be rejected");

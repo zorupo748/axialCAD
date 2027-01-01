@@ -1673,7 +1673,9 @@ impl Session {
         self.desktop_solid.take()
     }
 
-    pub(crate) fn defer_solid_pair(&mut self, command: &str, target: Handle, tool: Handle) -> Result<bool> {
+    /// On the desktop, hand a solid boolean to the worker instead of running it here. False
+    /// when the caller has to run it itself.
+    pub(crate) fn defer_solids(&mut self, command: &str, params: &Value) -> Result<bool> {
         let Some(worker_busy) = self.defer_desktop_solid else {
             return Ok(false);
         };
@@ -1681,8 +1683,7 @@ impl Session {
             return Err(EngineError::Other("A solid calculation is already running".into()));
         }
         let revision = self.state()?.revision;
-        let params = serde_json::json!({"target":target.hex(),"tool":tool.hex(),"delete_operands":true});
-        let Some(work) = cmd::solids::background_work(self, command, &params)? else {
+        let Some(work) = cmd::solids::background_work(self, command, params)? else {
             return Ok(false);
         };
         self.desktop_solid = Some(Box::new(move || {

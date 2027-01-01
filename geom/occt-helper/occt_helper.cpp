@@ -1,4 +1,4 @@
-// OCCT geometric helper process for axialCAD (protocol 2).
+// OCCT geometric helper process for axialCAD (protocol 3).
 // Separate process, JSON-lines protocol over stdin/stdout.
 // Part of the isolated geometric component; OCCT itself is LGPL-2.1 with
 // exception (see LICENSE-OCCT.txt). axialCAD-side code: MIT/Apache-2.0.
@@ -337,7 +337,7 @@ static std::string handle_request(const json::Value& req) {
   };
 
   try {
-    if (op == "ping") return respond + ",\"pong\":true,\"protocol\":2,\"occt\":\"" + OCC_VERSION_COMPLETE + "\"}";
+    if (op == "ping") return respond + ",\"pong\":true,\"protocol\":3,\"occt\":\"" + OCC_VERSION_COMPLETE + "\"}";
     if (op == "reset") { g_shapes.clear(); g_free.clear(); return respond + ",\"ok\":true}"; }
     if (op == "free") {
       int h;
@@ -381,11 +381,23 @@ static std::string handle_request(const json::Value& req) {
     }
     if (op == "fuse" || op == "cut" || op == "common") {
       int a, b;
-      if (!handle_of("a", a) || !handle_of("b", b)) return err("bad handle");
+      if (!handle_of("a", a)) return err("bad handle");
       BRepAlgoAPI_BooleanOperation bo;
       TopTools_ListOfShape args, tools;
       args.Append(*get(a));
-      tools.Append(*get(b));
+      const json::Value* many = req.get("tools");
+      if (many) {
+        // Cutting or fusing all of them at once equals doing it one by one; a common does not.
+        if (op == "common" || many->type != json::Value::ARR || many->arr.empty()) return err("bad tools");
+        for (auto& v : many->arr) {
+          if (v.type != json::Value::NUM || !(v.num >= 0 && v.num <= 2147483647.0) || !get((int)v.num)) return err("bad handle");
+          tools.Append(*get((int)v.num));
+        }
+        bo.SetRunParallel(Standard_True);
+      } else {
+        if (!handle_of("b", b)) return err("bad handle");
+        tools.Append(*get(b));
+      }
       bo.SetArguments(args);
       bo.SetTools(tools);
       bo.SetOperation(op == "fuse" ? BOPAlgo_FUSE : op == "cut" ? BOPAlgo_CUT : BOPAlgo_COMMON);
