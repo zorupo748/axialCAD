@@ -459,8 +459,7 @@ pub fn write_binary(tags: &[Tag], utf8: bool) -> Vec<u8> {
             }
             Kind::Real => {
                 out.extend_from_slice(&code_bytes);
-                let v = t.value.as_f64();
-                out.extend_from_slice(&(if v.is_finite() { v } else { 0.0 }).to_le_bytes());
+                out.extend_from_slice(&t.value.as_f64().to_le_bytes());
             }
             Kind::Int16 => {
                 out.extend_from_slice(&code_bytes);
