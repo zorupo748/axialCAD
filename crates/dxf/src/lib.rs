@@ -358,7 +358,10 @@ fn parse_binary_with_limit(b: &[u8], max_tags: usize) -> Result<Vec<Tag>> {
         }
         let v = match kind_of(code) {
             Kind::Str => Value::Str(unescape_unicode(&text.string(code, c.cstr()?))),
-            Kind::Real => Value::Real(c.f64()?),
+            Kind::Real => {
+                let v = c.f64()?;
+                Value::Real(if v.is_finite() { v } else { 0.0 })
+            }
             Kind::Int16 => Value::Int(i64::from(c.i16()?)),
             Kind::Int32 => Value::Int(i64::from(c.i32()?)),
             Kind::Int64 => Value::Int(c.i64()?),
@@ -456,7 +459,8 @@ pub fn write_binary(tags: &[Tag], utf8: bool) -> Vec<u8> {
             }
             Kind::Real => {
                 out.extend_from_slice(&code_bytes);
-                out.extend_from_slice(&t.value.as_f64().to_le_bytes());
+                let v = t.value.as_f64();
+                out.extend_from_slice(&(if v.is_finite() { v } else { 0.0 }).to_le_bytes());
             }
             Kind::Int16 => {
                 out.extend_from_slice(&code_bytes);
@@ -681,5 +685,25 @@ mod tests {
         b.extend_from_slice(&0i16.to_le_bytes());
         b.extend_from_slice(b"EOF\0");
         assert_eq!(parse(&b).unwrap()[0].str(), "图号");
+    }
+
+    #[test]
+    fn binary_non_finite_reals_become_zero() {
+        let mut b = BINARY_SENTINEL.to_vec();
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            b.extend_from_slice(&10i16.to_le_bytes());
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&0i16.to_le_bytes());
+        b.extend_from_slice(b"EOF\0");
+        let tags = parse(&b).unwrap();
+        assert_eq!(tags[0].value, Value::Real(0.0));
+        assert_eq!(tags[1].value, Value::Real(0.0));
+        assert_eq!(tags[2].value, Value::Real(0.0));
+
+        let roundtrip = write_binary(&[Tag::f(10, f64::NAN), Tag::f(10, f64::INFINITY), Tag::s(0, "EOF")], false);
+        let back = parse(&roundtrip).unwrap();
+        assert_eq!(back[0].value, Value::Real(0.0));
+        assert_eq!(back[1].value, Value::Real(0.0));
     }
 }
