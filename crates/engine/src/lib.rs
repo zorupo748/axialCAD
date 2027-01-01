@@ -1837,6 +1837,7 @@ impl Session {
                                     | "3dpoly"
                                     | "3dface"
                                     | "cylinder"
+                                    | "box"
                                     | "solid.cylinder"
                                     | "sphere"
                                     | "solid.sphere"

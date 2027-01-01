@@ -119,8 +119,8 @@ fn modeling_3d_ribbon_preserves_old_command_mappings() {
     }
     // The 3D modeling top bar shows only implemented commands (the old panel carried dead buttons
     // for box/pyramid/torus/cone/revolve/sweep/loft, commands that never existed).
-    assert_eq!(ids, ["line", "pline", "circle", "solid.box", "cylinder", "sphere", "extrude", "union", "subtract", "intersect", "move"]);
-    let active = ["cylinder", "sphere", "extrude", "union", "subtract", "intersect"];
+    assert_eq!(ids, ["line", "pline", "circle", "box", "cylinder", "sphere", "extrude", "union", "subtract", "intersect", "move"]);
+    let active = ["box", "cylinder", "sphere", "extrude", "union", "subtract", "intersect"];
     for id in active {
         let spec = cadcraft_engine::find_command(id).unwrap();
         assert!(spec.interactive.is_some(), "{id} retains its prior interactive entry point");

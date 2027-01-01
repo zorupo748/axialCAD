@@ -26,6 +26,8 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
+- El botón **Box** del espacio 3D no hacía nada: ahora pide las dos esquinas y la altura, y también se puede escribir `BOX`.
+- El botón de simetría del espacio 3D usa `MIRROR` en vez de dar un error.
 - DWG: guardar conserva `DIMCLAYER`, `HATCHCLAYER` y `PROJMODE`.
 - DWG dañado: si se corrompía el nombre del espacio modelo, el dibujo se abría vacío y sin aviso; ahora se recuperan los objetos.
 - DXF binario: los números infinitos o no válidos se leen como 0, igual que en el DXF de texto.

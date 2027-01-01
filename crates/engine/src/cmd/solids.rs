@@ -21,6 +21,10 @@ use crate::{Accept, Input, Interactive, Prompt, Step};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec::new("box", "Box", run_box)
+            .menu(&["Draw", "Modeling", "Solids", "Box"])
+            .params("{origin?: [x,y,z], size: [dx,dy,dz]}")
+            .interactive(|_| Ok(Box::new(BoxM::default()))),
         CommandSpec::new("solid.box", "Box", run_box).params("{origin?: [x,y,z], size: [dx,dy,dz]}"),
         CommandSpec::new("cylinder", "Cylinder", run_cylinder)
             .menu(&["Draw", "Modeling", "Solids", "Cylinder"])
@@ -216,6 +220,88 @@ fn sphere_at(s: &mut Session, p: &Value, center: Vec3) -> Result<Value> {
         "handle": handle.hex(),
         "bbox": bbox_to_json(&bbox)
     }))
+}
+
+/// BOX at the command line: two opposite corners of the base, then the height.
+#[derive(Default)]
+struct BoxM {
+    first: Option<Vec3>,
+    second: Option<Vec3>,
+}
+
+/// The direction a box rises from a base picked on the drawing plane. Boxes are axis-aligned, so a
+/// UCS tilted against the world axes is refused instead of building a different box than picked.
+fn box_normal(s: &Session) -> Result<Vec3> {
+    let ucs = s.ucs();
+    let aligned = |v: Vec3| [Vec3::X, Vec3::Y, Vec3::Z].iter().any(|a| v.dot(*a).abs() > 1.0 - 1e-9);
+    if !aligned(ucs.x_axis) || !aligned(ucs.z_axis) {
+        return Err(crate::EngineError::Other("BOX on a UCS tilted against the world axes is not available yet.".into()));
+    }
+    if !ucs.z_axis.near(Vec3::Z, 1e-9) {
+        return Ok(ucs.z_axis);
+    }
+    Ok(match s.drawing_plane() {
+        cadcraft_geom::DrawingPlane::XY => Vec3::Z,
+        cadcraft_geom::DrawingPlane::XZ => Vec3::Y,
+        cadcraft_geom::DrawingPlane::YZ => Vec3::X,
+    })
+}
+
+impl Interactive for BoxM {
+    fn name(&self) -> &'static str {
+        "BOX"
+    }
+
+    fn prompt(&self, _s: &Session) -> Prompt {
+        match (self.first, self.second) {
+            (None, _) => Prompt::new("Specify first corner:", Accept::POINT),
+            (_, None) => Prompt::new("Specify opposite corner:", Accept::POINT),
+            _ => Prompt::new("Specify height:", Accept::POINT_OR_NUMBER),
+        }
+    }
+
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        let point = match i {
+            Input::Cancel => return Ok(Step::Done),
+            Input::Point3(p) => Some(p),
+            Input::Point(p) => Some(s.drawing_plane().embed(p, s.effective_drawing_plane_offset())),
+            _ => None,
+        };
+        let normal = box_normal(s)?;
+        let Some(first) = self.first else {
+            self.first = point;
+            return Ok(Step::Continue);
+        };
+        let Some(second) = self.second else {
+            if let Some(p) = point {
+                // The base is level with the first corner, and needs an area.
+                let across = (p - first) - normal * (p - first).dot(normal);
+                if [across.x, across.y, across.z].iter().filter(|v| v.abs() > 1e-9).count() < 2 {
+                    return Err(crate::EngineError::Other("The corners must span a rectangle.".into()));
+                }
+                self.second = Some(first + across);
+            }
+            return Ok(Step::Continue);
+        };
+        let height = match (&i, point) {
+            (Input::Text(t), _) => crate::units::parse_distance(t).ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?,
+            (_, Some(p)) => (p - first).dot(normal),
+            _ => return Ok(Step::Continue),
+        };
+        if !height.is_finite() || height.abs() <= 1e-9 {
+            return Err(crate::EngineError::Other("Height must be nonzero.".into()));
+        }
+        let top = first + normal * height;
+        let origin = Vec3::new(first.x.min(second.x).min(top.x), first.y.min(second.y).min(top.y), first.z.min(second.z).min(top.z));
+        let far = Vec3::new(first.x.max(second.x).max(top.x), first.y.max(second.y).max(top.y), first.z.max(second.z).max(top.z));
+        let size = far - origin;
+        run_box(s, &json!({ "origin": [origin.x, origin.y, origin.z], "size": [size.x, size.y, size.z] }))?;
+        Ok(Step::Done)
+    }
+
+    fn preview(&self, _s: &Session, _c: Vec2) -> Vec<EntityKind> {
+        Vec::new()
+    }
 }
 
 fn create_and_add_cylinder(s: &mut Session, center: Vec3, radius: f64, height: f64, axis: Vec3) -> Result<Handle> {

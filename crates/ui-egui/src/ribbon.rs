@@ -328,7 +328,7 @@ pub const TABS: &[RibbonTab] = &[
             RibbonPanel {
                 title: "Primitives",
                 items: &[
-                    RibbonItem::Large { icon: Icon::Blocks, id: "solid.box", label: "Box", tip: "Rectangular box" },
+                    RibbonItem::Large { icon: Icon::Blocks, id: "box", label: "Box", tip: "Rectangular box" },
                     RibbonItem::Large { icon: Icon::Circle, id: "cylinder", label: "Cylinder", tip: "Cylinder (CYL)" },
                     RibbonItem::Large { icon: Icon::Ellipse, id: "sphere", label: "Sphere", tip: "Sphere (SPH)" },
                 ],
@@ -375,9 +375,9 @@ pub const TABS: &[RibbonTab] = &[
                     RibbonItem::CompactColumn(&[
                         CompactItem::Dropdown {
                             icon: Icon::Mirror,
-                            id: "solid.mirror",
+                            id: "mirror",
                             label: "",
-                            tip: "Mirror Solid (JSON form)",
+                            tip: "Mirror (MI)",
                             menu: &[
                                 ("solid.translate", "3D Translate", Icon::Move),
                                 ("solid.rotate", "3D Rotate", Icon::Rotate),
