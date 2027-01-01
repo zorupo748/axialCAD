@@ -30,8 +30,9 @@ in this order:
 3. `geom/occt-helper/` of the checkout that `target/` belongs to.
 4. `PATH`.
 
-A request that takes longer than `AXIALCAD_OCCT_TIMEOUT` seconds (default 120)
-kills the helper and fails; the next one starts it again.
+A single request (a command is many) that takes longer than 120 s, or 900 s in the
+helper of a background calculation, kills the helper and fails; the next one starts it
+again. `AXIALCAD_OCCT_TIMEOUT` sets both limits, in seconds.
 
 ## License (LGPL-2.1 with exception)
 

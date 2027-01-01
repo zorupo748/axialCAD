@@ -280,7 +280,7 @@ pub fn isolated<R>(cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, f: imp
         }
     }
     let shared_is_occt = configured_kind() == "occt";
-    let client = shared_is_occt.then(crate::backend::OcctProcessBackend::spawn).and_then(Result::ok);
+    let client = shared_is_occt.then(crate::backend::OcctProcessBackend::spawn_for_background).and_then(Result::ok);
     let _clear = Clear;
     if let Some(mut client) = client {
         client.cancel_with(cancel);

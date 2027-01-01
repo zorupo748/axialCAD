@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -39,6 +39,10 @@ const PROTOCOL_VERSION: u64 = 3;
 /// hung (override in seconds with `AXIALCAD_OCCT_TIMEOUT`).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The limit in a helper of its own ([`OcctProcessBackend::spawn_for_background`]): the wait
+/// blocks nothing and can be cancelled, and a union of a hundred crossing bars takes minutes.
+const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(900);
+
 /// Longest the helper may take to answer its first `ping`.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -51,12 +55,12 @@ const CANCEL_POLL: Duration = Duration::from_millis(50);
 /// File name of the helper binary.
 const HELPER_NAME: &str = if cfg!(windows) { "occt-helper.exe" } else { "occt-helper" };
 
-fn operation_timeout() -> Duration {
+fn operation_timeout(default: Duration) -> Duration {
     std::env::var("AXIALCAD_OCCT_TIMEOUT")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|secs| *secs > 0)
-        .map_or(DEFAULT_TIMEOUT, Duration::from_secs)
+        .map_or(default, Duration::from_secs)
 }
 
 /// Places the helper is looked for next to `exe` (the running executable with
@@ -95,7 +99,9 @@ fn locate_helper() -> PathBuf {
 /// IPC client backend for the OCCT helper process.
 pub struct OcctProcessBackend {
     child: Child,
-    stdin: Option<ChildStdin>,
+    /// Requests for the thread that writes them. A helper that stops reading blocks that
+    /// thread, not the caller, whose wait then times out. Dropping it closes the helper's stdin.
+    requests: Option<SyncSender<String>>,
     /// Response lines, read by a thread that ends when the helper's stdout
     /// closes. A channel rather than a direct read, so waiting can time out.
     responses: Receiver<std::io::Result<String>>,
@@ -113,12 +119,17 @@ pub struct OcctProcessBackend {
 impl OcctProcessBackend {
     /// Locate the helper, spawn it and verify it answers `ping`.
     pub fn spawn() -> Result<Self, BrepError> {
-        Self::spawn_path(&locate_helper(), operation_timeout())
+        Self::spawn_path(&locate_helper(), operation_timeout(DEFAULT_TIMEOUT))
+    }
+
+    /// [`OcctProcessBackend::spawn`] for a calculation that runs apart and can be cancelled.
+    pub fn spawn_for_background() -> Result<Self, BrepError> {
+        Self::spawn_path(&locate_helper(), operation_timeout(BACKGROUND_TIMEOUT))
     }
 
     /// Spawn a specific helper binary path and verify it answers `ping`.
     pub fn spawn_program(program: &str) -> Result<Self, BrepError> {
-        Self::spawn_path(Path::new(program), operation_timeout())
+        Self::spawn_path(Path::new(program), operation_timeout(DEFAULT_TIMEOUT))
     }
 
     fn spawn_path(program: &Path, timeout: Duration) -> Result<Self, BrepError> {
@@ -138,6 +149,17 @@ impl OcctProcessBackend {
             return Err(BrepError::Backend("OCCT helper: missing stdin or stdout pipe".into()));
         };
         let (tx, responses) = sync_channel(1);
+        let (requests, to_write) = sync_channel::<String>(1);
+        // The writer holds no sender of the responses: when the helper dies, the reader's
+        // ending must be what disconnects that channel.
+        let mut stdin: ChildStdin = stdin;
+        let writer = std::thread::Builder::new().name("occt-helper-writer".into()).spawn(move || {
+            for line in to_write {
+                if stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).is_err() {
+                    return;
+                }
+            }
+        });
         let reader = std::thread::Builder::new().name("occt-helper-reader".into()).spawn(move || {
             let mut stdout = BufReader::new(stdout);
             loop {
@@ -158,14 +180,14 @@ impl OcctProcessBackend {
                 }
             }
         });
-        if let Err(e) = reader {
+        if let Err(e) = reader.and(writer) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(BrepError::Backend(format!("OCCT helper: cannot start the reader thread: {e}")));
+            return Err(BrepError::Backend(format!("OCCT helper: cannot start its pipe threads: {e}")));
         }
         let mut backend = OcctProcessBackend {
             child,
-            stdin: Some(stdin),
+            requests: Some(requests),
             responses,
             timeout: STARTUP_TIMEOUT.min(timeout),
             next_request_id: 0,
@@ -221,7 +243,7 @@ impl OcctProcessBackend {
         req["id"] = Value::Number(id.into());
         let mut line = serde_json::to_string(&req).map_err(|e| BrepError::SerializationError(format!("ipc request: {e}")))?;
         line.push('\n');
-        let value = match self.exchange(op, &line) {
+        let value = match self.exchange(op, line) {
             Ok(value) => value,
             Err(e) => {
                 self.kill();
@@ -240,9 +262,9 @@ impl OcctProcessBackend {
         Ok(value)
     }
 
-    fn exchange(&mut self, op: &str, line: &str) -> Result<Value, BrepError> {
-        let stdin = self.stdin.as_mut().ok_or_else(|| BrepError::IoError("occt helper stdin closed".into()))?;
-        stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).map_err(|e| BrepError::IoError(format!("occt helper write: {e}")))?;
+    fn exchange(&mut self, op: &str, line: String) -> Result<Value, BrepError> {
+        let requests = self.requests.as_ref().ok_or_else(|| BrepError::IoError("occt helper stdin closed".into()))?;
+        requests.try_send(line).map_err(|_| BrepError::IoError("occt helper no longer takes requests".into()))?;
         let started = Instant::now();
         let received = loop {
             if self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire)) {
@@ -314,7 +336,7 @@ impl OcctProcessBackend {
     /// next operation.
     pub fn kill(&mut self) {
         self.dead = true;
-        self.stdin = None;
+        self.requests = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -524,10 +546,10 @@ impl KernelBackend for OcctProcessBackend {
 impl Drop for OcctProcessBackend {
     fn drop(&mut self) {
         // Close the helper's stdin so it exits on its own, then reap it.
-        // `stdin` is an Option precisely so Drop can take it out. A helper
+        // `requests` is an Option precisely so Drop can take it out. A helper
         // still busy after the grace period is killed: closing the
         // application must not wait for it.
-        drop(self.stdin.take());
+        drop(self.requests.take());
         let deadline = Instant::now() + EXIT_GRACE;
         while Instant::now() < deadline {
             match self.child.try_wait() {
@@ -601,6 +623,34 @@ fn b64_encode(data: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    /// A helper that is alive but answers nothing (stopped, deadlocked): the wait must end, even
+    /// when the request is too large to fit in the pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_helper_times_out_whatever_the_size_of_the_request() {
+        for (name, bytes) in [("small", 16), ("larger than the pipe", 8 << 20)] {
+            let Ok(mut b) = OcctProcessBackend::spawn_path(&locate_helper(), Duration::from_secs(2)) else {
+                eprintln!("SKIP: OCCT helper not available");
+                return;
+            };
+            let pid = b.child.id().to_string();
+            assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let result = b.request("brep_load", json!({"base64": "A".repeat(bytes)})).map(|_| ());
+                let _ = done.send((result, b.is_dead()));
+            });
+            let finished = finished.recv_timeout(Duration::from_secs(20));
+            if finished.is_err() {
+                let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            }
+            let (result, dead) = finished.unwrap_or_else(|_| panic!("{name}: still waiting for a stopped helper"));
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("did not finish `brep_load` within 2 s"), "{name}: {error}");
+            assert!(dead, "{name}");
+        }
+    }
+
     #[test]
     fn helper_is_looked_for_in_installed_and_development_layouts() {
         let near = candidates_near(Path::new("/opt/axialcad/bin/axialcad"));
@@ -658,8 +708,11 @@ mod tests {
         let path = fake_helper("crash", r#"read l; echo '{"id":1,"pong":true,"protocol":3,"occt":"test"}'; read l; kill -SEGV $$"#);
         let mut b = OcctProcessBackend::spawn_path(&path, Duration::from_secs(10)).expect("answers ping");
         assert!(!b.is_dead());
+        let asked = Instant::now();
         let err = b.make_box([0.0; 3], [1.0; 3]).unwrap_err().to_string();
-        assert!(err.contains("helper"), "{err}");
+        // Noticed when it dies, not when the time limit runs out.
+        assert!(err.contains("terminated unexpectedly"), "{err}");
+        assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
         assert!(b.is_dead());
         // Dying while idle counts too.
         let mut b = OcctProcessBackend::spawn_path(&path, Duration::from_secs(10)).expect("answers ping");

@@ -75,8 +75,10 @@ sustituye por Truck sin informe visible.
 - El ayudante se busca en `AXIALCAD_OCCT_HELPER`, junto al ejecutable
   (`../libexec/axialcad/occt/`), en el árbol de desarrollo y en `PATH`. Los paquetes de
   Linux lo incluyen con sus bibliotecas y licencias.
-- Una petición que no termina en 120 s (`AXIALCAD_OCCT_TIMEOUT`) mata al ayudante y
-  devuelve un error, en vez de congelar la aplicación.
+- El límite es por petición al ayudante, no por comando (un comando son muchas): 120 s, o
+  900 s en el ayudante propio de un cálculo en segundo plano, que se puede cancelar
+  (`AXIALCAD_OCCT_TIMEOUT` fija ambos). Al superarlo se mata al ayudante y se devuelve un
+  error, en vez de congelar la aplicación. Enviar la petición también cuenta.
 - Un resultado que OCCT marca como inválido o sin volumen se rechaza, no se guarda.
 - `cargo xtask test` compila el ayudante si hace falta. Sin OCCT instalado prueba con
   Truck y lo avisa; en GitHub (`AXIALCAD_REQUIRE_OCCT=1`) es un fallo.

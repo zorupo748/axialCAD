@@ -55,8 +55,12 @@ wound consistently outward).
   parallel mode.
 - Long calculations run in a helper of their own, which is killed to cancel them.
 - Response lines are capped client-side at 512 MiB.
-- The client kills a helper that takes longer than 120 s over one request
-  (`AXIALCAD_OCCT_TIMEOUT` changes the seconds).
+- The limit is per request, not per command: a command is many requests, and
+  may take longer than the limit in total. Sending the request counts too, so a
+  helper that stops reading cannot block the client.
+- The client kills a helper that takes longer than 120 s over one request, or
+  900 s in the helper of a background calculation, which blocks nothing and can
+  be cancelled (`AXIALCAD_OCCT_TIMEOUT` sets both, in seconds).
 - The client rejects a helper whose `protocol` is not its own. Raise the number
   on both sides whenever a field changes meaning. Version 2 widened `mesh`
   coordinates from f32 to f64; version 3 added `tools`.
