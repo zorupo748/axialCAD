@@ -194,3 +194,24 @@ fn interactive_stretch_at_the_command_line_refills() {
     assert!(hh.associative);
     assert!(close(area(&hh), 150.0), "area {}", area(&hh));
 }
+
+/// One stray object far from the drawing (common in real files) used to make the whole drawing's
+/// tolerance huge: the hatch failed after seconds, or filled the wrong area.
+#[test]
+fn a_stray_object_far_away_does_not_spoil_the_hatch() {
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+    s.execute("circle", &json!({ "center": [5, 5], "radius": 2 })).unwrap();
+    // Stops short of the room, and must stay where it is.
+    s.execute("line", &json!({ "points": [[11, 5], [14, 5]] })).unwrap();
+    // A half disc closed by its diameter, to trace a flattened arc.
+    s.execute("arc", &json!({ "center": [30, 0], "radius": 5, "start": 0, "end": 180 })).unwrap();
+    s.execute("line", &json!({ "points": [[25, 0], [35, 0]] })).unwrap();
+    s.execute("line", &json!({ "points": [[1e7, 1e7], [1e7 + 10.0, 1e7]] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap());
+    let hh = hatch(&s, &h);
+    assert_eq!(hh.loops.len(), 2, "the room and the circle");
+    let h = handle(&s.execute("hatch", &json!({ "points": [[30, 2]] })).unwrap());
+    let half = std::f64::consts::PI * 12.5;
+    assert!((area(&hatch(&s, &h)) - half).abs() < half * 4e-3, "{}", area(&hatch(&s, &h)));
+}

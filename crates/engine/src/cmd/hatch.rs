@@ -41,29 +41,47 @@ pub(super) fn outline_tol(ext: Bounds2) -> f64 {
     (ext.width() + ext.height()).max(1e-9) / 20000.0
 }
 
-/// Tessellated outlines of every visible curve in the space (hatch boundary candidates), each
-/// with the handle of the object it came from.
-fn outlines(d: &Drawing, space: &Space, near: Option<Bounds2>) -> (Vec<Vec<Vec2>>, Vec<Handle>) {
-    let Some(store) = d.space(space) else { return (Vec::new(), Vec::new()) };
-    let ext = d.extents(space);
-    let tol = outline_tol(ext);
-    let mut out = Vec::new();
-    let mut owners = Vec::new();
+/// Tessellated outlines of the visible curves in a space (hatch boundary candidates).
+struct Outlines {
+    polys: Vec<Vec<Vec2>>,
+    /// The object each polyline came from.
+    owners: Vec<Handle>,
+    /// The tolerance each polyline was flattened with.
+    tols: Vec<f64>,
+    /// The middle size (width plus height) of the objects.
+    typical_size: f64,
+}
+
+/// The outlines of everything visible in `space`. The tolerance follows the drawing's extents `ext`
+/// but also each object's own size: one stray object far away makes the extents huge, and must not
+/// turn circles into triangles or pull line ends across rooms.
+fn outlines(d: &Drawing, space: &Space, ext: Bounds2) -> Outlines {
+    let mut out = Outlines { polys: Vec::new(), owners: Vec::new(), tols: Vec::new(), typical_size: 0.0 };
+    let Some(store) = d.space(space) else { return out };
+    let mut sizes = Vec::new();
     for e in store.iter() {
         if !d.is_visible(e) || matches!(e.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_)) {
             continue;
         }
-        if let Some(n) = near
-            && !matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_))
-            && !entity_bounds(d, e, 0).intersects(&n)
-        {
-            continue;
+        let mut tol = outline_tol(ext);
+        if !matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)) {
+            let b = entity_bounds(d, e, 0);
+            let size = b.width() + b.height();
+            if !b.is_empty() && size.is_finite() && size > 0.0 {
+                sizes.push(size);
+                tol = tol.min(size / 1000.0).max(1e-12);
+            }
         }
         let polys = object_polys(d, e, tol, ext);
-        owners.extend(std::iter::repeat_n(e.handle, polys.len()));
-        out.extend(polys);
+        out.owners.extend(std::iter::repeat_n(e.handle, polys.len()));
+        out.tols.extend(std::iter::repeat_n(tol, polys.len()));
+        out.polys.extend(polys);
     }
-    (out, owners)
+    let mid = sizes.len() / 2;
+    if mid < sizes.len() {
+        out.typical_size = *sizes.select_nth_unstable_by(mid, f64::total_cmp).1;
+    }
+    out
 }
 
 /// An object's outline as polylines (tolerance `tol`), infinite lines clipped to a generous
@@ -211,10 +229,13 @@ pub(crate) fn loops_at(s: &Session, p: Vec2) -> Result<Vec<HatchLoop>> {
     let d = s.doc()?;
     let space = s.space();
     let ext = d.extents(&space);
-    let tol = ((ext.width() + ext.height()) * 1e-9).max(1e-9);
-    let (polys, owners) = outlines(d, &space, None);
+    let Outlines { polys, owners, tols, typical_size } = outlines(d, &space, ext);
+    let mut tol = ((ext.width() + ext.height()) * 1e-9).max(1e-9);
+    if typical_size > 0.0 {
+        tol = tol.min((typical_size * 1e-6).max(1e-9));
+    }
     // A line that ends on a flattened curve (an ellipse) can stop short of its chords.
-    let polys = cadcraft_geom::region::snap_ends(&polys, outline_tol(ext), tol);
+    let polys = cadcraft_geom::region::snap_ends(&polys, &tols, tol);
     let found = cadcraft_geom::region::boundary_at_gap(&polys, p, tol, gap_tolerance(d))
         .ok_or_else(|| EngineError::Other("Valid hatch boundary not found.".into()))?;
     let outer = found.outer;

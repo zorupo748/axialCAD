@@ -14,8 +14,13 @@ use std::collections::HashMap;
 
 use crate::{Bounds2, Line, Vec2, line_line, point_in_polygon, shoelace};
 
-/// Upper bound on input segments (keeps the quadratic split bounded on hostile input).
-pub const MAX_SEGMENTS: usize = 60_000;
+/// Upper bound on input segments.
+pub const MAX_SEGMENTS: usize = 400_000;
+
+/// Upper bound on the segment pairs tested against each other, and on the crossings found
+/// (hostile input where everything crosses everything).
+const MAX_PAIR_TESTS: usize = 20_000_000;
+const MAX_CROSSINGS: usize = 4_000_000;
 
 /// Upper bound on islands reported for one boundary (hostile input with many tiny shapes).
 pub const MAX_ISLANDS: usize = 4096;
@@ -51,6 +56,104 @@ fn key(p: Vec2, origin: Vec2, q: f64) -> (i64, i64) {
     (((p.x - origin.x) / q).round() as i64, ((p.y - origin.y) / q).round() as i64)
 }
 
+/// Bounding boxes of segments in a balanced tree, to find the ones near a segment or a point. Unlike
+/// a uniform grid it doesn't depend on how the segments are spread: one stray object far from the
+/// drawing would put everything else in a single grid cell.
+struct SegTree {
+    /// Segment indices, grouped by leaf.
+    order: Vec<usize>,
+    nodes: Vec<Node>,
+}
+
+struct Node {
+    min: Vec2,
+    max: Vec2,
+    /// The leaf's range in `order`, or an inner node's two children.
+    leaf: bool,
+    a: usize,
+    b: usize,
+}
+
+impl SegTree {
+    const LEAF: usize = 8;
+
+    /// A tree of `segs`, each found from up to `slack` away.
+    fn new(segs: &[(Vec2, Vec2)], slack: impl Fn(usize, (Vec2, Vec2)) -> f64) -> SegTree {
+        let mut tree = SegTree { order: (0..segs.len()).collect(), nodes: Vec::with_capacity(segs.len() / 2 + 1) };
+        if !segs.is_empty() {
+            let mut order = std::mem::take(&mut tree.order);
+            tree.add(segs, &slack, &mut order, 0);
+            tree.order = order;
+        }
+        tree
+    }
+
+    /// Add the node for `items`, which start at `start` in the whole order. Halving the items
+    /// bounds the recursion to log2(n).
+    fn add(&mut self, segs: &[(Vec2, Vec2)], slack: &impl Fn(usize, (Vec2, Vec2)) -> f64, items: &mut [usize], start: usize) -> usize {
+        let bb = Bounds2::from_points(items.iter().filter_map(|&i| Some((i, *segs.get(i)?))).flat_map(|(i, (a, b))| {
+            let past = Vec2::new(1.0, 1.0) * slack(i, (a, b));
+            [a.min(b) - past, a.max(b) + past]
+        }));
+        let id = self.nodes.len();
+        self.nodes.push(Node { min: bb.min, max: bb.max, leaf: true, a: start, b: start + items.len() });
+        if items.len() <= Self::LEAF {
+            return id;
+        }
+        let wide = bb.width() >= bb.height();
+        let center = |i: &usize| segs.get(*i).map_or(0.0, |(a, b)| if wide { a.x * 0.5 + b.x * 0.5 } else { a.y * 0.5 + b.y * 0.5 });
+        let mid = items.len() / 2;
+        items.select_nth_unstable_by(mid, |i, j| center(i).total_cmp(&center(j)));
+        let (left, right) = items.split_at_mut(mid);
+        let a = self.add(segs, slack, left, start);
+        let b = self.add(segs, slack, right, start + mid);
+        if let Some(n) = self.nodes.get_mut(id) {
+            (n.leaf, n.a, n.b) = (false, a, b);
+        }
+        id
+    }
+
+    /// Call `visit` with every segment of the leaves that the segment `a`–`b` passes within `slack`
+    /// of, until it returns false. Returns whether all were visited.
+    fn near(&self, a: Vec2, b: Vec2, slack: f64, mut visit: impl FnMut(usize) -> bool) -> bool {
+        let mut stack = vec![0usize];
+        while let Some(n) = stack.pop().and_then(|i| self.nodes.get(i)) {
+            if !segment_meets_box(a, b, n.min, n.max, slack) {
+                continue;
+            }
+            if n.leaf {
+                for &i in self.order.get(n.a..n.b).unwrap_or_default() {
+                    if !visit(i) {
+                        return false;
+                    }
+                }
+            } else {
+                stack.push(n.b);
+                stack.push(n.a);
+            }
+        }
+        true
+    }
+}
+
+/// How far past a segment's ends `line_line` still accepts a crossing, with some margin.
+fn end_slack(a: Vec2, b: Vec2) -> f64 {
+    2e-9 * a.dist(b)
+}
+
+/// Whether the segment `a`–`b` passes within about `slack` of the box: their bounds meet, and the
+/// box isn't all on one side of the segment's line.
+fn segment_meets_box(a: Vec2, b: Vec2, min: Vec2, max: Vec2, slack: f64) -> bool {
+    if a.x.min(b.x) > max.x + slack || a.x.max(b.x) < min.x - slack || a.y.min(b.y) > max.y + slack || a.y.max(b.y) < min.y - slack {
+        return false;
+    }
+    let d = b - a;
+    let (center, half) = ((min + max) * 0.5, (max - min) * 0.5);
+    let reach = (half.x + slack) * d.y.abs() + (half.y + slack) * d.x.abs();
+    // Written so that a NaN (overflow on huge coordinates) keeps the box.
+    d.cross(center - a).abs().partial_cmp(&(reach * (1.0 + 1e-9))) != Some(std::cmp::Ordering::Greater)
+}
+
 struct Graph {
     pts: Vec<Vec2>,
     adj: Vec<Vec<usize>>,
@@ -81,70 +184,31 @@ fn build(polys: &[Vec<Vec2>], tol: f64) -> Option<Graph> {
     if segs.is_empty() || segs.len() > MAX_SEGMENTS {
         return None;
     }
-    // Split points per segment (parameters), found with a uniform grid.
+    // Split points per segment (parameters).
     let bb = Bounds2::from_points(segs.iter().flat_map(|(a, b)| [*a, *b]));
     let n = segs.len();
-    let cells = ((n as f64).sqrt().ceil() as usize).clamp(1, 512);
-    let cw = (bb.width() / cells as f64).max(1e-12);
-    let ch = (bb.height() / cells as f64).max(1e-12);
-    let cell = |p: Vec2| {
-        (
-            ((p.x - bb.min.x) / cw).floor().clamp(0.0, (cells - 1) as f64) as usize,
-            ((p.y - bb.min.y) / ch).floor().clamp(0.0, (cells - 1) as f64) as usize,
-        )
-    };
-    let mut grid: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-    for (i, (a, b)) in segs.iter().enumerate() {
-        let (x0, y0) = cell(a.min(*b));
-        let (x1, y1) = cell(a.max(*b));
-        if (x1 - x0 + 1) * (y1 - y0 + 1) > 4096 {
-            // Very long segment: register in a coarse band.
-            for gx in (x0..=x1).step_by(((x1 - x0) / 64).max(1)) {
-                for gy in (y0..=y1).step_by(((y1 - y0) / 64).max(1)) {
-                    grid.entry((gx, gy)).or_default().push(i);
-                }
-            }
-            continue;
-        }
-        for gx in x0..=x1 {
-            for gy in y0..=y1 {
-                grid.entry((gx, gy)).or_default().push(i);
-            }
-        }
-    }
+    let tree = SegTree::new(&segs, |_, (a, b)| end_slack(a, b));
     let mut splits: Vec<Vec<f64>> = vec![vec![0.0, 1.0]; n];
-    let mut tested = std::collections::HashSet::new();
-    // Count every candidate-pair *visit*, including repeats of a pair that shares several grid
-    // cells, not only the distinct pairs actually tested. A long segment replicated across many
-    // cells makes the same pair reappear in each, so a budget on distinct pairs alone leaves the
-    // repeated hashing unbounded (CWE-407).
-    let mut visits: u64 = 0;
-    const MAX_PAIR_VISITS: u64 = 60_000_000;
-    for list in grid.values() {
-        for (k, &i) in list.iter().enumerate() {
-            for &j in list.iter().skip(k + 1) {
-                visits += 1;
-                if visits > MAX_PAIR_VISITS {
-                    return None;
+    let (mut tests, mut crossings) = (0usize, 0usize);
+    for (i, si) in segs.iter().enumerate() {
+        let li = Line::new(si.0, si.1);
+        let within = tree.near(si.0, si.1, end_slack(si.0, si.1), |j| {
+            let Some(sj) = segs.get(j).filter(|_| j > i) else { return true };
+            tests += 1;
+            let lj = Line::new(sj.0, sj.1);
+            if let Some(x) = line_line(&li, &lj) {
+                crossings += 1;
+                if let Some(v) = splits.get_mut(i) {
+                    v.push(li.param_of(x).clamp(0.0, 1.0));
                 }
-                if i == j || !tested.insert((i.min(j), i.max(j))) {
-                    continue;
-                }
-                let (Some(si), Some(sj)) = (segs.get(i), segs.get(j)) else { continue };
-                let li = Line::new(si.0, si.1);
-                let lj = Line::new(sj.0, sj.1);
-                if let Some(x) = line_line(&li, &lj) {
-                    if let Some(v) = splits.get_mut(i) {
-                        v.push(li.param_of(x).clamp(0.0, 1.0));
-                    }
-                    if let Some(v) = splits.get_mut(j) {
-                        v.push(lj.param_of(x).clamp(0.0, 1.0));
-                    }
-                }
-                if tested.len() > 20_000_000 {
-                    return None;
+                if let Some(v) = splits.get_mut(j) {
+                    v.push(lj.param_of(x).clamp(0.0, 1.0));
                 }
             }
+            tests <= MAX_PAIR_TESTS && crossings <= MAX_CROSSINGS
+        });
+        if !within {
+            return None;
         }
     }
     let mut g = Graph { pts: Vec::new(), adj: Vec::new(), src: Vec::with_capacity(n), edge_src: HashMap::new() };
@@ -434,20 +498,37 @@ fn islands(g: &Graph, outer: &[usize], p: Vec2) -> Vec<Island> {
     out
 }
 
-/// The curves with each open end that stops within `snap` of another curve moved onto that
+/// The curves with each open end that stops within reach of another curve (`snap` of it: one
+/// distance per curve, its flattening tolerance) moved onto that
 /// curve (which gains a vertex there), so the two meet exactly. A curve that is flattened
 /// into chords (an ellipse, a spline) lies up to the flattening tolerance off the true curve,
 /// so a line that ends on the true curve can stop just short of the chords.
-pub fn snap_ends(polys: &[Vec<Vec2>], snap: f64, tol: f64) -> Vec<Vec<Vec2>> {
+pub fn snap_ends(polys: &[Vec<Vec2>], snap: &[f64], tol: f64) -> Vec<Vec<Vec2>> {
     let mut out: Vec<Vec<Vec2>> = polys.to_vec();
-    if !(snap.is_finite() && snap > tol) {
+    let snap_of = |j: usize| snap.get(j).copied().filter(|s| s.is_finite() && *s > tol).unwrap_or(0.0);
+    if !(0..polys.len()).any(|j| snap_of(j) > 0.0) {
         return out;
     }
-    // build() refuses this input anyway; don't spend ends x segments work on it.
+    // build() refuses this input anyway.
     let total: usize = polys.iter().map(|p| p.len().saturating_sub(1)).sum();
     if total > MAX_SEGMENTS {
         return out;
     }
+    // Every finite segment, with its polyline and its index there.
+    let mut segs: Vec<(Vec2, Vec2)> = Vec::with_capacity(total);
+    let mut place: Vec<(usize, usize)> = Vec::with_capacity(total);
+    for (j, pl) in polys.iter().enumerate() {
+        for (k, w) in pl.windows(2).enumerate() {
+            if let [a, b] = w
+                && a.is_finite()
+                && b.is_finite()
+            {
+                segs.push((*a, *b));
+                place.push((j, k));
+            }
+        }
+    }
+    let tree = SegTree::new(&segs, |i, _| place.get(i).map_or(0.0, |(j, _)| snap_of(*j)).max(tol));
     // (target polyline, segment index, parameter on it, the point) for every vertex to insert.
     let mut inserts: Vec<(usize, usize, f64, Vec2)> = Vec::new();
     let mut budget = MAX_GAP_PAIRS;
@@ -463,34 +544,25 @@ pub fn snap_ends(polys: &[Vec<Vec2>], snap: f64, tol: f64) -> Vec<Vec<Vec2>> {
             }
             let mut best: Option<(f64, usize, usize, f64, Vec2)> = None;
             let mut touching = false;
-            for (j, other) in polys.iter().enumerate() {
+            let within = tree.near(e, e, 0.0, |s| {
+                let (Some(&(a, b)), Some(&(j, k))) = (segs.get(s), place.get(s)) else { return true };
                 if j == i {
-                    continue;
+                    return true;
                 }
-                for (k, w) in other.windows(2).enumerate() {
-                    if budget == 0 {
-                        break 'ends;
-                    }
-                    budget -= 1;
-                    let [a, b] = w else { continue };
-                    if !(a.is_finite() && b.is_finite())
-                        || e.x < a.x.min(b.x) - snap
-                        || e.x > a.x.max(b.x) + snap
-                        || e.y < a.y.min(b.y) - snap
-                        || e.y > a.y.max(b.y) + snap
-                    {
-                        continue;
-                    }
-                    let line = Line::new(*a, *b);
-                    let t = line.param_of(e).clamp(0.0, 1.0);
-                    let q = line.at(t);
-                    let d = q.dist(e);
-                    if d <= tol {
-                        touching = true;
-                    } else if d <= snap && best.is_none_or(|(bd, ..)| d < bd) {
-                        best = Some((d, j, k, t, q));
-                    }
+                budget -= 1;
+                let line = Line::new(a, b);
+                let t = line.param_of(e).clamp(0.0, 1.0);
+                let q = line.at(t);
+                let d = q.dist(e);
+                if d <= tol {
+                    touching = true;
+                } else if d <= snap_of(j) && best.is_none_or(|(bd, bj, bk, ..)| d < bd || (d == bd && (j, k) < (bj, bk))) {
+                    best = Some((d, j, k, t, q));
                 }
+                budget > 0
+            });
+            if !within {
+                break 'ends;
             }
             let Some((_, j, k, t, q)) = best.filter(|_| !touching) else { continue };
             let Some(slot) = out.get_mut(i).and_then(|v| if at_end { v.last_mut() } else { v.first_mut() }) else { continue };
@@ -613,6 +685,47 @@ mod tests {
     fn finds_square_around_point() {
         let l = enclosing_loop(&[square(0.0, 0.0, 10.0)], Vec2::new(5.0, 5.0), 1e-9).unwrap();
         assert!((shoelace(&l) - 100.0).abs() < 1e-9);
+    }
+
+    /// Rooms of 10 × 10 in an `n` × `n` plan.
+    fn plan(n: usize) -> Vec<Vec<Vec2>> {
+        let size = n as f64 * 10.0;
+        let lines = (0..=n).map(|i| i as f64 * 10.0);
+        lines.flat_map(|c| [vec![Vec2::new(c, 0.0), Vec2::new(c, size)], vec![Vec2::new(0.0, c), Vec2::new(size, c)]]).collect()
+    }
+
+    #[test]
+    fn a_stray_object_far_away_does_not_hide_the_boundary() {
+        let mut polys = plan(20);
+        // Furniture, so there are thousands of segments in the plan.
+        for i in 0..100 {
+            for j in 0..100 {
+                let p = Vec2::new(f64::from(i) * 2.0 + 0.5, f64::from(j) * 2.0 + 0.5);
+                polys.push(vec![p, p + Vec2::new(1.0, 0.0)]);
+            }
+        }
+        polys.push(vec![Vec2::new(1e7, 1e7), Vec2::new(1e7 + 10.0, 1e7)]);
+        let l = enclosing_loop(&polys, Vec2::new(105.0, 105.2), 1e-6).expect("the room around the point");
+        assert!((shoelace(&l) - 100.0).abs() < 1e-6, "{}", shoelace(&l));
+    }
+
+    #[test]
+    fn a_long_diagonal_is_split_by_everything_it_crosses() {
+        let n = 200;
+        let mut polys = plan(n);
+        for i in 0..n * 100 {
+            // Short marks outside the plan, only to make the drawing large.
+            let p = Vec2::new((i % 200) as f64 * 10.0, -10.0 - (i / 200) as f64);
+            polys.push(vec![p, p + Vec2::new(1.0, 0.0)]);
+        }
+        let size = n as f64 * 10.0;
+        polys.push(vec![Vec2::new(0.0, 0.0), Vec2::new(size, size)]);
+        // The diagonal cuts each room on its way in two triangles.
+        for k in [0, 1, 50, 99, 133, 199] {
+            let corner = Vec2::new(1.0, 1.0) * (f64::from(k) * 10.0);
+            let l = enclosing_loop(&polys, corner + Vec2::new(7.0, 2.0), 1e-6).expect("half a room");
+            assert!((shoelace(&l) - 50.0).abs() < 1e-6, "room {k}: {}", shoelace(&l));
+        }
     }
 
     #[test]
@@ -815,11 +928,11 @@ mod tests {
         let polys = vec![top, left, right, chord];
         let p = Vec2::new(1.0, 5.0);
         assert!(enclosing_loop(&polys, p, 1e-9).is_none());
-        let snapped = snap_ends(&polys, 0.1, 1e-9);
+        let snapped = snap_ends(&polys, &vec![0.1; polys.len()], 1e-9);
         let l = enclosing_loop(&snapped, p, 1e-9).unwrap();
         assert!((shoelace(&l) - 20.0).abs() < 1e-6, "{}", shoelace(&l));
         // Too far away: left alone.
-        assert_eq!(snap_ends(&polys, 0.01, 1e-9), polys);
+        assert_eq!(snap_ends(&polys, &vec![0.01; polys.len()], 1e-9), polys);
     }
 
     #[test]
@@ -831,6 +944,6 @@ mod tests {
             })
             .collect();
         polys.push(vec![Vec2::new(0.0, 1.05), Vec2::new(5.0, 1.05)]);
-        assert_eq!(snap_ends(&polys, 0.1, 1e-9), polys);
+        assert_eq!(snap_ends(&polys, &vec![0.1; polys.len()], 1e-9), polys);
     }
 }
