@@ -242,6 +242,7 @@ _auth = OAuthProxy(
         "https://chatgpt.com/connector/oauth/*",
         "https://www.perplexity.ai/rest/connections/oauth_callback",
         "https://callback.mistral.ai/v1/integrations_auth/oauth2_callback",
+        "https://claude.ai/api/mcp/auth_callback",
     ],
 )
 
@@ -1137,6 +1138,18 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn the_bridge_accepts_the_callbacks_of_the_supported_web_clients() {
+        for callback in [
+            "https://chatgpt.com/connector_platform_oauth_redirect",
+            "https://www.perplexity.ai/rest/connections/oauth_callback",
+            "https://callback.mistral.ai/v1/integrations_auth/oauth2_callback",
+            "https://claude.ai/api/mcp/auth_callback",
+        ] {
+            assert!(super::BRIDGE_SCRIPT.contains(&format!("\"{callback}\",")), "{callback}");
+        }
+    }
+
     #[test]
     fn permission_policy_accepts_root_or_user_and_rejects_group_or_other_writable() {
         use std::os::unix::fs::PermissionsExt;
