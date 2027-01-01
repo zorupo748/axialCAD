@@ -144,6 +144,9 @@ Detail: [localization-parity.md](localization-parity.md).
 | # | Gap | Est. |
 |---|---|---|
 | A4 | (P2, from the MCP stress test) An MCP client can't cancel a running operation by its `operationId`; only the window's Cancel button can | To estimate |
+| A5 | (P2) `union`/`intersect` over handles that no longer exist answer "Select at least one region" instead of naming the missing handles; other commands also accept missing handles silently (`arrayrect` answers `created: 0`) | To estimate |
+| A6 | (P2) Copies are slow: `arrayrect` of 6,000 cylinders took 36 s, about 6 ms a copy | To estimate |
+| A7 | (P2) MCP contract: non-associative arrays don't return the created handles; `solid.subtract` rejects the documented `tools`; `command_line` is recommended but not exposed; no atomic `batch`; `ui_inspect` telemetry (`prims`, `meshMs`) is empty and replies lack the command's duration | To estimate |
 | A1 | Smart Blocks equivalents (placement suggestions, replace, detect and convert, search), using local open models | 25–50 + model licensing |
 | A2 | An in-app assistant (AutoCAD has Autodesk Assistant); CADCraft's MCP server already lets any agent drive it, including read-only structured queries of the current selection (`query_entities selected:true`) | 10–20 |
 | A3 | Markup Assist (import markups from PDFs/images) | 10–20 |
@@ -152,7 +155,7 @@ Detail: [localization-parity.md](localization-parity.md).
 
 | Date | Change | Summary |
 |---|---|---|
-| 2027-01-01 | minor | A4 added: cancel a running MCP operation by `operationId` |
+| 2027-01-01 | minor | A4–A7 added from the MCP stress test (cancel by `operationId`, missing handles, copy speed, MCP contract) |
 | 2026-10-22 | minor | APPLOAD typed or from Tools ▸ Load Application opens a `.lsp` file browser starting in the last-used folder (kept in the preferences); a picked file loads interactively like a typed name (routines that ask for input wait), the web says to drop the file (no file system), and the JSON form `{path}` reads the path as given and returns the commands the file defined, never opening a dialog (#1820): E1 narrowed |
 | 2026-10-16 | minor | ALIASEDIT typed or from Tools ▸ Customize opens the Command Aliases dialog (user aliases next to the built-in ones; Add, Edit, Remove; OK, Cancel, Apply), #1381: U12 and E5 narrowed |
 | 2026-10-16 | minor | MOCORO (Tools ▸ Express Tools ▸ Move/Copy/Rotate): select objects and a base point once, then Move, Copy, Rotate, Scale, Base and Undo until eXit, one undo step; JSON form `{base, ops}`: E3 narrowed |
