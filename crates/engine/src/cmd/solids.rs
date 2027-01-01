@@ -1148,8 +1148,9 @@ fn run_query_solid(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// What `query.metrics` reports about one recipe.
 #[derive(Clone, Copy)]
-pub(crate) struct SolidMetrics {
+pub struct SolidMetrics {
     volume: f64,
     surface_area: Option<f64>,
     bbox: Bounds3,
@@ -1206,7 +1207,8 @@ impl SolidMetrics {
         })
     }
 
-    fn reply(self, handle: Handle) -> Value {
+    /// The `query.metrics` answer for the solid `handle`.
+    pub fn reply(self, handle: Handle) -> Value {
         json!({
             "status": "ok",
             "handle": handle.hex(),
@@ -1239,14 +1241,59 @@ fn cached_metrics(s: &Session, recipe: &Recipe) -> Option<SolidMetrics> {
     s.solid_metrics.iter().find_map(|(cached, metrics)| (cached == recipe).then_some(*metrics))
 }
 
-fn remember_metrics(s: &mut Session, recipe: Recipe, metrics: SolidMetrics) {
-    // Limit both the number of entries and the number of features in each cached recipe.
-    if recipe.features.len() <= 16 && !recipe.features.iter().any(|f| matches!(f.op, FeatureOp::Extrusion { .. })) {
-        if s.solid_metrics.len() == 8 {
-            s.solid_metrics.remove(0);
-        }
-        s.solid_metrics.push((recipe, metrics));
+/// Most metrics kept, and most recipe features and profile points over all of them.
+const MAX_CACHED_METRICS: usize = 512;
+const MAX_CACHED_WEIGHT: usize = 200_000;
+
+fn recipe_weight(recipe: &Recipe) -> usize {
+    recipe
+        .features
+        .iter()
+        .map(|f| match &f.op {
+            FeatureOp::Extrusion { profile, .. } => 1 + profile.len(),
+            _ => 1,
+        })
+        .sum()
+}
+
+/// Keep what was measured of a recipe, however large: the larger it is, the longer measuring it
+/// again takes. The oldest go first.
+pub fn remember_metrics(s: &mut Session, recipe: Recipe, metrics: SolidMetrics) {
+    let weight = recipe_weight(&recipe);
+    if weight > MAX_CACHED_WEIGHT || cached_metrics(s, &recipe).is_some() {
+        return;
     }
+    let mut total: usize = weight + s.solid_metrics.iter().map(|(r, _)| recipe_weight(r)).sum::<usize>();
+    let mut drop = 0;
+    for (old, _) in &s.solid_metrics {
+        if total <= MAX_CACHED_WEIGHT && s.solid_metrics.len() - drop < MAX_CACHED_METRICS {
+            break;
+        }
+        total = total.saturating_sub(recipe_weight(old));
+        drop += 1;
+    }
+    s.solid_metrics.drain(..drop);
+    s.solid_metrics.push((recipe, metrics));
+}
+
+/// A `query.metrics` that needs the kernel: what to measure.
+pub struct PendingMetrics {
+    pub handle: Handle,
+    pub recipe: Recipe,
+}
+
+/// The measurement `id` with `p` would have to make, for a caller that runs it apart with
+/// [`calculate_metrics`] and stores it with [`remember_metrics`]. `None` for other commands and
+/// when the answer is at hand.
+pub fn pending_metrics(s: &Session, id: &str, p: &Value) -> Result<Option<PendingMetrics>> {
+    if !s.programmatic_command(id).is_ok_and(|spec| spec.id == "query.metrics") {
+        return Ok(None);
+    }
+    let (handle, recipe) = metrics_input(s, p)?;
+    if primitive_metrics(recipe).is_some() || cached_metrics(s, recipe).is_some() {
+        return Ok(None);
+    }
+    Ok(Some(PendingMetrics { handle, recipe: recipe.clone() }))
 }
 
 /// Recognize a primitive followed only by supported analytical transforms. A compound recipe keeps
@@ -1283,7 +1330,8 @@ fn primitive_metrics(recipe: &Recipe) -> Option<SolidMetrics> {
     })
 }
 
-fn calculate_metrics(recipe: &Recipe) -> Result<SolidMetrics> {
+/// Evaluate a recipe and measure the result.
+pub fn calculate_metrics(recipe: &Recipe) -> Result<SolidMetrics> {
     let evaluated = kernel::evaluate(recipe).map_err(|e| bad("query.metrics", format!("failed to evaluate solid: {e}")))?;
     // Prefer the kernel's exact B-rep properties (OCCT path) over
     // tessellation-derived values.
@@ -1979,8 +2027,7 @@ impl EvaluatedPlan {
 pub type SolidWork = Box<dyn FnOnce() -> Result<SolidCommit> + Send>;
 pub type SolidCommit = Box<dyn FnOnce(&mut Session) -> Result<Value> + Send>;
 
-/// Return background work for the expensive programmatic solid commands. Cached inquiries
-/// are cheap enough to go through the ordinary dispatch path.
+/// Return background work for the boolean commands. `query.metrics` has [`pending_metrics`].
 pub fn background_work(s: &Session, id: &str, p: &Value) -> Result<Option<SolidWork>> {
     // An unknown or disabled command is reported by the ordinary dispatch.
     let Ok(spec) = s.programmatic_command(id) else { return Ok(None) };
@@ -1991,7 +2038,7 @@ pub fn background_work(s: &Session, id: &str, p: &Value) -> Result<Option<SolidW
             // Regions, or operands the command itself will refuse.
             None => return Ok(None),
         },
-        "solid.union" | "solid.subtract" | "solid.intersect" | "query.metrics" => None,
+        "solid.union" | "solid.subtract" | "solid.intersect" => None,
         _ => return Ok(None),
     };
     let state = s.state()?;
@@ -2015,23 +2062,6 @@ pub fn background_work(s: &Session, id: &str, p: &Value) -> Result<Option<SolidW
                 check_context(s)?;
                 let spec = s.programmatic_command(cmd)?;
                 s.execute_command(spec, |s| evaluated.apply(s))
-            }))
-        })
-    } else if cmd == "query.metrics" {
-        let (handle, recipe) = metrics_input(s, p)?;
-        if primitive_metrics(recipe).is_some() || cached_metrics(s, recipe).is_some() {
-            return Ok(None);
-        }
-        let recipe = recipe.clone();
-        Box::new(move || {
-            let metrics = calculate_metrics(&recipe)?;
-            Ok(Box::new(move |s| {
-                check_context(s)?;
-                let spec = s.programmatic_command(cmd)?;
-                s.execute_command(spec, |s| {
-                    remember_metrics(s, recipe, metrics);
-                    Ok(metrics.reply(handle))
-                })
             }))
         })
     } else {

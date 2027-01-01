@@ -418,6 +418,8 @@ pub struct CadApp {
     control_rx: Option<(Receiver<ControlRequest>, control::ControlWake)>,
     #[cfg(not(target_arch = "wasm32"))]
     control_solid: Option<control::SolidJob>,
+    #[cfg(not(target_arch = "wasm32"))]
+    metrics_jobs: Vec<control::MetricsJob>,
     pending_shots: Vec<(u64, Option<String>, std::sync::mpsc::Sender<Value>, f64)>,
     queued_shots: Vec<(u64, f64, u32)>,
     shot_token: u64,
@@ -484,6 +486,8 @@ impl CadApp {
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
             control_solid: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            metrics_jobs: Vec::new(),
             pending_shots: Vec::new(),
             queued_shots: Vec::new(),
             shot_token: 0,

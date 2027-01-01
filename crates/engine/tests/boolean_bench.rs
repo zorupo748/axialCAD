@@ -89,3 +89,21 @@ fn one_tool_is_subtracted_from_every_target() {
         assert!((volume(&mut s, &handle) - 500.0).abs() < 1e-6);
     }
 }
+
+/// The union itself measured its result: asking for it must not evaluate it all again.
+#[test]
+fn metrics_of_a_large_boolean_are_kept_with_it() {
+    let mut s = Session::new();
+    let mut bars = Vec::new();
+    for i in 0..6 {
+        let at = 10 * i;
+        for params in [json!({"origin": [0, at, 0], "size": [60, 6, 6]}), json!({"origin": [at, 0, 0], "size": [6, 60, 6]})] {
+            bars.push(s.execute("solid.box", &params).unwrap()["handle"].clone());
+        }
+    }
+    let result = s.execute("union", &json!({"handles": bars})).unwrap();
+    let query = json!({"handle": result["handle"]});
+    assert!(cadcraft_engine::cmd::solids::pending_metrics(&s, "query.metrics", &query).unwrap().is_none(), "the result was thrown away");
+    let expected = 12.0 * 60.0 * 36.0 - 36.0 * 216.0;
+    assert!((volume(&mut s, &result["handle"]) - expected).abs() < 1e-6);
+}

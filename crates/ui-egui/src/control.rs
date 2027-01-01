@@ -142,6 +142,47 @@ pub(crate) struct SolidJob {
     started: std::time::Instant,
 }
 
+/// Measurements that may run at once, apart from the one boolean.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_METRICS_JOBS: usize = 4;
+
+/// A `query.metrics` being calculated. Asking again for the same solid waits for this one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct MetricsJob {
+    recipe: cadcraft_engine::doc::Recipe,
+    result: Receiver<cadcraft_engine::Result<cadcraft_engine::cmd::solids::SolidMetrics>>,
+    waiting: Vec<(cadcraft_engine::doc::Handle, Sender<ControlResponse>)>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    started: std::time::Instant,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_metrics(app: &mut CadApp, wake: &ControlWake, pending: cadcraft_engine::cmd::solids::PendingMetrics, reply: Sender<ControlResponse>) {
+    let cadcraft_engine::cmd::solids::PendingMetrics { handle, recipe } = pending;
+    if let Some(job) = app.metrics_jobs.iter_mut().find(|job| job.recipe == recipe) {
+        job.waiting.push((handle, reply));
+        return;
+    }
+    if app.metrics_jobs.len() >= MAX_METRICS_JOBS {
+        send_solid_reply(app, &reply, Err(format!("busy: {MAX_METRICS_JOBS} measurements are already running")));
+        return;
+    }
+    let (tx, result) = std::sync::mpsc::channel();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (kernel_cancel, wake, measured) = (Arc::clone(&cancel), Arc::clone(wake), recipe.clone());
+    let spawned = std::thread::Builder::new().name("cadcraft-metrics".into()).spawn(move || {
+        let work = || cadcraft_engine::brep::kernel::isolated(kernel_cancel, || cadcraft_engine::cmd::solids::calculate_metrics(&measured));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+            .unwrap_or_else(|_| Err(cadcraft_engine::EngineError::Internal("query.metrics".into(), "solid calculation panicked".into())));
+        let _ = tx.send(result);
+        wake();
+    });
+    match spawned {
+        Ok(_) => app.metrics_jobs.push(MetricsJob { recipe, result, waiting: vec![(handle, reply)], cancel, started: std::time::Instant::now() }),
+        Err(error) => send_solid_reply(app, &reply, Err(error.to_string())),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn start_solid(app: &mut CadApp, wake: &ControlWake, req: &ControlRequest) -> bool {
     if !matches!(req.method.as_str(), "engine.execute" | "command") {
@@ -151,6 +192,17 @@ pub(crate) fn start_solid(app: &mut CadApp, wake: &ControlWake, req: &ControlReq
         return false;
     };
     let params = req.params.get("params").unwrap_or(&Value::Null);
+    match cadcraft_engine::cmd::solids::pending_metrics(&app.session, command, params) {
+        Ok(Some(pending)) => {
+            start_metrics(app, wake, pending, req.reply.clone());
+            return true;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            send_solid_reply(app, &req.reply, Err(error.to_string()));
+            return true;
+        }
+    }
     let work = match cadcraft_engine::cmd::solids::background_work(&app.session, command, params) {
         Ok(Some(work)) => work,
         Ok(None) => return false,
@@ -208,6 +260,12 @@ impl CadApp {
 
     /// Stop the running calculation and discard whatever it returns.
     pub(crate) fn cancel_solid(&mut self) {
+        for mut job in std::mem::take(&mut self.metrics_jobs) {
+            job.cancel.store(true, Ordering::Release);
+            for (_, reply) in job.waiting.drain(..) {
+                send_solid_reply(self, &reply, Err("cancelled in the window".into()));
+            }
+        }
         let Some(mut job) = self.control_solid.take() else { return };
         if !job.cancelled {
             job.cancelled = true;
@@ -222,10 +280,11 @@ impl CadApp {
 
     /// The progress box of a running calculation, with its Cancel button.
     pub(crate) fn show_solid_progress(&mut self, ctx: &egui::Context) {
-        let Some(job) = self.control_solid.as_ref().filter(|job| !job.cancelled) else { return };
-        let seconds = job.started.elapsed().as_secs();
+        let boolean = self.control_solid.as_ref().filter(|job| !job.cancelled).map(|job| job.started);
+        let Some(started) = boolean.into_iter().chain(self.metrics_jobs.iter().map(|job| job.started)).min() else { return };
+        let seconds = started.elapsed().as_secs();
         // A short calculation needs no box.
-        if job.started.elapsed() < Duration::from_millis(400) {
+        if started.elapsed() < Duration::from_millis(400) {
             ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
@@ -248,7 +307,29 @@ impl CadApp {
         }
     }
 
+    /// Store and send the measurements that have finished.
+    fn finish_metrics(&mut self) {
+        for mut job in std::mem::take(&mut self.metrics_jobs) {
+            let result = match job.result.try_recv() {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("solid calculation stopped without a result".into()),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.metrics_jobs.push(job);
+                    continue;
+                }
+            };
+            // Kept whether or not anyone still waits: the next one to ask gets it at once.
+            if let Ok(metrics) = &result {
+                cadcraft_engine::cmd::solids::remember_metrics(&mut self.session, job.recipe.clone(), *metrics);
+            }
+            for (handle, reply) in job.waiting.drain(..) {
+                send_solid_reply(self, &reply, result.clone().map(|metrics| metrics.reply(handle)));
+            }
+        }
+    }
+
     pub(crate) fn finish_solid(&mut self, cancel_desktop: bool) {
+        self.finish_metrics();
         if cancel_desktop && self.control_solid.as_ref().is_some_and(|job| job.reply.is_none()) {
             self.cancel_solid();
         }
@@ -958,6 +1039,51 @@ mod tests {
         }
         assert!(app.control_solid.is_none(), "the helper was stopped");
         assert_eq!(app.session.doc().unwrap().entity_count(), 201);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn measurements_run_apart_are_shared_and_kept() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let wake: ControlWake = Arc::new(|| {});
+        // Two compound solids whose measurements are not at hand: moving changes their recipes.
+        let solids: Vec<Value> = [0, 200]
+            .map(|x| {
+                let a = app.run("solid.box", json!({"origin": [x, 0, 0], "size": [20, 6, 6]})).unwrap()["handle"].clone();
+                let b = app.run("solid.box", json!({"origin": [x + 6, -6, 0], "size": [6, 20, 6]})).unwrap()["handle"].clone();
+                let joined = app.run("union", json!({"handles": [a, b]})).unwrap()["handle"].clone();
+                app.run("solid.translate", json!({"handle": joined, "delta": [0, 50, 0]})).unwrap();
+                joined
+            })
+            .to_vec();
+        let ask = |app: &mut CadApp, solid: &Value| {
+            let (req, pending) = ControlRequest::new("engine.execute", json!({"command": "query.metrics", "params": {"handle": solid}}));
+            assert!(req.begin());
+            assert!(start_solid(app, &wake, &req));
+            pending
+        };
+        let first = ask(&mut app, &solids[0]);
+        let again = ask(&mut app, &solids[0]);
+        let other = ask(&mut app, &solids[1]);
+        assert_eq!(app.metrics_jobs.len(), 2, "the repeated question waits for the first");
+        assert!(app.control_solid.is_none(), "measuring does not make writes busy");
+        app.run("circle", json!({"center": [0, 0], "radius": 1})).unwrap();
+        // Nobody waits for this one any more; it is kept all the same.
+        drop(other);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !app.metrics_jobs.is_empty() && std::time::Instant::now() < deadline {
+            app.finish_solid(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for pending in [first, again] {
+            let reply = pending.wait(Duration::from_secs(1));
+            assert!((reply["result"]["volume"].as_f64().unwrap() - (1440.0 - 216.0)).abs() < 1e-6, "{reply}");
+        }
+        for solid in &solids {
+            let params = json!({"handle": solid});
+            assert!(cadcraft_engine::cmd::solids::pending_metrics(&app.session, "query.metrics", &params).unwrap().is_none());
+        }
     }
 
     #[test]
