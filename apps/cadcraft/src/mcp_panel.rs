@@ -19,6 +19,8 @@ const SETTINGS: &str = "axialcad-native-mcp";
 const DEFAULT_PORT: u16 = 7978;
 const DEFAULT_EXPORT_FOLDER: &str = "axialCAD-export";
 const MAX_STL_NAME_ATTEMPTS: u64 = 100_000;
+/// How often a name taken just before the write is replaced by the next one.
+const MAX_STL_NAME_RACES: u32 = 16;
 /// Long enough for a stopped OAuth bridge to exit and free its port.
 /// Most writes whose outcome is remembered; as many as operation ids are accepted.
 const MAX_OUTCOMES: usize = 4096;
@@ -1833,7 +1835,7 @@ fn validate_safe_stl_path(params: &Value, export_directory: &Mutex<ExportDirecto
         return Err("STL export filename is invalid".into());
     }
     match std::fs::symlink_metadata(output) {
-        Ok(_) => return Err("STL export refuses to overwrite an existing file".into()),
+        Ok(_) => return Err(format!("STL export refuses to overwrite: {}", cadcraft_engine::FILE_EXISTS)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("Cannot inspect the STL export destination".into()),
     }
@@ -1907,29 +1909,35 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
                 Ok(directory) => directory,
                 Err(error) => return invalid(error.as_str()),
             };
-            let output = match available_stl_path(&directory, name) {
-                Ok(output) => output,
-                Err(error) => return invalid(error.as_str()),
-            };
-            let output_path = output.to_string_lossy().into_owned();
-            let params = json!({
-                "handles":handles,
-                "path":output_path.clone(),
-                "unit":"mm",
-                "save_units":false,
-                "tolerance_mm":tolerance
-            });
             let mut call_backend = backend.clone();
             call_backend.stl_export_lock_held = true;
             call_backend.operation = args.get("operationId").and_then(Value::as_str).map(str::to_owned);
-            return Some(match call_backend.call("engine.execute", json!({"command":"export.stl","params":params})) {
-                Ok(mut result) => {
-                    if let Some(object) = result.as_object_mut() {
-                        object.insert("path".into(), json!(output_path));
+            // Something outside axialCAD can take the name between choosing and writing it: the
+            // write refuses, and the next free name is tried.
+            let mut taken = 0;
+            return Some(loop {
+                let output = match available_stl_path(&directory, name) {
+                    Ok(output) => output,
+                    Err(error) => return invalid(error.as_str()),
+                };
+                let output_path = output.to_string_lossy().into_owned();
+                let params = json!({
+                    "handles":handles,
+                    "path":output_path.clone(),
+                    "unit":"mm",
+                    "save_units":false,
+                    "tolerance_mm":tolerance
+                });
+                match call_backend.call("engine.execute", json!({"command":"export.stl","params":params})) {
+                    Ok(mut result) => {
+                        if let Some(object) = result.as_object_mut() {
+                            object.insert("path".into(), json!(output_path));
+                        }
+                        break tool_reply(message["id"].clone(), result, false);
                     }
-                    tool_reply(message["id"].clone(), result, false)
+                    Err(error) if error.contains(cadcraft_engine::FILE_EXISTS) && taken < MAX_STL_NAME_RACES => taken += 1,
+                    Err(error) => break tool_reply(message["id"].clone(), json!({"error":error}), true),
                 }
-                Err(error) => tool_reply(message["id"].clone(), json!({"error":error}), true),
             });
         }
         if let Some(pack) = pack_for_tool(tool) {
@@ -2541,6 +2549,36 @@ mod tests {
         assert!(selected.join("part-4.stl").is_dir());
         #[cfg(unix)]
         assert!(std::fs::symlink_metadata(selected.join("part-5.stl")).unwrap().file_type().is_symlink());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stl_tool_takes_the_next_name_when_one_appears_before_the_write() {
+        let root = export_test_root("name-race");
+        let selected = root.join("selected");
+        std::fs::create_dir_all(&selected).unwrap();
+        let state = ExportDirectory { selected: Some(selected.clone()), default: Some(root.join("default")) };
+        let (tx, rx) = mpsc::sync_channel(4);
+        let backend = stl_backend(tx, true, state);
+        let worker = std::thread::spawn(move || {
+            for taken in [true, false] {
+                let request = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                assert!(request.begin());
+                let output = PathBuf::from(request.params["params"]["path"].as_str().unwrap());
+                if taken {
+                    std::fs::write(&output, b"theirs").unwrap();
+                    let error = format!("{}: {}", output.display(), cadcraft_engine::FILE_EXISTS);
+                    request.reply.send(json!({"ok":false,"error":error})).unwrap();
+                } else {
+                    std::fs::write(&output, b"ours").unwrap();
+                    request.reply.send(json!({"ok":true,"result":{"status":"ok"}})).unwrap();
+                }
+            }
+        });
+        let response = dispatch(&backend, &Mutex::new(HashSet::new()), stl_request_named("name-race-operation", "part")).unwrap();
+        worker.join().unwrap();
+        assert_eq!(response["result"]["structuredContent"]["path"], json!(selected.join("part-2.stl").to_string_lossy()));
+        assert_eq!(std::fs::read(selected.join("part.stl")).unwrap(), b"theirs");
         std::fs::remove_dir_all(root).unwrap();
     }
 

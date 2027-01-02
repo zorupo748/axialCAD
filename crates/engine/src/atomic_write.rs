@@ -63,22 +63,49 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// The bytes are written and synced in a fresh sibling temporary file. A hard link then publishes
 /// that complete file at `path`; unlike `rename`, linking fails rather than replacing an existing
 /// file or following a destination symlink. The temporary link is removed afterwards.
+///
+/// FAT32 and exFAT (USB sticks, SD cards) and some network and sandbox folders have no hard links.
+/// There `path` itself is created exclusively and filled, and removed again if that fails.
+/// Either way an existing `path` is reported as [`io::ErrorKind::AlreadyExists`].
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let (mut file, tmp) = create_temp(&dir, None)?;
-    let write = (|| {
+    write_new_with(path, bytes, |from, to| std::fs::hard_link(from, to))
+}
+
+fn write_new_with(path: &Path, bytes: &[u8], link: impl FnOnce(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    let fill = |file: &mut File| {
         file.write_all(bytes)?;
         file.flush()?;
         file.sync_all()
-    })();
-    if let Err(e) = write {
+    };
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let (mut file, tmp) = create_temp(&dir, None)?;
+    if let Err(e) = fill(&mut file) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
     drop(file);
-    let result = std::fs::hard_link(&tmp, path);
+    let linked = link(&tmp, path);
     let _ = std::fs::remove_file(&tmp);
-    result
+    match linked {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+            // The error for "no hard links here" differs between systems and file systems
+            // (EPERM, EOPNOTSUPP, ERROR_INVALID_FUNCTION…), so any other one takes this path:
+            // a folder that really can't be written makes the create fail with its own reason.
+            create_and_fill(path, fill)
+        }
+        other => other,
+    }
+}
+
+/// Create `path`, which must not exist, and fill it; a failed fill leaves no file behind.
+fn create_and_fill(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let mut file = create_exclusive(path, None)?;
+    let filled = fill(&mut file);
+    drop(file);
+    if filled.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    filled
 }
 
 /// Create a fresh, exclusively-owned temporary file inside `dir`, returning its handle and path.
@@ -181,6 +208,34 @@ mod tests {
         let fresh = dir.join("fresh.bin");
         write_new(&fresh, b"new bytes").unwrap();
         assert_eq!(std::fs::read(&fresh).unwrap(), b"new bytes");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What `linkat` answers on FAT32 and exFAT.
+    fn no_hard_links(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    #[test]
+    fn write_new_works_where_there_are_no_hard_links() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-aw-nolink-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("part.stl");
+        write_new_with(&dest, b"solid", no_hard_links).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"solid");
+        let again = write_new_with(&dest, b"other", no_hard_links).unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"solid");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file left");
+
+        // A write that fails half way leaves no truncated part.
+        let broken = dir.join("broken.stl");
+        let full = create_and_fill(&broken, |file| {
+            file.write_all(b"half")?;
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        });
+        assert_eq!(full.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert!(!broken.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

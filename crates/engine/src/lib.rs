@@ -45,6 +45,10 @@ use cadcraft_geom::{Bounds2, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Part of the error of a create-only export whose destination exists: the caller may try
+/// another name.
+pub const FILE_EXISTS: &str = "the file already exists";
+
 pub use cadcraft_brep as brep;
 pub use cadcraft_doc as doc;
 pub use cadcraft_geom as geom;

@@ -91,7 +91,10 @@ pub(super) fn write_file(cmd: &str, path: &str, bytes: &[u8]) -> Result<()> {
 pub(super) fn write_file_new(cmd: &str, path: &str, bytes: &[u8]) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::atomic_write::write_new(std::path::Path::new(path), bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))
+        crate::atomic_write::write_new(std::path::Path::new(path), bytes).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => bad(cmd, format!("{path}: {}", crate::FILE_EXISTS)),
+            _ => bad(cmd, format!("{path}: {e}")),
+        })
     }
     #[cfg(target_arch = "wasm32")]
     {
