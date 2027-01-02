@@ -538,6 +538,11 @@ const METHODS: &[(&str, &str, &str)] = &[
         "Drawing summary and objects (handle, type, layer, color, bbox), paged.",
     ),
     ("ui.inspect", "", "UI state, canvas rect, view, cursor and snap, performance, keyboard focus."),
+    (
+        "ui.cameraBench",
+        "{motion: orbit|pan|zoom, frames?}",
+        "Move the camera one step per frame and time it; the report is in ui.inspect perf.cameraBench.",
+    ),
     ("ui.elements", "{label?, role?, focused?}", "Observed visible controls with their egui id, rectangle, state and focus."),
     ("ui.menu.list", "", "The menu tree."),
     ("ui.menu.invoke", "{command}", "Invoke a menu item like a click (interactive)."),
@@ -609,8 +614,21 @@ pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
         "session": app.session.summary(),
         "kernel": cadcraft_engine::brep::kernel::backend_status(),
         "closePrompt": app.close_prompt(),
-        "perf": {"frameMs": app.frame_ms, "buildMs": app.canvas.build_ms, "drawMs": app.canvas.draw_ms, "meshMs": app.canvas.mesh_ms, "building": app.canvas.building(), "renderer": if app.canvas.gpu.is_some() { "gpu" } else { "cpu" }, "prims": app.canvas.list.as_ref().map(|l| l.prims.len())},
+        "perf": perf_json(app),
     })
+}
+
+fn perf_json(app: &CadApp) -> Value {
+    let mut perf = app.perf.inspect();
+    let (adapter, backend) = app.canvas.adapter.as_ref().map_or((None, None), |(a, b)| (Some(a), Some(b)));
+    let now = json!({"frameMs": app.frame_ms, "buildMs": app.canvas.build_ms, "drawMs": app.canvas.draw_ms, "meshMs": app.canvas.mesh_ms, "building": app.canvas.building(), "renderer": if app.canvas.gpu.is_some() { "gpu" } else { "cpu" }, "prims": app.canvas.list.as_ref().map(|l| l.prims.len()),
+        "adapter": adapter, "backend": backend,
+        "triangles": app.canvas.mesh3d_counts.0, "lines": app.canvas.mesh3d_counts.1, "solids": app.canvas.mesh3d_counts.2,
+        "meshRebuilds": app.canvas.mesh3d_rebuilds});
+    if let (Some(all), Value::Object(now)) = (perf.as_object_mut(), now) {
+        all.extend(now);
+    }
+    perf
 }
 
 fn key_from(name: &str) -> Option<egui::Key> {
@@ -725,6 +743,14 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         "engine.commands" => ok(all_commands(app)),
         "drawing.inspect" | "document.inspect" => wrap(app.session.execute("drawing.inspect", p).map_err(|e| e.to_string())),
         "ui.inspect" => ok(inspect(app, ctx)),
+        "ui.cameraBench" => {
+            let Some(motion) = s("motion").and_then(crate::perf::Motion::parse) else { return err("motion must be orbit, pan or zoom") };
+            let frames = f("frames").unwrap_or(360.0).clamp(2.0, 3600.0) as u32;
+            let camera = app.session.camera();
+            app.perf.start(motion, frames, camera, app.canvas.mesh3d_rebuilds);
+            ctx.request_repaint();
+            ok(Value::Null)
+        }
         "ui.elements" => ok(elements(ctx, p)),
         "ui.focus" => {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

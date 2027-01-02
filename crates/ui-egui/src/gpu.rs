@@ -15,6 +15,10 @@
 //! Infinite lines (xline/ray) and all overlays stay egui shapes (see `canvas.rs`), and the
 //! canvas falls back to the CPU path when no wgpu render state was handed to the app.
 
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+
+use crate::now_ms;
+use crate::perf::GpuStats;
 use std::sync::{Arc, Mutex};
 
 use cadcraft_color::Rgb;
@@ -57,6 +61,7 @@ pub type Mesh3dSlot = Arc<Mutex<Option<Mesh3dData>>>;
 pub struct Mesh3dData {
     pub tris: Vec<u8>,
     pub lines: Vec<u8>,
+    pub solids: u32,
     uploaded: Option<Uploaded3d>,
 }
 
@@ -66,6 +71,11 @@ struct Uploaded3d {
 }
 
 impl Mesh3dData {
+    /// Triangles, line segments and solids.
+    pub fn counts(&self) -> (u64, u64, u64) {
+        ((self.tris.len() / (3 * VERTEX3D_SIZE)) as u64, (self.lines.len() / (2 * VERTEX3D_SIZE)) as u64, u64::from(self.solids))
+    }
+
     pub fn upload_now(&mut self, device: &wgpu::Device) {
         let usage = wgpu::BufferUsages::VERTEX;
         self.uploaded = Some(Uploaded3d {
@@ -449,6 +459,7 @@ struct Resources {
     mesh3d_lines: Vec<Batch>,
     hover3d_key: Option<u64>,
     hover3d_lines: Vec<Batch>,
+    timer: Option<GpuTimer>,
 }
 
 struct ClipPipelines {
@@ -827,6 +838,7 @@ impl Resources {
             mesh3d_lines: Vec::new(),
             hover3d_key: None,
             hover3d_lines: Vec::new(),
+            timer: GpuTimer::new(device),
         }
     }
 }
@@ -1029,6 +1041,88 @@ pub struct Hover3d {
     pub width: f32,
 }
 
+/// GPU time of the 3D pass: a timestamp before and after its draws, read back one or more frames
+/// later. Only on adapters that can write timestamps inside a render pass.
+struct GpuTimer {
+    queries: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+    /// The frame whose pass holds the queries (one pair per frame), and whether they are unread.
+    frame: AtomicU64,
+    written: AtomicBool,
+    copied_at: u64,
+}
+
+const TIMER_IDLE: u8 = 0;
+const TIMER_COPIED: u8 = 1;
+const TIMER_MAPPING: u8 = 2;
+const TIMER_MAPPED: u8 = 3;
+
+impl GpuTimer {
+    fn new(device: &wgpu::Device) -> Option<Self> {
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES) {
+            return None;
+        }
+        let buffer = |label, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false });
+        Some(Self {
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("cad_3d_time"), ty: wgpu::QueryType::Timestamp, count: 2 }),
+            resolve: buffer("cad_3d_time_resolve", wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer("cad_3d_time_read", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+            state: Arc::new(AtomicU8::new(TIMER_IDLE)),
+            frame: AtomicU64::new(u64::MAX),
+            written: AtomicBool::new(false),
+            copied_at: 0,
+        })
+    }
+
+    /// Advance the read-back; called from `prepare`, before this frame's pass.
+    fn poll(&mut self, frame: u64, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, stats: &GpuStats) {
+        match self.state.load(Ordering::Acquire) {
+            TIMER_IDLE if self.written.swap(false, Ordering::AcqRel) => {
+                encoder.resolve_query_set(&self.queries, 0..2, &self.resolve, 0);
+                encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, 16);
+                self.copied_at = frame;
+                self.state.store(TIMER_COPIED, Ordering::Release);
+            }
+            // Mapping must wait until the copy has been submitted: a later frame.
+            TIMER_COPIED if frame > self.copied_at => {
+                self.state.store(TIMER_MAPPING, Ordering::Release);
+                let state = self.state.clone();
+                self.read.slice(..).map_async(wgpu::MapMode::Read, move |done| {
+                    state.store(if done.is_ok() { TIMER_MAPPED } else { TIMER_IDLE }, Ordering::Release);
+                });
+            }
+            TIMER_MAPPED => {
+                if let Ok(data) = self.read.slice(..).get_mapped_range() {
+                    let at = |i: usize| data.get(i * 8..i * 8 + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
+                    if let (Some(start), Some(end)) = (at(0), at(1)) {
+                        let ns = end.saturating_sub(start) as f64 * f64::from(queue.get_timestamp_period());
+                        stats.set_gpu((ns / 1e3) as u64);
+                    }
+                }
+                self.read.unmap();
+                self.state.store(TIMER_IDLE, Ordering::Release);
+            }
+            _ => {}
+        }
+    }
+
+    /// Write the first (`end` false) or second timestamp, for the first 3D view of the frame.
+    fn mark(&self, frame: u64, pass: &mut wgpu::RenderPass<'static>) -> bool {
+        if self.state.load(Ordering::Acquire) != TIMER_IDLE || self.frame.swap(frame, Ordering::AcqRel) == frame {
+            return false;
+        }
+        pass.write_timestamp(&self.queries, 0);
+        true
+    }
+
+    fn finish(&self, pass: &mut wgpu::RenderPass<'static>) {
+        pass.write_timestamp(&self.queries, 1);
+        self.written.store(true, Ordering::Release);
+    }
+}
+
 pub struct Spatial3dCallback {
     pub key: u64,
     pub slot: Mesh3dSlot,
@@ -1042,6 +1136,9 @@ pub struct Spatial3dCallback {
     /// Half the visible depth, in drawing units.
     pub depth_range: f32,
     pub hover: Option<Hover3d>,
+    pub stats: Arc<GpuStats>,
+    /// The frame this is drawn in.
+    pub frame: u64,
 }
 
 impl egui_wgpu::CallbackTrait for Spatial3dCallback {
@@ -1050,15 +1147,21 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(res) = resources.get_mut::<Resources>() else { return Vec::new() };
+        let started = now_ms();
+        if let Some(timer) = &mut res.timer {
+            timer.poll(self.frame, queue, encoder, &self.stats);
+        }
         if res.mesh3d_key != Some(self.key) {
             let pending = self.slot.lock().ok().and_then(|mut s| s.take());
             if let Some(mut m) = pending {
                 if m.uploaded.is_none() {
+                    let upload = now_ms();
                     m.upload_now(device);
+                    self.stats.add_upload(now_ms() - upload);
                 }
                 if let Some(u) = m.uploaded {
                     res.mesh3d_tris = u.tris;
@@ -1090,6 +1193,7 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
                 v_depth.iter().chain(&v_right).chain(&v_up).chain(&v_view).chain(&v_screen).chain(&v_offset).flat_map(|v| v.to_le_bytes()).collect();
             queue.write_buffer(uniform, 0, &bytes);
         }
+        self.stats.add_prepare(now_ms() - started);
         Vec::new()
     }
 
@@ -1105,6 +1209,7 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
         let Some(bg3d) = &shared.bind_group3d else { return };
         pass.set_viewport(0.0, 0.0, sw as f32, sh as f32, 0.0, 1.0);
         pass.set_bind_group(0, bg3d, &[]);
+        let timed = shared.timer.as_ref().filter(|timer| timer.mark(self.frame, pass));
 
         // 1. Draw 3D filled faces with depth bias and depth write
         if let Some(tri_pipe) = &shared.tri3d_pipeline
@@ -1143,6 +1248,9 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
                     pass.draw(0..b.count, 0..line_copies(hover.width * info.pixels_per_point));
                 }
             }
+        }
+        if let Some(timer) = timed {
+            timer.finish(pass);
         }
     }
 }

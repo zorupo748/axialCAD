@@ -266,6 +266,12 @@ pub struct CanvasState {
     spatial3d_slot: crate::gpu::Mesh3dSlot,
     spatial3d_job: Option<MeshJob>,
     spatial3d_origin: Vec3,
+    /// Times the 3D mesh was built, and its triangles, lines and solids.
+    pub mesh3d_rebuilds: u64,
+    pub mesh3d_counts: (u64, u64, u64),
+    pub gpu_stats: std::sync::Arc<crate::perf::GpuStats>,
+    /// The graphics adapter's name and backend.
+    pub adapter: Option<(String, String)>,
     /// Edges of the hovered solid, hidden by the mesh like its own edges (see [`build_hover_mesh`]).
     hover3d_key: Option<u64>,
     hover3d_slot: crate::gpu::Mesh3dSlot,
@@ -1975,6 +1981,7 @@ impl SolidPaint {
         if s.faces.is_empty() {
             return;
         }
+        m.solids += 1;
         let show_faces = matches!(mode, Visual3dMode::Conceptual | Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
         let show_edges =
             matches!(mode, Visual3dMode::Wireframe | Visual3dMode::Conceptual | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
@@ -2313,6 +2320,7 @@ fn spawn_mesh(
             return false;
         }
         c.spatial3d_job = Some(MeshJob { key, origin, mesh: rx });
+        c.mesh3d_rebuilds += 1;
         true
     }
     #[cfg(target_arch = "wasm32")]
@@ -2328,6 +2336,7 @@ fn deliver_mesh(c: &mut CanvasState) {
     match job.mesh.try_recv() {
         Err(std::sync::mpsc::TryRecvError::Empty) => return,
         Ok(mesh) => {
+            c.mesh3d_counts = mesh.counts();
             if let Ok(mut slot) = c.spatial3d_slot.lock() {
                 *slot = Some(mesh);
             }
@@ -2407,6 +2416,8 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     if c.spatial3d_key != Some(key) && c.spatial3d_job.is_none() && !spawn_mesh(c, session, painter.ctx(), key, (origin, view_dir, mode, mesh_hover))
     {
         let mesh = build_3d_mesh(session, origin, view_dir, mode, mesh_hover);
+        c.mesh3d_rebuilds += 1;
+        c.mesh3d_counts = mesh.counts();
         if let Ok(mut slot) = c.spatial3d_slot.lock() {
             *slot = Some(mesh);
         }
@@ -2465,6 +2476,8 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
                 center: [center.x, center.y],
                 offset: [offset.x as f32, offset.y as f32, offset.z as f32],
                 depth_range: half_depth as f32,
+                stats: c.gpu_stats.clone(),
+                frame: painter.ctx().cumulative_pass_nr(),
                 hover: hover_key.map(|key| crate::gpu::Hover3d { key, slot: c.hover3d_slot.clone(), width: look.width }),
             },
         ));

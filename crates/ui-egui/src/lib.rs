@@ -48,6 +48,7 @@ pub mod opening;
 pub mod options;
 pub mod palettes;
 pub mod parametric;
+pub mod perf;
 pub mod plotstyles;
 pub mod quick;
 pub mod render3d;
@@ -441,6 +442,8 @@ pub struct CadApp {
     /// The interface scale last handed to egui (`None` until the first frame).
     shown_interface_scale: Option<f32>,
     pub frame_ms: f64,
+    /// Real frame intervals and GPU figures (`ui_inspect.perf`).
+    pub perf: perf::Perf,
     pub quit_requested: bool,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
@@ -504,6 +507,7 @@ impl CadApp {
             shown_animations: None,
             shown_interface_scale: None,
             frame_ms: 0.0,
+            perf: Default::default(),
             quit_requested: false,
             quit_confirmed: false,
             closing: None,
@@ -535,6 +539,8 @@ impl CadApp {
     pub fn set_wgpu(&mut self, rs: &egui_wgpu::RenderState, stencil: Option<egui_wgpu::wgpu::TextureFormat>) {
         self.canvas.gpu = Some(gpu::install(rs, &self.gpu_faults, stencil));
         self.canvas.gpu_device = Some(rs.device.clone());
+        let info = rs.adapter.get_info();
+        self.canvas.adapter = Some((info.name, format!("{:?}", info.backend)));
     }
 
     pub fn with_control(mut self, rx: Receiver<ControlRequest>, wake: control::ControlWake) -> Self {
@@ -1340,7 +1346,13 @@ impl CadApp {
     /// Lay out the whole window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.painted.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.perf.frame(&self.canvas.gpu_stats, self.frame_ms);
+        if let Some(camera) = self.perf.next_camera(self.canvas.mesh3d_rebuilds) {
+            self.session.set_camera(camera);
+            ui.ctx().request_repaint();
+        }
         i18n::with_language(self.language(), || self.draw(ui));
+        self.perf.set_continuous(ui.ctx().has_requested_repaint());
     }
 
     /// Open a native file/folder dialog without blocking the UI event loop when `services.pick_async` is set.

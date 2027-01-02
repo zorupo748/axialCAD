@@ -574,6 +574,9 @@ fn main() -> eframe::Result {
         let base = std::sync::Arc::clone(&create.device_descriptor);
         create.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut d = base(adapter);
+            // GPU time of the 3D pass for `ui_inspect.perf`, where the adapter can measure it.
+            d.required_features |=
+                adapter.features() & (eframe::wgpu::Features::TIMESTAMP_QUERY | eframe::wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
             d.required_limits.max_buffer_size = d.required_limits.max_buffer_size.max(adapter.limits().max_buffer_size);
             d
         });
