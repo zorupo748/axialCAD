@@ -339,20 +339,55 @@ pub(crate) fn point3_req(cmd: &str, p: &Value, key: &str) -> Result<Vec3> {
 pub(crate) fn points3_param(p: &Value, key: &str) -> Option<Vec<Vec3>> {
     p.get(key)?.as_array()?.iter().map(point3_value).collect()
 }
+const MAX_MISSING_HANDLES: usize = 10;
+
+/// Refuse explicit handles that name no object of the drawing (model or paper space). An object
+/// inside a block definition is not a target: commands would skip it and report success. Only the
+/// first ten missing handles are named; the count covers the complete input.
+pub(crate) fn ensure_handles_exist(s: &Session, hs: impl IntoIterator<Item = Handle>) -> Result<()> {
+    let d = s.doc()?;
+    let mut missing = Vec::new();
+    let mut missing_count = 0usize;
+    for h in hs {
+        if d.entity(h).is_some() {
+            continue;
+        }
+        missing_count = missing_count.saturating_add(1);
+        if missing.len() < MAX_MISSING_HANDLES {
+            missing.push(h);
+        }
+    }
+    if missing_count == 0 {
+        return Ok(());
+    }
+    let listed = missing.iter().map(|h| h.hex()).collect::<Vec<_>>().join(", ");
+    let more = missing_count.saturating_sub(missing.len());
+    let suffix = if more > 0 { format!(" (and {more} more)") } else { String::new() };
+    Err(EngineError::Other(format!("No such object handle(s): {listed}{suffix}. Nothing was changed.")))
+}
+
 /// Handles from `handles` (hex strings or numbers), `handle`, or else the current selection. A
 /// `handle`/`handles` that can't be read is an error, never a silent fall back to the selection.
+/// Explicit handles are also checked for existence; the selection fallback is deliberately not
+/// revalidated, so stale selections keep their existing behaviour.
 pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<Handle>> {
     let handle = |v: &Value| v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle));
     let not_handle = |key: &str, v: &Value| EngineError::Other(format!("`{key}`: {v} is not an object handle (a hex string such as \"1A2\")"));
-    match p.get("handles") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(a)) => return a.iter().map(|v| handle(v).ok_or_else(|| not_handle("handles", v))).collect(),
+    let (out, explicit) = match p.get("handles") {
+        None | Some(Value::Null) => match p.get("handle") {
+            None | Some(Value::Null) => (s.selection(), false),
+            Some(v) => (vec![handle(v).ok_or_else(|| not_handle("handle", v))?], true),
+        },
+        Some(Value::Array(a)) => {
+            let parsed = a.iter().map(|v| handle(v).ok_or_else(|| not_handle("handles", v))).collect::<Result<Vec<_>>>()?;
+            (parsed, true)
+        }
         Some(v) => return Err(EngineError::Other(format!("`handles` must be an array of object handles, got {v}"))),
+    };
+    if explicit {
+        ensure_handles_exist(s, out.iter().copied())?;
     }
-    match p.get("handle") {
-        None | Some(Value::Null) => Ok(s.selection()),
-        Some(v) => Ok(vec![handle(v).ok_or_else(|| not_handle("handle", v))?]),
-    }
+    Ok(out)
 }
 pub(crate) fn ok() -> Result<Value> {
     Ok(Value::Null)

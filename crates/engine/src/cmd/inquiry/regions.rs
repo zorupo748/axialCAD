@@ -185,8 +185,11 @@ fn fold_solids(s: &mut Session, solids: &[Handle], op: Op) -> Result<Value> {
 /// regions, and for what the command refuses with its own message.
 pub(crate) fn solid_operands(s: &Session, id: &str, p: &Value) -> Result<Option<(BooleanKind, Vec<Handle>, Vec<Handle>)>> {
     if id == "subtract" {
-        let (from_reg, from) = classify_operands(s, &handles(p, "from")?)?;
-        let (rem_reg, remove) = classify_operands(s, &handles(p, "remove")?)?;
+        let from_handles = handles(p, "from")?;
+        let remove_handles = handles(p, "remove")?;
+        ensure_handles_exist(s, from_handles.iter().chain(remove_handles.iter()).copied())?;
+        let (from_reg, from) = classify_operands(s, &from_handles)?;
+        let (rem_reg, remove) = classify_operands(s, &remove_handles)?;
         let solids = from_reg.is_empty() && rem_reg.is_empty() && !from.is_empty() && !remove.is_empty();
         return Ok(solids.then_some((BooleanKind::Difference, from, remove)));
     }
@@ -281,6 +284,7 @@ fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value
 
 fn run_subtract(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, remove) = (handles(p, "from")?, handles(p, "remove")?);
+    ensure_handles_exist(s, from.iter().chain(remove.iter()).copied())?;
     subtract(s, &from, &remove)
 }
 

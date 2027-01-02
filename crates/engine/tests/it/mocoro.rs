@@ -243,8 +243,11 @@ fn options_on_objects_that_are_gone_record_nothing() {
     let l = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
     s.execute("erase", &json!({"handles": [l]})).unwrap();
     let undo = undo_len(&s);
-    let r = s.execute("mocoro", &json!({"handles": [l], "base": [0, 0], "ops": [{"move": [1, 0]}, {"copy": [0, 1]}, {"rotate": 90}]})).unwrap();
-    assert_eq!(r["handles"].as_array().map(Vec::len), Some(0), "{r}");
+    let err = s
+        .execute("mocoro", &json!({"handles": [l], "base": [0, 0], "ops": [{"move": [1, 0]}, {"copy": [0, 1]}, {"rotate": 90}]}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("No such object handle"), "{err}");
     assert!(lines(&s).is_empty());
     assert_eq!(undo_len(&s), undo, "no empty undo step");
 }

@@ -29,6 +29,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 ### Corregido
 
 - La exportación STL sin sobrescribir funciona en memorias USB y tarjetas SD (FAT32, exFAT) y en carpetas sin enlaces duros; por MCP, si el nombre elegido aparece antes de escribir, se usa el siguiente.
+- Los comandos rechazan handles inexistentes indicando cuáles faltan, y las matrices no asociativas devuelven los handles de las copias creadas (con rango o lista truncada cuando procede).
 - En dibujos con miles de sólidos, la malla 3D y el modelo del ViewCube se construyen en segundo plano: se acaban los tirones de un segundo tras editar u orbitar.
 - `ui.render` de una ventana (o con `fit: false`) sombrea los sólidos en vez de dibujar sus cajas.
 - Una captura sin fotograma (ventana oculta o pantalla bloqueada) se rechaza en unos 2,5 s en vez de agotar el tiempo del cliente.

@@ -36,13 +36,13 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("arrayrect", "Rectangular Array", run_arrayrect)
             .menu(&["Modify", "Array", "Rectangular Array"])
             .params(
-                "{handles?, rows, cols, rowSpacing, colSpacing, levels? (1), levelSpacing?, rowElevation?, axisAngle? (degrees), base? ([x, y], default the objects' centre), associative?: bool (default ARRAYASSOCIATIVITY, on)} → {handle (the array, when associative), created (copies)}",
+                "{handles?, rows, cols, rowSpacing, colSpacing, levels? (1), levelSpacing?, rowElevation?, axisAngle? (degrees), base? ([x, y], default the objects' centre), associative?: bool (default ARRAYASSOCIATIVITY, on)} → {handle (the array, when associative), created (copies), handles (new handles when non-associative, at most 200), handleRange (first/last when more than 200 consecutive new handles), truncated (true when the handle list is capped)}",
             )
             .interactive(|_| Ok(Box::new(RectM::default()))),
         CommandSpec::new("arraypolar", "Polar Array", run_arraypolar)
             .menu(&["Modify", "Array", "Polar Array"])
             .params(
-                "{handles?, center, count, angle? (degrees, default 360), rotate?: bool, rows? (1), rowSpacing?, rowElevation?, levels? (1), levelSpacing?, base? ([x, y], default the first object's centre), associative?: bool (default ARRAYASSOCIATIVITY, on)} → {handle (the array, when associative), created (copies)}",
+                "{handles?, center, count, angle? (degrees, default 360), rotate?: bool, rows? (1), rowSpacing?, rowElevation?, levels? (1), levelSpacing?, base? ([x, y], default the first object's centre), associative?: bool (default ARRAYASSOCIATIVITY, on)} → {handle (the array, when associative), created (copies), handles (new handles when non-associative, at most 200), handleRange (first/last when more than 200 consecutive new handles), truncated (true when the handle list is capped)}",
             )
             .interactive(|_| Ok(Box::new(PolarM::default()))),
     ]
@@ -157,16 +157,44 @@ pub(crate) fn make_assoc(s: &mut Session, objs: &[Handle], base: Vec2, mut p: Ar
     }))
 }
 
+const MAX_ARRAY_HANDLES: usize = 200;
+
+/// The result of separate copies: their count and a bounded description of their new handles.
+fn nonassociative_result(made: &[Handle]) -> Value {
+    let mut out = json!({ "created": made.len() });
+    if let Some(o) = out.as_object_mut() {
+        if made.len() <= MAX_ARRAY_HANDLES {
+            o.insert("handles".into(), json!(made.iter().map(|h| h.hex()).collect::<Vec<_>>()));
+        } else {
+            let consecutive = made.windows(2).all(|w| {
+                let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else {
+                    return false;
+                };
+                a.0.checked_add(1) == Some(b.0)
+            });
+            if consecutive {
+                if let (Some(first), Some(last)) = (made.first(), made.last()) {
+                    o.insert("handleRange".into(), json!({ "first": first.hex(), "last": last.hex() }));
+                }
+            } else {
+                o.insert("handles".into(), json!(made.iter().take(MAX_ARRAY_HANDLES).map(|h| h.hex()).collect::<Vec<_>>()));
+                o.insert("truncated".into(), json!(true));
+            }
+        }
+    }
+    out
+}
+
 /// Create the array: associative (one block reference) or separate copies. Returns the JSON
-/// result: the array's handle when associative, and the number of copies the array adds.
+/// result: the array's handle when associative, or the copies' count and new handles otherwise.
 fn create(s: &mut Session, objs: &[Handle], base: Vec2, p: ArrayParams, assoc: bool) -> Result<Value> {
     let copies = p.item_count().saturating_sub(1).saturating_mul(objs.len() as u64);
     if assoc {
         let h = make_assoc(s, objs, base, p)?;
         return Ok(json!({ "handle": h.hex(), "created": copies, "associative": true }));
     }
-    let n = copy_all(s, objs, item_places(&p, base).into_iter())?;
-    Ok(json!({ "created": n }))
+    let made = copy_all(s, objs, item_places(&p, base).into_iter())?;
+    Ok(nonassociative_result(&made))
 }
 
 /// EXPLODE of an associative array: every item becomes the objects of its block (the source
@@ -251,16 +279,16 @@ fn max_count(s: &Session, others: u64, objs: usize) -> u64 {
     (s.settings.maxarray / others.max(1).saturating_mul(objs.max(1) as u64)).max(1)
 }
 
-fn copy_all(s: &mut Session, hs: &[Handle], places: impl Iterator<Item = (Mat3, f64)>) -> Result<usize> {
-    let mut n = 0;
+fn copy_all(s: &mut Session, hs: &[Handle], places: impl Iterator<Item = (Mat3, f64)>) -> Result<Vec<Handle>> {
+    let mut out = Vec::new();
     for (m, dz) in places {
         let made = transform_entities(s, hs, &m, true)?;
+        out.extend(made.iter().copied());
         if dz != 0.0 {
             translate_entities_3d(s, &made, Vec3::new(0.0, 0.0, dz), false)?;
         }
-        n += made.len();
     }
-    Ok(n)
+    Ok(out)
 }
 
 /// The objects transformed by each matrix, for the preview.
