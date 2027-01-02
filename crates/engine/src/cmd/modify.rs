@@ -2318,12 +2318,15 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
             }
             let blk = d.block(&ins.block)?;
             let m = ins.transform(blk.base.xy());
+            // The block transform is a plan one: the reference's height is added.
+            let lift = Vec3::new(0.0, 0.0, ins.insert.z - ins.scale.z * blk.base.z);
             Some(
                 blk.entities
                     .iter()
                     .map(|be| {
                         let mut ne = (**be).clone();
                         ne.transform(&m);
+                        ne.kind.translate_3d(lift, ne.common.extrusion);
                         if ne.common.layer == "0" {
                             ne.common.layer = e.common.layer.clone();
                         }

@@ -27,7 +27,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
-- Los niveles, la separación entre niveles y la elevación por fila de `ARRAYRECT` y `ARRAYPOLAR` apilan en Z también en las matrices no asociativas, y `EXPLODE` de una matriz asociativa conserva esas alturas.
+- Los niveles, la separación entre niveles y la elevación por fila de `ARRAYRECT` y `ARRAYPOLAR` apilan en Z también en las matrices no asociativas, y `EXPLODE` de una matriz asociativa o de un bloque conserva su altura.
 - Una resta, unión o intersección con muchos sólidos ya no bloquea la ventana: se calcula en segundo plano, en una sola operación, con indicador y botón para cancelar (200 taladros pasan de minutos a unos 3 s).
 - Con un comando abierto en la ventana, un `undo` ya no revierte de golpe todo lo hecho después de abrirlo.
 - MCP: `operation_status` dice cómo acabó una operación que superó el tiempo de espera.

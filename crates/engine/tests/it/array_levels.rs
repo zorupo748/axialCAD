@@ -101,3 +101,15 @@ fn an_exploded_array_keeps_the_height_it_was_moved_to() {
     s.execute("explode", &json!({"handles": [r["handle"]]})).unwrap();
     close(&bottoms(&s), &[100.0, 120.0]);
 }
+
+/// EXPLODE of an ordinary block reference keeps its height as well.
+#[test]
+fn an_exploded_block_keeps_its_height() {
+    let mut s = Session::new();
+    let h = prism(&mut s);
+    s.execute("block", &json!({"name": "P", "base": [0, 0], "handles": [h]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "P", "at": [50, 0]})).unwrap();
+    s.execute("move", &json!({"handles": [r["handle"]], "delta": [0, 0, 40]})).unwrap();
+    s.execute("explode", &json!({"handles": [r["handle"]]})).unwrap();
+    assert!(bottoms(&s).contains(&40.0), "{:?}", bottoms(&s));
+}
