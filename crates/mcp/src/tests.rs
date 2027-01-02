@@ -144,12 +144,18 @@ fn query_entities_selection_filter_is_discoverable_and_forwarded() {
     tool(&mut s, "execute", json!({"command": "circle", "params": {"center": [10, 0], "radius": 2}}));
     assert_eq!(tool(&mut s, "query_entities", json!({"selected": true}))["count"], 0);
     tool(&mut s, "execute", json!({"command": "select", "params": {"window": [[-3, -3], [3, 3]]}}));
-    let before = tool(&mut s, "inspect_drawing", json!({}));
+    // The kernel's status is not part of the drawing: it says "busy" while another test uses it.
+    let drawing = |s: &mut Server| {
+        let mut seen = tool(s, "inspect_drawing", json!({}));
+        seen.as_object_mut().unwrap().remove("kernel");
+        seen
+    };
+    let before = drawing(&mut s);
     let selected = tool(&mut s, "query_entities", json!({"selected": true, "type": "Circle", "geometry": true}));
     assert_eq!(selected["count"], 1);
     assert_eq!(selected["entities"][0]["geometry"]["center"]["x"], 0.0);
     assert_eq!(tool(&mut s, "query_entities", json!({"selected": false}))["count"], 2);
-    assert_eq!(tool(&mut s, "inspect_drawing", json!({})), before);
+    assert_eq!(drawing(&mut s), before);
 }
 
 /// `count` is every match while `returned` is the page; a window matches geometry, not bounding boxes.
