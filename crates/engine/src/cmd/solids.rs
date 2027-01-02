@@ -80,6 +80,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("as stlout; writes a 3MF package (millimetres, one object per solid), the format to prefer for 3D printing")
             .interactive(|_| Ok(Box::new(StlOutM::new(print3d::Format::ThreeMf))))
             .noundo(),
+        CommandSpec::new("printcheck", "Check for 3D Printing", run_printcheck)
+            .params("{handles?: [string] (all solids by default), unit?: string|i64, printer?: {width, depth, height, nozzle?, name?}|null} — exact checks: closed meshes, volume, solids that touch or overlap, size against the printer, unlikely units; findings with severity blocks|warning")
+            .noundo(),
+        CommandSpec::new("printer", "3D Printer", run_printer).params("{name?, width, depth, height, nozzle?} (mm) | {clear: true} | {} to report it").enabled(super::always).noundo(),
         CommandSpec::new("export.3mf", "Export 3MF", run_export_3mf)
             .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64, quality?: draft|normal|fine, mode?: together|merge|separate (required when solids touch or overlap), drop_to_bed?: bool (true), dry_run?: bool, no_overwrite?: bool} — CLI: path required; desktop MCP: use the export_3mf tool instead (path is confined to the active default or configured export folder)")
             .noundo(),
@@ -1592,6 +1596,58 @@ fn run_print_command(s: &mut Session, p: &Value, format: print3d::Format, cmd: &
     Ok(out)
 }
 
+/// The unit a check reads the drawing in: the one asked for, else the drawing's; `None` when
+/// neither says.
+fn check_unit(doc: &Drawing, p: &Value, cmd: &'static str) -> Result<Option<InsUnitInfo>> {
+    let asked = p.get("unit").is_some_and(|u| !u.is_null());
+    if !asked && crate::units::insunits_info(doc.header.i64("INSUNITS", 0)).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(resolve_stl_unit(doc, p, cmd)?.info))
+}
+
+/// The printer the parameters name, else the user's; `"printer": null` checks without one.
+fn check_printer(s: &Session, p: &Value, cmd: &'static str) -> Result<Option<print3d::Printer>> {
+    match p.get("printer") {
+        None => Ok(s.settings.printer.clone()),
+        Some(Value::Null) => Ok(None),
+        Some(v) => print3d::Printer::from_json(v).map(Some).map_err(|e| bad(cmd, e)),
+    }
+}
+
+/// The work of a check: run it anywhere; setting the flag ends it with an error.
+pub type CheckWork = Box<dyn FnOnce(&AtomicBool) -> Result<Value> + Send>;
+
+/// Prepare `printcheck` with `params`, so that a window can run it on another thread.
+pub fn check_work(s: &Session, params: &Value) -> Result<CheckWork> {
+    const CMD: &str = "printcheck";
+    let all = params.get("handles").is_none_or(Value::is_null);
+    let (handles, skipped) = collect_stl_handles(s, params, CMD, all)?;
+    let unit = check_unit(s.doc()?, params, CMD)?;
+    let printer = check_printer(s, params, CMD)?;
+    let doc = std::sync::Arc::clone(&s.state()?.doc);
+    Ok(Box::new(move |cancel| {
+        let mut report = print3d::check(&doc, &handles, unit, printer.as_ref(), cancel, CMD)?;
+        if let Some(m) = report.as_object_mut() {
+            m.insert("skipped_non_solids".into(), json!(skipped));
+        }
+        Ok(report)
+    }))
+}
+
+fn run_printcheck(s: &mut Session, p: &Value) -> Result<Value> {
+    check_work(s, p)?(&NEVER)
+}
+
+fn run_printer(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("clear").and_then(Value::as_bool) == Some(true) {
+        s.settings.printer = None;
+    } else if p.as_object().is_some_and(|o| !o.is_empty()) {
+        s.settings.printer = Some(print3d::Printer::from_json(p).map_err(|e| bad("printer", e))?);
+    }
+    Ok(json!({ "printer": s.settings.printer }))
+}
+
 /// For exports run on the command's own thread, which nothing interrupts.
 static NEVER: AtomicBool = AtomicBool::new(false);
 
@@ -1606,6 +1662,23 @@ pub struct PrintPreview {
 }
 
 impl PrintPreview {
+    /// Save a single file as `stem` in `dir`, numbered rather than replacing one there.
+    pub fn write_new(&self, dir: &std::path::Path, stem: &str) -> Result<String> {
+        const CMD: &str = "export for 3D printing";
+        let (_, bytes) = self.files.first().filter(|_| !self.separate || self.files.len() == 1).ok_or_else(|| bad(CMD, "nothing to write"))?;
+        let mut last = bad(CMD, "could not name the file");
+        for n in 1..=MAX_PIECE_NAMES {
+            let again = if n == 1 { String::new() } else { format!("-{n}") };
+            let file = dir.join(format!("{stem}{again}.{}", self.extension)).to_string_lossy().into_owned();
+            match super::exchange::write_file_new(CMD, &file, bytes) {
+                Ok(()) => return Ok(file),
+                Err(e) if e.to_string().contains(crate::FILE_EXISTS) => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
     /// Save the files next to (or as) `path`; returns the paths written. Separate pieces never
     /// replace a file; a single one does, as the save dialog that chose it asked.
     pub fn write(&self, path: &str) -> Result<Vec<String>> {

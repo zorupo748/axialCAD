@@ -641,3 +641,176 @@ fn weld(mesh: &TriangleMesh, origin: [f64; 3]) -> Option<Welded> {
     }
     (!triangles.is_empty() && edges.values().all(|&n| n == 0)).then_some((vertices, triangles))
 }
+
+/// Below this, in millimetres, a whole model is more likely drawn in the wrong units than meant.
+const SUSPICIOUSLY_SMALL_MM: f64 = 5.0;
+/// Above this, likewise.
+const SUSPICIOUSLY_LARGE_MM: f64 = 2000.0;
+/// Findings of one kind listed in a reply; the counts cover all of them.
+const MAX_FINDINGS: usize = 100;
+/// The longest printer name kept.
+const MAX_PRINTER_NAME: usize = 80;
+/// No printer is larger than this, in millimetres.
+const MAX_PRINTER_MM: f64 = 1e5;
+
+/// The user's printer: the room it prints in and its nozzle, in millimetres.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Printer {
+    #[serde(default)]
+    pub name: String,
+    pub width: f64,
+    pub depth: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub nozzle: Option<f64>,
+}
+
+impl Printer {
+    /// `{name?, width, depth, height, nozzle?}`, refused unless the sizes are usable.
+    pub fn from_json(v: &Value) -> std::result::Result<Printer, String> {
+        let mm = |key: &str, x: Option<&Value>| {
+            x.and_then(Value::as_f64)
+                .filter(|n| n.is_finite() && *n > 0.0 && *n <= MAX_PRINTER_MM)
+                .ok_or_else(|| format!("printer `{key}` must be a number of millimetres above 0"))
+        };
+        let nozzle = v.get("nozzle").filter(|n| !n.is_null()).map(|n| mm("nozzle", Some(n))).transpose()?;
+        let name = v.get("name").and_then(Value::as_str).unwrap_or_default().trim().chars().take(MAX_PRINTER_NAME).collect();
+        Ok(Printer { name, width: mm("width", v.get("width"))?, depth: mm("depth", v.get("depth"))?, height: mm("height", v.get("height"))?, nozzle })
+    }
+
+    /// Whether a box of `size` fits, turned a quarter round if need be.
+    fn holds(&self, size: [f64; 3]) -> bool {
+        let [x, y, z] = size;
+        // A hair over, as a part drawn to the exact size of the bed.
+        let fits = |a: f64, b: f64| a <= b + 1e-6;
+        fits(z, self.height) && (fits(x, self.width) && fits(y, self.depth) || fits(y, self.width) && fits(x, self.depth))
+    }
+}
+
+/// Why one solid can't be printed, or its box in millimetres.
+fn examine(doc: &Drawing, h: Handle, unit: InsUnitInfo) -> std::result::Result<(EvaluatedSolid, [Vec3; 2]), (&'static str, String)> {
+    let recipe = match doc.entity(h).map(|e| &e.kind) {
+        Some(EntityKind::Solid3d(s)) => &s.recipe,
+        _ => return Err(("invalid_solid", "is not a 3D solid".into())),
+    };
+    let solid = kernel::evaluate(recipe).map_err(|e| ("invalid_solid", format!("is not a valid solid: {e}")))?;
+    let quality = Quality::Normal;
+    let mesh = solid
+        .mesh_with(quality.linear_mm() / unit.mm_per_unit, quality.angle())
+        .and_then(|m| m.scaled(unit.mm_per_unit))
+        .map_err(|e| ("open_mesh", format!("can't be turned into triangles: {e}")))?;
+    mesh.validate_for_stl(MERGE_TOL_MM).map_err(|e| ("open_mesh", format!("is not closed and facing outwards: {e}")))?;
+    let volume = mesh.signed_volume();
+    if !(volume.is_finite() && volume > 1e-9) {
+        return Err(("no_volume", "has no volume".into()));
+    }
+    let mut low = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut high = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for v in &mesh.positions {
+        low = Vec3::new(low.x.min(v.x), low.y.min(v.y), low.z.min(v.z));
+        high = Vec3::new(high.x.max(v.x), high.y.max(v.y), high.z.max(v.z));
+    }
+    Ok((solid, [low, high]))
+}
+
+fn size_of(low: Vec3, high: Vec3) -> [f64; 3] {
+    [high.x - low.x, high.y - low.y, high.z - low.z]
+}
+
+fn millimetres(size: [f64; 3]) -> String {
+    size.map(|v| format!("{v:.1}")).join(" × ")
+}
+
+/// Check the solids `handles` name for printing: only what can be known exactly (closed meshes,
+/// volume, solids that touch or overlap, size against the printer, unlikely units). `unit` is
+/// `None` for a drawing without units, which is read as millimetres.
+pub(super) fn check(
+    doc: &Drawing,
+    handles: &[Handle],
+    unit: Option<InsUnitInfo>,
+    printer: Option<&Printer>,
+    cancel: &AtomicBool,
+    cmd: &'static str,
+) -> Result<Value> {
+    let mut findings: Vec<Value> = Vec::new();
+    let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    let mut blocks = false;
+    let mut add = |severity: &str, code: &'static str, handles: &[Handle], message: String, size: Option<[f64; 3]>| {
+        blocks |= severity == "blocks";
+        let n = counts.entry(code).or_default();
+        *n += 1;
+        if *n <= MAX_FINDINGS {
+            let handles: Vec<String> = handles.iter().map(|h| h.hex()).collect();
+            findings.push(json!({ "severity": severity, "code": code, "handles": handles, "message": message, "size_mm": size }));
+        }
+    };
+    if unit.is_none() {
+        add("warning", "no_units", &[], "The drawing has no units: 1 unit is read as 1 mm.".into(), None);
+    }
+    let unit = match unit {
+        Some(unit) => unit,
+        None => crate::units::insunits_info(4).ok_or_else(|| bad(cmd, "millimetres are not a unit"))?,
+    };
+    let mut good = Vec::new();
+    let mut whole: Option<[Vec3; 2]> = None;
+    for &h in handles {
+        stop_if(cancel, cmd)?;
+        match examine(doc, h, unit) {
+            Err((code, why)) => add("blocks", code, &[h], format!("Solid {} {why}.", h.hex()), None),
+            Ok((solid, [low, high])) => {
+                let size = size_of(low, high);
+                if let Some(printer) = printer.filter(|p| !p.holds(size)) {
+                    let room = millimetres([printer.width, printer.depth, printer.height]);
+                    add(
+                        "warning",
+                        "too_big",
+                        &[h],
+                        format!("Solid {} is {} mm, larger than the printer ({room} mm).", h.hex(), millimetres(size)),
+                        Some(size),
+                    );
+                }
+                let [a, b] = whole.get_or_insert([low, high]);
+                *a = Vec3::new(a.x.min(low.x), a.y.min(low.y), a.z.min(low.z));
+                *b = Vec3::new(b.x.max(high.x), b.y.max(high.y), b.z.max(high.z));
+                good.push((h, solid));
+            }
+        }
+    }
+    let gap = TOUCH_GAP_MM / unit.mm_per_unit;
+    for (i, (a, first)) in good.iter().enumerate() {
+        stop_if(cancel, cmd)?;
+        for (b, second) in good.iter().skip(i.saturating_add(1)) {
+            let (code, verb) = match kernel::contact(first, second, gap) {
+                Ok(Contact::Apart) => continue,
+                Ok(Contact::Overlapping) => ("overlap", "overlap"),
+                Ok(_) => ("touch", "touch"),
+                Err(e) => return Err(bad(cmd, format!("could not compare solids {} and {}: {e}", a.hex(), b.hex()))),
+            };
+            add("warning", code, &[*a, *b], format!("Solids {} and {} {verb}.", a.hex(), b.hex()), None);
+        }
+    }
+    let size = whole.map(|[low, high]| size_of(low, high));
+    if let Some(size) = size {
+        let largest = size.into_iter().fold(0.0, f64::max);
+        if largest < SUSPICIOUSLY_SMALL_MM || largest > SUSPICIOUSLY_LARGE_MM {
+            add("warning", "suspicious_size", &[], format!("The model is {} mm. Check the drawing units.", millimetres(size)), Some(size));
+        } else if let Some(printer) = printer.filter(|p| !p.holds(size) && good.len() > 1) {
+            let room = millimetres([printer.width, printer.depth, printer.height]);
+            add(
+                "warning",
+                "all_too_big",
+                &[],
+                format!("All together the solids are {} mm, larger than the printer ({room} mm).", millimetres(size)),
+                Some(size),
+            );
+        }
+    }
+    Ok(json!({
+        "blocks": blocks,
+        "findings": findings,
+        "counts": counts,
+        "solids_count": handles.len(),
+        "size_mm": size,
+        "printer": printer,
+    }))
+}

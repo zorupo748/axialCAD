@@ -269,3 +269,121 @@ fn separate_writes_one_file_each_and_never_over_another() {
     assert!(!dir.join("part.stl").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The findings of a check as `(severity, code, handles)`.
+fn findings(report: &Value) -> Vec<(String, String, Vec<String>)> {
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (text(&f["severity"]), text(&f["code"]), f["handles"].as_array().unwrap().iter().map(text).collect()))
+        .collect()
+}
+
+#[test]
+fn a_good_solid_passes_the_check_without_a_printer() {
+    let mut s = session();
+    cube(&mut s, [0.0; 3], 20.0);
+    let r = s.execute("printcheck", &json!({})).unwrap();
+    assert!(findings(&r).is_empty(), "{r}");
+    assert_eq!(r["blocks"], false);
+    assert!(near(&r["size_mm"][0], 20.0), "{r}");
+}
+
+#[test]
+fn the_check_names_solids_that_touch_or_overlap() {
+    let mut s = session();
+    let a = cube(&mut s, [0.0; 3], 20.0);
+    let b = cube(&mut s, [20.0, 0.0, 0.0], 20.0);
+    let c = cube(&mut s, [30.0, 0.0, 0.0], 20.0);
+    let r = s.execute("printcheck", &json!({})).unwrap();
+    let found = findings(&r);
+    assert!(found.contains(&("warning".into(), "touch".into(), vec![a, b.clone()])), "{r}");
+    assert!(found.contains(&("warning".into(), "overlap".into(), vec![b, c])), "{r}");
+    assert_eq!(r["blocks"], false);
+}
+
+#[test]
+fn the_check_compares_each_part_and_the_whole_with_the_printer() {
+    let mut s = session();
+    let bed = json!({"width": 100, "depth": 50, "height": 60});
+    // Fits only turned a quarter round.
+    let turned = s.execute("solid.box", &json!({"size": [40, 90, 10]})).unwrap();
+    let turned = turned["handle"].as_str().unwrap().to_string();
+    let r = s.execute("printcheck", &json!({"handles": [turned], "printer": bed})).unwrap();
+    assert!(findings(&r).is_empty(), "{r}");
+
+    let tall = cube(&mut s, [500.0, 0.0, 0.0], 70.0);
+    let r = s.execute("printcheck", &json!({"handles": [tall], "printer": bed})).unwrap();
+    assert_eq!(findings(&r), vec![("warning".to_string(), "too_big".to_string(), vec![tall.clone()])], "{r}");
+
+    let (a, b) = (cube(&mut s, [0.0, 0.0, 100.0], 30.0), cube(&mut s, [200.0, 0.0, 100.0], 30.0));
+    let r = s.execute("printcheck", &json!({"handles": [a, b], "printer": bed})).unwrap();
+    assert_eq!(findings(&r), vec![("warning".to_string(), "all_too_big".to_string(), vec![])], "{r}");
+}
+
+#[test]
+fn the_check_doubts_missing_units_and_unlikely_sizes() {
+    let mut s = session();
+    let small = cube(&mut s, [0.0; 3], 2.0);
+    let r = s.execute("printcheck", &json!({"handles": [small]})).unwrap();
+    assert_eq!(findings(&r)[0].1, "suspicious_size", "{r}");
+    s.execute("setvar", &json!({"name": "INSUNITS", "value": 6})).unwrap();
+    let large = cube(&mut s, [10.0, 0.0, 0.0], 20.0);
+    let r = s.execute("printcheck", &json!({"handles": [large]})).unwrap();
+    assert_eq!(findings(&r)[0].1, "suspicious_size", "{r}");
+    assert!(near(&r["size_mm"][0], 20_000.0), "{r}");
+    s.execute("setvar", &json!({"name": "INSUNITS", "value": 0})).unwrap();
+    let r = s.execute("printcheck", &json!({"handles": [large]})).unwrap();
+    assert_eq!(findings(&r)[0].1, "no_units", "{r}");
+    assert!(near(&r["size_mm"][0], 20.0), "{r}");
+}
+
+#[test]
+fn the_printer_is_kept_and_bad_sizes_are_refused() {
+    let mut s = session();
+    let r = s.execute("printer", &json!({"name": "shop", "width": 220, "depth": 220, "height": 250, "nozzle": 0.4})).unwrap();
+    assert_eq!(r["printer"]["height"], 250.0);
+    for bad in [json!({"width": -1, "depth": 1, "height": 1}), json!({"width": "big"}), json!({"width": 1e300, "depth": 1, "height": 1})] {
+        assert!(s.execute("printer", &bad).is_err(), "{bad}");
+        assert!(s.execute("printcheck", &json!({"printer": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.execute("printer", &json!({})).unwrap()["printer"]["width"], 220.0);
+    let cube = cube(&mut s, [0.0; 3], 240.0);
+    let r = s.execute("printcheck", &json!({})).unwrap();
+    assert_eq!(findings(&r), vec![("warning".to_string(), "too_big".to_string(), vec![cube])], "{r}");
+    assert!(findings(&s.execute("printcheck", &json!({"printer": null})).unwrap()).is_empty());
+    assert!(s.execute("printer", &json!({"clear": true})).unwrap()["printer"].is_null());
+}
+
+#[test]
+fn checking_changes_nothing() {
+    let mut s = session();
+    cube(&mut s, [0.0; 3], 20.0);
+    let revision = s.state().unwrap().revision;
+    s.execute("printcheck", &json!({})).unwrap();
+    s.execute("printer", &json!({"width": 200, "depth": 200, "height": 200})).unwrap();
+    assert_eq!(s.state().unwrap().revision, revision);
+}
+
+#[test]
+fn a_broken_solid_blocks_printing_and_the_rest_is_still_checked() {
+    use cadcraft_engine::doc::{EntityKind, Handle, Recipe};
+    let mut s = session();
+    let (good, broken) = (cube(&mut s, [0.0; 3], 20.0), cube(&mut s, [50.0, 0.0, 0.0], 20.0));
+    let handle = Handle(u64::from_str_radix(&broken, 16).unwrap());
+    // As a damaged file could leave it: a solid with no recipe that can be built.
+    let space = cadcraft_engine::doc::Space::Model;
+    let doc = std::sync::Arc::make_mut(&mut s.state_mut().unwrap().doc);
+    let changed = doc.space_mut(&space).unwrap().modify(handle, |e| {
+        if let EntityKind::Solid3d(solid) = &mut e.kind {
+            solid.recipe = Recipe::new();
+        }
+    });
+    assert!(changed);
+    let r = s.execute("printcheck", &json!({})).unwrap();
+    assert_eq!(r["blocks"], true, "{r}");
+    assert_eq!(findings(&r), vec![("blocks".to_string(), "invalid_solid".to_string(), vec![broken])], "{r}");
+    assert!(near(&r["size_mm"][0], 20.0), "{good}: {r}");
+}

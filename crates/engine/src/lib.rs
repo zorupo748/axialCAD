@@ -438,6 +438,8 @@ pub struct Settings {
     pub gridmajor: u32,
     /// ZOOMFACTOR: how far one mouse wheel step zooms (3..=100).
     pub zoomfactor: u32,
+    /// The user's 3D printer, for the size checks before printing (PRINTER).
+    pub printer: Option<cmd::Printer>,
     /// MEASUREINIT: the units of a new drawing made without a template (NEW, QNEW and the first
     /// drawing at startup): `false` (0, the default) imperial, `true` (1) metric.
     pub measureinit: bool,
@@ -580,6 +582,7 @@ impl Default for Settings {
             gridunit: Vec2::new(0.5, 0.5),
             gridmajor: 5,
             zoomfactor: 60,
+            printer: None,
             measureinit: true,
             view_layer_snapshot: true,
             dynmode: true,

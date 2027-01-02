@@ -35,6 +35,7 @@ pub mod plotters;
 mod props;
 mod reply;
 pub use draw2::breakline::BreaklineOptions;
+pub use print3d::Printer;
 pub use props::MatchProps;
 pub(crate) use props::set_current_color_value;
 mod qselect;
