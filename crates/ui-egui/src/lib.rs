@@ -420,7 +420,9 @@ pub struct CadApp {
     control_solid: Option<control::SolidJob>,
     #[cfg(not(target_arch = "wasm32"))]
     metrics_jobs: Vec<control::MetricsJob>,
-    pending_shots: Vec<(u64, Option<String>, std::sync::mpsc::Sender<Value>, f64)>,
+    pending_shots: Vec<(u64, Option<String>, control::ShotReply, f64)>,
+    /// Passes that drew the window, for the screenshot deadline.
+    painted: std::sync::Arc<std::sync::atomic::AtomicU64>,
     queued_shots: Vec<(u64, f64, u32)>,
     shot_token: u64,
     pub synthetic: Vec<egui::Event>,
@@ -489,6 +491,7 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             metrics_jobs: Vec::new(),
             pending_shots: Vec::new(),
+            painted: Default::default(),
             queued_shots: Vec::new(),
             shot_token: 0,
             synthetic: Vec::new(),
@@ -1336,6 +1339,7 @@ impl CadApp {
 
     /// Lay out the whole window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.painted.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         i18n::with_language(self.language(), || self.draw(ui));
     }
 
@@ -1464,6 +1468,9 @@ impl CadApp {
                     self.shot_token += 1;
                     let token = self.shot_token;
                     self.queued_shots.push((token, now_ms() + 120.0, 0));
+                    let reply = control::ShotReply::new(reply);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    reply.watch(self.painted.clone());
                     self.pending_shots.push((token, path, reply, now_ms() + 8000.0));
                 }
             }
@@ -1511,17 +1518,21 @@ impl CadApp {
         for (token, image) in events {
             if let Some(i) = self.pending_shots.iter().position(|(t, ..)| *t == token) {
                 let (_, path, reply, _) = self.pending_shots.remove(i);
-                let _ = reply.send(control::save_screenshot(&image, path.as_deref()));
+                if reply.waiting() {
+                    reply.send(control::save_screenshot(&image, path.as_deref()));
+                }
             }
         }
         let now = now_ms();
         self.pending_shots.retain(|(_, _, reply, deadline)| {
-            if now < *deadline {
-                return true;
+            if now >= *deadline {
+                reply.refuse();
             }
-            let _ = reply.send(json!({"ok": false, "error": "no frame was presented (screen locked or window hidden); use ui.render"}));
-            false
+            reply.waiting()
         });
+        // Shots that were refused need not be asked of the window any more.
+        let pending = &self.pending_shots;
+        self.queued_shots.retain(|(token, ..)| pending.iter().any(|(t, ..)| t == token));
     }
 }
 

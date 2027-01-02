@@ -34,6 +34,56 @@ use crate::CadApp;
 pub type ControlResponse = Value;
 pub type ControlWake = Arc<dyn Fn() + Send + Sync>;
 
+/// Why a screenshot has no picture to send.
+const NO_FRAME: &str = "no frame was presented (screen locked or window hidden); use ui.render";
+
+/// The reply to a screenshot, answered once: by the frame, or by whoever notices first that none
+/// is coming.
+#[derive(Clone)]
+pub(crate) struct ShotReply(Arc<std::sync::Mutex<Option<Sender<ControlResponse>>>>);
+
+impl ShotReply {
+    pub(crate) fn new(reply: Sender<ControlResponse>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(reply))))
+    }
+
+    pub(crate) fn send(&self, v: ControlResponse) {
+        if let Ok(mut slot) = self.0.lock()
+            && let Some(reply) = slot.take()
+        {
+            let _ = reply.send(v);
+        }
+    }
+
+    pub(crate) fn refuse(&self) {
+        self.send(serde_json::json!({"ok": false, "error": NO_FRAME}));
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.0.lock().is_ok_and(|slot| slot.is_some())
+    }
+
+    /// Refuse the screenshot from outside the UI thread if its frame never comes: a hidden window
+    /// gets no passes in which to notice its own deadline. `painted` counts the passes that draw.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn watch(&self, painted: Arc<std::sync::atomic::AtomicU64>) {
+        /// A window that draws nothing for this long is not drawing.
+        const NO_PASS: Duration = Duration::from_millis(2500);
+        /// The most a drawing window may take over the shot.
+        const LIMIT: Duration = Duration::from_millis(8000);
+        let reply = self.clone();
+        let before = painted.load(Ordering::Acquire);
+        // Without the thread, the UI's own deadline still applies.
+        let _ = std::thread::Builder::new().name("screenshot-deadline".into()).spawn(move || {
+            std::thread::sleep(NO_PASS);
+            if painted.load(Ordering::Acquire) != before {
+                std::thread::sleep(LIMIT.saturating_sub(NO_PASS));
+            }
+            reply.refuse();
+        });
+    }
+}
+
 pub struct ControlRequest {
     pub method: String,
     pub params: Value,
@@ -1022,6 +1072,21 @@ mod tests {
         assert_eq!(app.session.doc().unwrap().entity_count(), 1);
         app.run("undo", json!({"count": 1})).unwrap();
         assert_eq!(app.session.doc().unwrap().entity_count(), 61, "one undo step");
+    }
+
+    /// A hidden window gets no more UI passes after the request: the screenshot must still be
+    /// answered, and soon.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_screenshot_without_frames_is_refused_quickly() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake: ControlWake = Arc::new(|| {});
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default()).with_control(rx, wake);
+        let (req, pending) = ControlRequest::new("ui.screenshot", json!({}));
+        tx.send(req).unwrap();
+        app.drain_control(&egui::Context::default());
+        let reply = pending.wait(Duration::from_secs(5));
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("no frame was presented")), "{reply}");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
