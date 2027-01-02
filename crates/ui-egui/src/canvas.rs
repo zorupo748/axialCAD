@@ -1130,7 +1130,7 @@ fn screen_entity_polylines(doc: &cadcraft_doc::Drawing, entity: &cadcraft_doc::E
             let mut edges = SolidEdgeCache::default();
             let mut out = Vec::new();
             cadcraft_doc::Solids::new(doc).visit(entity, &mut |i| {
-                for &(a, b) in edges.of(i.solid, i.place.local_view(view_dir)) {
+                for (a, b) in edges.of(i.solid, i.place.local_view(view_dir)) {
                     out.push(vec![xf.to_screen3(i.place.point(a)), xf.to_screen3(i.place.point(b))]);
                 }
             });
@@ -1674,107 +1674,7 @@ fn draw_face3d(painter: &egui::Painter, xf: &Xf, f: &cadcraft_doc::Face3d, strok
 const CREASE_ANGLE_DOT_HEURISTIC: f64 = 0.866_025_403_784_438_6;
 
 fn classify_solid_edges(s: &cadcraft_doc::Solid3d, view_dir: Vec3) -> Vec<(Vec3, Vec3)> {
-    let quantize = |v: Vec3| -> (i64, i64, i64) { ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64) };
-
-    let is_smooth_curved =
-        s.recipe.features.iter().any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
-
-    struct EdgeRecord {
-        p1: Vec3,
-        p2: Vec3,
-        normals: Vec<Vec3>,
-    }
-
-    let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), EdgeRecord> = std::collections::HashMap::new();
-
-    for f in &s.faces {
-        let c = &f.corners;
-        let is_triangle = c[2] == c[3];
-        let edge_count = if is_triangle { 3 } else { 4 };
-        let v1 = c[1] - c[0];
-        let v2 = c[2] - c[0];
-        let n = v1.cross(v2);
-        if n.len() <= 1e-9 {
-            continue;
-        }
-        let normal = n.normalized();
-
-        for i in 0..edge_count {
-            let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
-            let p1 = c[i];
-            let p2 = c[next];
-            if p1 == p2 {
-                continue;
-            }
-            let q1 = quantize(p1);
-            let q2 = quantize(p2);
-            if q1 == q2 {
-                continue;
-            }
-            let key = if q1 < q2 { (q1, q2) } else { (q2, q1) };
-            let rec = edges.entry(key).or_insert_with(|| EdgeRecord { p1, p2, normals: Vec::with_capacity(2) });
-            if rec.normals.len() < 8 {
-                rec.normals.push(normal);
-            }
-        }
-    }
-
-    let mut result = Vec::new();
-
-    for rec in edges.values() {
-        let draw_this_edge = match rec.normals.len() {
-            0 => false,
-            1 => {
-                // Open boundary edge: edge belongs to only 1 face (open sheet / unclosed mesh). Always draw.
-                true
-            }
-            _ => {
-                if !is_smooth_curved {
-                    // Sólido facetado (e.g. extrusión de polígono, prisma o caja):
-                    // Todas las aristas topológicas reales se conservan, incluso si el ángulo diedro es <= 30°.
-                    // Solo se descartan diagonales coplanares idénticas (diedro 0°, n1 . n2 > 0.9999) fruto de triangulación plana.
-                    let coplanar = rec.normals.windows(2).all(|w| w[0].dot(w[1]) > 0.9999);
-                    !coplanar
-                } else {
-                    // Superficie analítica curva discretizada (cilindro / esfera):
-                    // Evaluar si es arista viva (diedro > 30° como heurística provisional) o silueta respecto a la cámara.
-                    let mut is_crease = false;
-                    let mut has_front = false;
-                    let mut has_back = false;
-
-                    // Robusto para 2 o más normales (incidencias no manifold)
-                    for i in 0..rec.normals.len() {
-                        let ni = rec.normals[i];
-                        let dot_cam = ni.dot(view_dir);
-                        // Tolerancia de 1e-5 para estados casi tangentes de cámara (grazing angles)
-                        if dot_cam > 1e-5 {
-                            has_front = true;
-                        } else if dot_cam < -1e-5 {
-                            has_back = true;
-                        }
-
-                        for nj in rec.normals.iter().skip(i + 1) {
-                            if ni.dot(*nj) < CREASE_ANGLE_DOT_HEURISTIC {
-                                is_crease = true;
-                                break;
-                            }
-                        }
-                        if is_crease {
-                            break;
-                        }
-                    }
-
-                    is_crease || (view_dir.len() > 1e-6 && has_front && has_back)
-                }
-            }
-        };
-
-        if draw_this_edge {
-            result.push((rec.p1, rec.p2));
-        }
-    }
-
-    result
+    mesh3d::SolidEdges::of(s).shown(view_dir)
 }
 
 /// Maximum face count of a Solid3d for which the hover overlay still classifies and draws
@@ -1955,13 +1855,12 @@ pub(super) fn shade_rgb(color: [u8; 3], factor: f32, mode: Visual3dMode) -> [u8;
 /// Silhouette and crease edges of a mesh, worked out once per mesh and view direction: the items
 /// of an array share them.
 #[derive(Default)]
-struct SolidEdgeCache(std::collections::HashMap<(usize, [i64; 3]), Vec<(Vec3, Vec3)>>);
+struct SolidEdgeCache(std::collections::HashMap<usize, mesh3d::SolidEdges>);
 
 impl SolidEdgeCache {
-    fn of(&mut self, s: &cadcraft_doc::Solid3d, view: Vec3) -> &[(Vec3, Vec3)] {
-        let q = |v: f64| (v * 1000.0).round() as i64;
-        let key = (std::ptr::from_ref(s) as usize, [q(view.x), q(view.y), q(view.z)]);
-        self.0.entry(key).or_insert_with(|| classify_solid_edges(s, view))
+    /// The edges of `s` seen along `view`; each solid is classified once for all its instances.
+    fn of(&mut self, s: &cadcraft_doc::Solid3d, view: Vec3) -> Vec<(Vec3, Vec3)> {
+        self.0.entry(std::ptr::from_ref(s) as usize).or_insert_with(|| mesh3d::SolidEdges::of(s)).shown(view)
     }
 }
 
@@ -2004,7 +1903,7 @@ impl SolidPaint {
         // Classified edges (suppressed for pure Shaded).
         if show_edges {
             let edge_col = crate::gpu::premultiplied_u8(self.rgb, self.alpha);
-            for &(a, b) in edges.of(s, place.local_view(self.view_dir)) {
+            for (a, b) in edges.of(s, place.local_view(self.view_dir)) {
                 crate::gpu::push_vertex3d(&mut m.lines, rel(place.point(a)), edge_col);
                 crate::gpu::push_vertex3d(&mut m.lines, rel(place.point(b)), edge_col);
             }
@@ -7212,6 +7111,7 @@ mod blockedit;
 mod compare;
 
 /// Background rebuilds of the display list for a new view.
+mod mesh3d;
 mod rebuild;
 
 #[cfg(test)]
