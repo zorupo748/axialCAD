@@ -8,6 +8,7 @@ use cadcraft_engine::Session;
 use cadcraft_geom::{OrbitCamera, Vec2};
 use serde_json::{Value, json};
 
+use crate::gpu::PassDebug;
 use crate::now_ms;
 
 /// Frames the figures of `ui_inspect` cover.
@@ -24,11 +25,13 @@ pub struct GpuStats {
     upload_us: AtomicU64,
     /// `u64::MAX` until the adapter has reported one (or when it cannot).
     gpu_us: AtomicU64,
+    /// Faces, edges and silhouettes, of the same pass.
+    parts_us: [AtomicU64; 3],
 }
 
 impl Default for GpuStats {
     fn default() -> Self {
-        Self { prepare_us: AtomicU64::new(0), upload_us: AtomicU64::new(0), gpu_us: AtomicU64::new(u64::MAX) }
+        Self { prepare_us: AtomicU64::new(0), upload_us: AtomicU64::new(0), gpu_us: AtomicU64::new(u64::MAX), parts_us: Default::default() }
     }
 }
 
@@ -45,6 +48,14 @@ impl GpuStats {
     }
     pub fn set_gpu(&self, microseconds: u64) {
         self.gpu_us.store(microseconds, Ordering::Release);
+    }
+    pub fn set_gpu_parts(&self, microseconds: [u64; 3]) {
+        for (slot, value) in self.parts_us.iter().zip(microseconds) {
+            slot.store(value, Ordering::Release);
+        }
+    }
+    fn parts(&self) -> [f64; 3] {
+        std::array::from_fn(|i| self.parts_us.get(i).map_or(0.0, |p| p.load(Ordering::Acquire) as f64 / 1e3))
     }
     /// `(prepare, upload)` added since the last call, and the latest GPU time, in milliseconds.
     fn take(&self) -> (f64, f64, Option<f64>) {
@@ -66,6 +77,7 @@ struct Frame {
     prepare: f64,
     upload: f64,
     gpu: Option<f64>,
+    parts: [f64; 3],
 }
 
 /// How the benchmark moves the camera, one step per frame.
@@ -124,6 +136,7 @@ struct Run {
     frames: u32,
     rebuilds_before: u64,
     revision_before: u64,
+    debug: PassDebug,
 }
 
 /// Frame timing kept by the app.
@@ -156,7 +169,7 @@ impl Perf {
         let interval = self.last.replace(now).map(|last| now - last);
         let (prepare, upload, gpu) = stats.take();
         let Some(interval) = interval.filter(|ms| self.continuous || *ms < IDLE_MS) else { return };
-        let frame = Frame { interval, cpu, prepare, upload, gpu };
+        let frame = Frame { interval, cpu, prepare, upload, gpu, parts: stats.parts() };
         self.recent.push_back(frame);
         while self.recent.len() > WINDOW {
             self.recent.pop_front();
@@ -173,7 +186,7 @@ impl Perf {
     }
 
     /// Start a camera run from the view now shown.
-    pub fn start(&mut self, motion: Motion, frames: u32, session: &Session, rebuilds: u64) {
+    pub fn start(&mut self, motion: Motion, frames: u32, session: &Session, rebuilds: u64, debug: PassDebug) {
         self.run = Some(Run {
             motion,
             start: session.camera(),
@@ -181,9 +194,15 @@ impl Perf {
             frames: frames.clamp(2, MAX_BENCH_FRAMES),
             rebuilds_before: rebuilds,
             revision_before: session.state().map_or(0, |st| st.revision),
+            debug,
         });
         self.run_frames.clear();
         self.report = None;
+    }
+
+    /// What the run under way leaves out of the 3D pass.
+    pub fn debug(&self) -> PassDebug {
+        self.run.as_ref().map(|r| r.debug).unwrap_or_default()
     }
 
     pub fn running(&self) -> bool {
@@ -212,6 +231,11 @@ impl Perf {
             "gpuMs": percentiles(frames.iter().filter_map(|f| f.gpu).collect()),
             "meshRebuilds": rebuilds.saturating_sub(run.rebuilds_before),
             "revisionChanges": revisions,
+            "gpuPartsMs": {
+                "faces": percentiles(frames.iter().map(|f| f.parts[0]).collect()),
+                "edges": percentiles(frames.iter().map(|f| f.parts[1]).collect()),
+                "silhouettes": percentiles(frames.iter().map(|f| f.parts[2]).collect()),
+            },
         }));
         self.run = None;
         true
@@ -231,6 +255,7 @@ impl Perf {
             "prepareMs": last.prepare,
             "uploadMs": last.upload,
             "gpuMs": last.gpu,
+            "gpuPartsMs": { "faces": last.parts[0], "edges": last.parts[1], "silhouettes": last.parts[2] },
             "cameraBench": if self.run.is_some() { json!({"running": true}) } else { self.report.clone().unwrap_or(Value::Null) },
         })
     }
@@ -260,7 +285,7 @@ mod tests {
         let stats = GpuStats::default();
         let mut session = Session::new();
         let start = session.camera();
-        perf.start(Motion::Orbit, 3, &session, 5);
+        perf.start(Motion::Orbit, 3, &session, 5, PassDebug::default());
         perf.set_continuous(true);
         let mut seen = 0;
         while perf.running() {

@@ -1354,6 +1354,7 @@ impl CadApp {
         if self.perf.advance(&mut self.session, self.canvas.mesh3d_rebuilds) {
             ui.ctx().request_repaint();
         }
+        self.canvas.pass_debug = self.perf.debug();
         i18n::with_language(self.language(), || self.draw(ui));
         self.perf.set_continuous(ui.ctx().has_requested_repaint());
     }

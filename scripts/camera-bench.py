@@ -21,6 +21,8 @@ import time
 PORT = int(os.environ.get("BENCH_PORT", "47933"))
 DISPLAY_NAME = f"axbench-{PORT}"
 FRAMES = int(os.environ.get("BENCH_FRAMES", "360"))
+# The window the figures are taken at: a full-HD screen unless BENCH_SIZE says otherwise.
+WIDTH, HEIGHT = (int(v) for v in os.environ.get("BENCH_SIZE", "1920x1080").split("x"))
 
 
 class App:
@@ -81,11 +83,30 @@ def build(app, solids):
         done += block
     app.run("vscurrent", style="Shaded with Edges")
     app.run("view.swiso")
+    app.call("ui.resize", {"width": WIDTH, "height": HEIGHT})
+    time.sleep(2)
     app.run("zoom", option="extents")
 
 
 def show(value):
     return "     -" if value is None else f"{value:6.1f}"
+
+
+def parts(app):
+    """What each part of the 3D pass costs while orbiting, and the same at half resolution."""
+    print(f"{'orbit without':16} {'gpu p50':>8} {'gpu p95':>8}   {'faces':>6} {'edges':>6} {'silh.':>6}  (p50 by part)")
+    for label, off in [("nothing", {}), ("faces", {"noFaces": True}), ("edges", {"noEdges": True}),
+                       ("silhouettes", {"noSilhouettes": True}), ("half resolution", {"halfResolution": True})]:
+        app.call("ui.cameraBench", {"motion": "orbit", "frames": FRAMES, **off})
+        while True:
+            time.sleep(2)
+            report = app.perf()["cameraBench"]
+            if report and not report.get("running"):
+                break
+        gpu = report["gpuMs"] or {}
+        by = report.get("gpuPartsMs") or {"faces": None, "edges": None, "silhouettes": None}
+        print(f"{label:16} {show(gpu.get('p50')):>8} {show(gpu.get('p95')):>8}   "
+              + " ".join(show((by[k] or {}).get("p50")) for k in ["faces", "edges", "silhouettes"]), flush=True)
 
 
 def bench(app, solids):
@@ -96,9 +117,12 @@ def bench(app, solids):
     first = app.perf()
     print(f"\n{solids:,} solids: {first['triangles']:,} triangles, {first['lines']:,} lines, created in {built:.0f} s; "
           f"{first['adapter']} ({first['backend']})")
-    print(f"{'motion':7} {'frame ms p50':>13} {'p95':>6} {'max':>6} {'cpu p95':>8} {'gpu p50':>8} {'prepare max':>12} {'upload max':>11} {'rebuilds':>9} {'revisions':>9}")
+    print(f"window {app.call('ui.inspect').get('window')}, drawn at zoom extents: {first.get('drawnTriangles', first['triangles']):,} triangles, {first.get('drawnLines', first['lines']):,} lines")
+    print(f"{'motion':7} {'frame ms p50':>13} {'p95':>6} {'max':>6} {'cpu p95':>8} {'gpu p50':>8} {'p95':>6} {'prepare max':>12} {'upload max':>11} {'rebuilds':>9} {'revisions':>9}")
     for motion in ["orbit", "pan", "zoom"]:
         measure(app, motion, motion)
+    if os.environ.get("BENCH_PARTS"):
+        parts(app)
     # One solid edited, then selected, while the view turns: the max is the worst stall.
     one = app.run("entities", limit=1)["entities"][0]["handle"]
     measure(app, "edit", "orbit", lambda: app.run("move", handles=[one], **{"from": [0, 0], "to": [5, 5]}))
@@ -116,7 +140,7 @@ def measure(app, label, motion, meanwhile=None):
         if report and not report.get("running"):
             break
     interval, gpu, cpu = report["intervalMs"], report["gpuMs"] or {}, report["cpuMs"]
-    print(f"{label:7} {show(interval['p50']):>13} {show(interval['p95'])} {show(interval['max'])} {show(cpu['p95']):>8} {show(gpu.get('p50')):>8} "
+    print(f"{label:7} {show(interval['p50']):>13} {show(interval['p95'])} {show(interval['max'])} {show(cpu['p95']):>8} {show(gpu.get('p50')):>8} {show(gpu.get('p95'))} "
           f"{show(report['prepareMs']['max']):>12} {show(report['uploadMs']['max']):>11} {report['meshRebuilds']:>9} {report['revisionChanges']:>9}", flush=True)
     app.settle()
 

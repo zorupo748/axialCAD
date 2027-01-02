@@ -272,6 +272,10 @@ pub struct CanvasState {
     pub mesh3d_chunks_built: u64,
     pub mesh3d_counts: (u64, u64, u64),
     pub gpu_stats: std::sync::Arc<crate::perf::GpuStats>,
+    /// Triangles and line segments of the scene drawn in the last frame.
+    pub(crate) mesh3d_drawn: (u64, u64),
+    /// Set while a benchmark run leaves parts of the 3D pass out.
+    pub(crate) pass_debug: crate::gpu::PassDebug,
     /// The graphics adapter's name and backend.
     pub adapter: Option<(String, String)>,
     /// What follows the camera, the selection highlight and the hovered solid's outline, drawn
@@ -2189,6 +2193,12 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
         // difference. Moving along the view direction puts depth 0 in the middle of what is
         // visible and changes nothing else, since the projection is parallel.
         let offset = origin - (target + view_dir * mid_depth);
+        let seen = mesh3d::View { target, right, up, half: half_view, scale: xf.scale * f64::from(painter.ctx().pixels_per_point()) };
+        let scene = c.spatial3d_scene.as_ref().map_or_else(Vec::new, |s| mesh3d::select(&s.chunks, origin, &seen));
+        c.mesh3d_drawn = scene.iter().fold((0, 0), |(t, l), (chunk, level)| {
+            let n = chunk.level_counts(*level);
+            (t + n.0, l + n.1)
+        });
         painter.add(egui_wgpu::Callback::new_paint_callback(
             xf.rect,
             crate::gpu::Spatial3dCallback {
@@ -2199,12 +2209,13 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
                 center: [center.x, center.y],
                 offset: [offset.x as f32, offset.y as f32, offset.z as f32],
                 depth_range: half_depth as f32,
-                scene: c.spatial3d_scene.as_ref().map_or_else(Vec::new, |s| s.chunks.clone()),
+                scene,
                 view: c.spatial3d_view.as_ref().map(|(_, chunk)| chunk.clone()),
                 overlay: c.spatial3d_overlay.as_ref().map(|(_, chunk)| chunk.clone()),
                 hover: c.hover3d.as_ref().map(|(_, chunk)| (chunk.clone(), look.width)),
                 stats: c.gpu_stats.clone(),
                 frame: painter.ctx().cumulative_pass_nr(),
+                debug: c.pass_debug,
             },
         ));
     }
@@ -6940,6 +6951,7 @@ mod compare;
 /// Background rebuilds of the display list for a new view.
 mod mesh3d;
 mod rebuild;
+mod simplify;
 
 #[cfg(test)]
 mod hatch_pick_tests {

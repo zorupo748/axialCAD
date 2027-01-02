@@ -9,16 +9,21 @@
 //! - The **overlay** recolours the selected objects, and the **hover** mesh outlines the solid
 //!   under the cursor, both without touching the scene.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Placement, Solid3d, SolidInstance, Solids, Space, Transparency};
 use cadcraft_geom::{OrbitCamera, Vec2, Vec3};
 
+use super::simplify;
 use super::{CREASE_ANGLE_DOT_HEURISTIC, Visual3dMode, face_shade, is_spatial_pass_entity, push_3d_polyline, shade_rgb, spatial_lwpolyline_path};
-use crate::gpu::{Chunk3d, Mesh3dData, premultiplied_u8, push_smooth_edge, push_vertex3d};
+use crate::gpu::{Chunk3d, Coarse, Mesh3dData, premultiplied_u8, push_smooth_edge, push_vertex3d};
 
+/// The levels of detail: each stays within its solid's size divided by one of these.
+const DETAIL: [f64; 3] = [512.0, 128.0, 32.0];
+/// A level is kept only if it has at most this share of the vertex data of the full one.
+const WORTH: f64 = 0.75;
 /// Handles per chunk of the scene (a power of two).
 const BUCKET_BITS: u32 = 8;
 /// Faces to tessellate from which the scene is built on its own thread.
@@ -39,6 +44,44 @@ pub(crate) struct SolidEdges {
     /// Edges drawn from every direction: real edges, creases and open boundaries.
     pub sharp: Vec<(Vec3, Vec3)>,
     pub smooth: Vec<SmoothEdge>,
+}
+
+/// The cell two corners of faces share when they are one vertex.
+fn quantize(v: Vec3) -> (i64, i64, i64) {
+    ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64)
+}
+
+/// A solid's faces as an indexed mesh.
+struct Detailed {
+    /// Where each vertex is, placed.
+    points: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+    /// The vertex of each corner, by the corner's own coordinates.
+    ids: HashMap<(i64, i64, i64), u32>,
+}
+
+impl Detailed {
+    fn of(s: &Solid3d, place: &Placement) -> Self {
+        let mut ids: HashMap<(i64, i64, i64), u32> = HashMap::new();
+        let mut points = Vec::new();
+        let mut triangles = Vec::new();
+        for f in &s.faces {
+            let mut corner = [0u32; 4];
+            for (slot, p) in corner.iter_mut().zip(f.corners) {
+                *slot = *ids.entry(quantize(p)).or_insert_with(|| {
+                    points.push(place.point(p));
+                    u32::try_from(points.len() - 1).unwrap_or(u32::MAX)
+                });
+            }
+            let [a, b, c, d] = corner;
+            for t in [[a, b, c], [a, c, d]] {
+                if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
+                    triangles.push(t);
+                }
+            }
+        }
+        Detailed { points, triangles, ids }
+    }
 }
 
 /// Which side of a silhouette a face is on, with the tolerance of grazing views.
@@ -65,8 +108,6 @@ impl SolidEdges {
     }
 
     pub fn of(s: &Solid3d) -> Self {
-        let quantize =
-            |v: Vec3| -> (i64, i64, i64) { ((v.x * 10000.0).round() as i64, (v.y * 10000.0).round() as i64, (v.z * 10000.0).round() as i64) };
         let curved =
             s.recipe.features.iter().any(|f| matches!(f.op, cadcraft_doc::FeatureOp::Cylinder { .. } | cadcraft_doc::FeatureOp::Sphere { .. }));
 
@@ -234,6 +275,176 @@ impl Input {
                 let (a, b) = (self.rel(place.point(e.a)), self.rel(place.point(e.b)));
                 for (x, y) in &e.pairs {
                     push_smooth_edge(&mut m.smooth, a, b, colour, turn.apply(*x), turn.apply(*y));
+                }
+            }
+        }
+    }
+
+    /// Add `s` with less detail to each level of `m`, placed and painted as in [`Self::push_solid`].
+    fn push_coarse(
+        &self,
+        m: &mut Mesh3dData,
+        s: &Solid3d,
+        place: &Placement,
+        (rgb, alpha): ([u8; 3], u8),
+        classified: &SolidEdges,
+        cache: &mut simplify::Cache,
+    ) {
+        let Detailed { points, triangles, ids } = Detailed::of(s, place);
+        // The diagonal of the solid's box.
+        let (min, max) = points.iter().fold((Vec3::new(f64::MAX, f64::MAX, f64::MAX), Vec3::new(f64::MIN, f64::MIN, f64::MIN)), |(min, max), p| {
+            (Vec3::new(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z)), Vec3::new(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z)))
+        });
+        let size = if points.is_empty() { 0.0 } else { (max - min).len() };
+        let light = Vec3::new(0.5, 0.5, 0.707).normalized();
+        let edge_colour = premultiplied_u8(rgb, alpha);
+        for (level, detail) in m.coarse.iter_mut().zip(DETAIL) {
+            let tolerance = size / detail;
+            level.tolerance = level.tolerance.max(tolerance);
+            let reduced = cache.reduce(&points, &triangles, tolerance);
+            let point = |i: u32| points.get(i as usize).copied().unwrap_or(Vec3::ZERO);
+            if self.shows_faces() {
+                for t in &reduced.triangles {
+                    let [a, b, c] = t.map(point);
+                    let n = (b - a).cross(c - a);
+                    if n.len() <= 1e-9 {
+                        continue;
+                    }
+                    let [r, g, b2] = shade_rgb(rgb, face_shade(light, n.normalized(), self.mode), self.mode);
+                    let fill = premultiplied_u8([r, g, b2], alpha);
+                    for p in [a, b, c] {
+                        push_vertex3d(&mut level.tris, self.rel(p), fill);
+                    }
+                }
+            }
+            if !self.shows_edges() {
+                continue;
+            }
+            // An edge of the solid is drawn where its ends went.
+            let moved = |p: Vec3| ids.get(&quantize(p)).and_then(|&i| reduced.to.get(i as usize)).copied();
+            let ends = |a: Vec3, b: Vec3| moved(a).zip(moved(b)).filter(|(a, b)| a != b).map(|(a, b)| (a.min(b), a.max(b)));
+            let mut drawn = HashSet::new();
+            for &(a, b) in &classified.sharp {
+                if let Some((a, b)) = ends(a, b).filter(|e| drawn.insert(*e)) {
+                    push_vertex3d(&mut level.lines, self.rel(point(a)), edge_colour);
+                    push_vertex3d(&mut level.lines, self.rel(point(b)), edge_colour);
+                }
+            }
+            // On a curved solid any edge left between two faces that turn away from each other
+            // can be the silhouette, whether or not it was a side edge before: the ends of one
+            // side need not have moved together.
+            if classified.smooth.is_empty() {
+                continue;
+            }
+            let mut sides: HashMap<(u32, u32), Vec<Vec3>> = HashMap::new();
+            for t in &reduced.triangles {
+                let [a, b, c] = t.map(point);
+                let n = (b - a).cross(c - a);
+                if n.len() <= 1e-12 {
+                    continue;
+                }
+                for (x, y) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    sides.entry((x.min(y), x.max(y))).or_default().push(n.normalized());
+                }
+            }
+            let mut sides: Vec<_> = sides.into_iter().filter(|(edge, _)| !drawn.contains(edge)).collect();
+            sides.sort_unstable_by_key(|(edge, _)| *edge);
+            for (edge, normals) in sides {
+                // Faces of one plane never face opposite ways.
+                if let [x, y] = normals.as_slice()
+                    && x.dot(*y) < 1.0 - 1e-12
+                {
+                    let f = |n: &Vec3| [n.x as f32, n.y as f32, n.z as f32];
+                    push_smooth_edge(&mut level.smooth, self.rel(point(edge.0)), self.rel(point(edge.1)), edge_colour, f(x), f(y));
+                }
+            }
+        }
+    }
+
+    /// The chunks of `buckets`, in order, and the edges classified on the way.
+    fn build_some(&self, buckets: &[&Bucket<'_>], known: &EdgeMap) -> (Vec<Arc<Chunk3d>>, EdgeMap) {
+        let mut edges = EdgeMap::new();
+        let mut cache = simplify::Cache::default();
+        let chunks = buckets
+            .iter()
+            .map(|bucket| {
+                let mut m = Mesh3dData { coarse: DETAIL.iter().map(|_| Coarse::default()).collect(), ..Mesh3dData::default() };
+                for (item, paint) in &bucket.items {
+                    let solid = match item {
+                        Item::Instance(i) => Some(address(i.solid)),
+                        Item::Object(e) => match &e.kind {
+                            EntityKind::Solid3d(s) => Some(address(s)),
+                            _ => None,
+                        },
+                    };
+                    if let Some((key, found)) = solid.and_then(|key| Some((key, known.get(&key)?))) {
+                        edges.entry(key).or_insert_with(|| found.clone());
+                    }
+                    self.push_item(&mut m, item, *paint, &mut edges, &mut cache);
+                }
+                let size = |t: &[u8], l: &[u8], s: &[u8]| t.len() + l.len() + s.len();
+                let full = size(&m.tris, &m.lines, &m.smooth);
+                m.coarse.retain(|c| c.tolerance > 0.0 && (size(&c.tris, &c.lines, &c.smooth) as f64) <= full as f64 * WORTH);
+                Arc::new(Chunk3d::new(m))
+            })
+            .collect();
+        (chunks, edges)
+    }
+
+    /// [`Self::build_some`] shared out among the cores of the machine, one left for the rest.
+    fn build_chunks(&self, buckets: &[&Bucket<'_>], known: &EdgeMap) -> (Vec<Arc<Chunk3d>>, EdgeMap) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, buckets.len().max(1));
+            if workers > 1 {
+                let share = buckets.len().div_ceil(workers);
+                return std::thread::scope(|scope| {
+                    let running: Vec<_> = buckets
+                        .chunks(share)
+                        .map(|part| (part, std::thread::Builder::new().spawn_scoped(scope, || self.build_some(part, known))))
+                        .collect();
+                    let (mut chunks, mut edges) = (Vec::with_capacity(buckets.len()), EdgeMap::new());
+                    for (part, thread) in running {
+                        // A share whose thread did not start, or did not finish, is built here.
+                        let (made, classified) = thread.ok().and_then(|t| t.join().ok()).unwrap_or_else(|| self.build_some(part, known));
+                        chunks.extend(made);
+                        edges.extend(classified);
+                    }
+                    (chunks, edges)
+                });
+            }
+        }
+        self.build_some(buckets, known)
+    }
+
+    /// Add one object of the scene to the full geometry of `m` and to each of its levels.
+    fn push_item(&self, m: &mut Mesh3dData, item: &Item<'_>, paint: ([u8; 3], u8), edges: &mut EdgeMap, cache: &mut simplify::Cache) {
+        let before = (m.tris.len(), m.lines.len(), m.smooth.len());
+        let solid = match item {
+            Item::Instance(i) => {
+                self.push_solid(m, i.solid, &i.place, paint, edges);
+                Some((i.solid, i.place))
+            }
+            Item::Object(e) => {
+                self.push_fixed(m, e, paint, edges);
+                match &e.kind {
+                    EntityKind::Solid3d(s) => Some((s, Placement::IDENTITY)),
+                    _ => None,
+                }
+            }
+        };
+        match solid {
+            Some((s, place)) if !s.faces.is_empty() => {
+                let classified = edges.get(&address(s)).cloned().unwrap_or_default();
+                self.push_coarse(m, s, &place, paint, &classified, cache);
+            }
+            Some(_) => {}
+            // Everything else is the same at every level.
+            None => {
+                for level in &mut m.coarse {
+                    level.tris.extend_from_slice(m.tris.get(before.0..).unwrap_or_default());
+                    level.lines.extend_from_slice(m.lines.get(before.1..).unwrap_or_default());
+                    level.smooth.extend_from_slice(m.smooth.get(before.2..).unwrap_or_default());
                 }
             }
         }
@@ -452,46 +663,82 @@ impl Scene {
     pub fn build(input: &Input, previous: Option<&Scene>) -> Scene {
         let (buckets, view_items) = collect(input);
         let mut edges = EdgeMap::new();
-        let mut chunks = Vec::with_capacity(buckets.len());
-        let mut by_bucket = HashMap::with_capacity(buckets.len());
-        let mut built = 0;
-        for bucket in buckets {
-            // Carry over the classification of every solid still there.
-            if let Some(previous) = previous {
-                for (item, _) in &bucket.items {
-                    let solid = match item {
-                        Item::Instance(i) => Some(i.solid),
-                        Item::Object(e) => match &e.kind {
-                            EntityKind::Solid3d(s) => Some(s),
-                            _ => None,
-                        },
-                    };
-                    if let Some(key) = solid.map(address)
-                        && let Some(known) = previous.edges.get(&key)
-                    {
-                        edges.entry(key).or_insert_with(|| known.clone());
-                    }
+        // Carry over the classification of every solid still there.
+        if let Some(previous) = previous {
+            for (item, _) in buckets.iter().flat_map(|b| &b.items) {
+                let solid = match item {
+                    Item::Instance(i) => Some(i.solid),
+                    Item::Object(e) => match &e.kind {
+                        EntityKind::Solid3d(s) => Some(s),
+                        _ => None,
+                    },
+                };
+                if let Some(key) = solid.map(address)
+                    && let Some(known) = previous.edges.get(&key)
+                {
+                    edges.entry(key).or_insert_with(|| known.clone());
                 }
             }
-            let kept = previous.and_then(|p| p.by_bucket.get(&bucket.id)).filter(|(signature, _)| *signature == bucket.signature);
-            let chunk = if let Some((_, chunk)) = kept {
-                chunk.clone()
-            } else {
-                let mut m = Mesh3dData::default();
-                for (item, paint) in &bucket.items {
-                    match item {
-                        Item::Object(e) => input.push_fixed(&mut m, e, *paint, &mut edges),
-                        Item::Instance(i) => input.push_solid(&mut m, i.solid, &i.place, *paint, &mut edges),
-                    }
-                }
-                built += 1;
-                Arc::new(Chunk3d::new(m))
-            };
+        }
+        let kept: Vec<Option<Arc<Chunk3d>>> = buckets
+            .iter()
+            .map(|b| previous.and_then(|p| p.by_bucket.get(&b.id)).filter(|(signature, _)| *signature == b.signature).map(|(_, chunk)| chunk.clone()))
+            .collect();
+        let changed: Vec<&Bucket<'_>> = buckets.iter().zip(&kept).filter(|(_, kept)| kept.is_none()).map(|(b, _)| b).collect();
+        let built = changed.len() as u64;
+        let (made, classified) = input.build_chunks(&changed, &edges);
+        edges.extend(classified);
+        let mut made = made.into_iter();
+        let mut chunks = Vec::with_capacity(buckets.len());
+        let mut by_bucket = HashMap::with_capacity(buckets.len());
+        for (bucket, kept) in buckets.iter().zip(kept) {
+            let Some(chunk) = kept.or_else(|| made.next()) else { continue };
             by_bucket.insert(bucket.id, (bucket.signature, chunk.clone()));
             chunks.push(chunk);
         }
         Scene { _doc: input.doc.clone(), origin: input.origin, chunks, by_bucket, edges, view_items, built }
     }
+}
+
+/// What the camera sees: a box around the view axis through `target`.
+pub(crate) struct View {
+    pub target: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    /// Half the width and height of the view, in drawing units.
+    pub half: [f64; 2],
+    /// Screen pixels per drawing unit.
+    pub scale: f64,
+}
+
+/// A coarser level is used while it stays this close, in pixels, to the full geometry.
+const LEVEL_ERROR_PX: f64 = 0.5;
+/// Wide lines and nudged copies reach a few pixels past their geometry.
+const EDGE_PX: f64 = 4.0;
+
+/// The chunks of `scene` that are in `view`, each with the level of detail it needs there. This
+/// looks at each chunk's box, never at what is in it.
+pub(crate) fn select(chunks: &[Arc<Chunk3d>], origin: Vec3, view: &View) -> Vec<(Arc<Chunk3d>, usize)> {
+    let scale = view.scale.max(1e-12);
+    let margin = EDGE_PX / scale;
+    let direction = view.right.cross(view.up);
+    let seen = |chunk: &Arc<Chunk3d>| {
+        let Some((min, max)) = chunk.bounds() else { return false };
+        let point = |p: [f32; 3]| Vec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+        let (min, max) = (point(min), point(max));
+        let (centre, half) = (origin + (min + max) * 0.5 - view.target, (max - min) * 0.5);
+        // A box and what the view sees (a prism along its direction) are apart exactly when one
+        // of these axes tells them apart: the view's two sides, and each edge of the box seen
+        // from the front. The second catch the long chunk that crosses the screen's corner.
+        let axes = [view.right, view.up, direction.cross(Vec3::X), direction.cross(Vec3::new(0.0, 1.0, 0.0)), direction.cross(Vec3::Z)];
+        !axes.iter().any(|axis| {
+            let reach = axis.x.abs() * half.x + axis.y.abs() * half.y + axis.z.abs() * half.z;
+            let shown = axis.dot(view.right).abs() * (view.half[0] + margin) + axis.dot(view.up).abs() * (view.half[1] + margin);
+            // False, and so drawn, for a box that is not a number.
+            centre.dot(*axis).abs() > reach + shown
+        })
+    };
+    chunks.iter().filter(|c| seen(c)).map(|c| (c.clone(), c.level(LEVEL_ERROR_PX / scale))).collect()
 }
 
 /// The mesh of what follows the camera: POINT markers and the curves tessellated to the zoom,
@@ -704,6 +951,74 @@ mod tests {
         assert_eq!(v.built(), built);
         let after: Vec<_> = v.app.canvas.spatial3d_scene.as_ref().unwrap().chunks.iter().map(Arc::as_ptr).collect();
         assert_eq!(after, chunks);
+    }
+
+    /// From far away curved solids are drawn with fewer triangles, from near with all of them,
+    /// and what is off screen is not drawn; none of it builds or uploads anything.
+    #[test]
+    fn the_view_draws_the_detail_it_can_show() {
+        let mut v = View::new(0);
+        for i in 0..600u32 {
+            let at = [f64::from(i % 20) * 50.0, f64::from(i / 20) * 50.0, 0.0];
+            v.app.session.execute("solid.cylinder", &json!({"center": at, "radius": 18, "height": 60})).unwrap();
+        }
+        v.app.session.execute("vscurrent", &json!({"style": "Shaded with Edges"})).unwrap();
+        v.app.session.execute("view.swiso", &Value::Null).unwrap();
+        v.app.session.execute("zoom.extents", &Value::Null).unwrap();
+        v.settle();
+        let built = v.built();
+        let full = v.app.canvas.mesh3d_counts;
+        let mut camera = v.app.session.camera();
+        camera.height *= 4.0;
+        v.app.session.set_camera(camera);
+        v.frame();
+        let far = v.app.canvas.mesh3d_drawn;
+        assert!(far.0 * 4 < full.0 && far.1 * 2 < full.1, "far: {far:?} of {full:?}");
+        // Close up on one end of the model: all the detail, and only of the chunks in view.
+        camera.height = 60.0;
+        camera.target = Vec3::new(0.0, 0.0, 30.0);
+        v.app.session.set_camera(camera);
+        v.frame();
+        let near = v.app.canvas.mesh3d_drawn;
+        assert!(near.0 > 0 && near.0 * 2 <= full.0, "near: {near:?} of {full:?}");
+        // The chunks drawn are drawn whole.
+        let chunks = &v.app.canvas.spatial3d_scene.as_ref().unwrap().chunks;
+        let seen = super::View { target: camera.target, right: camera.right_dir(), up: camera.up_dir(), half: [45.0, 30.0], scale: 10.0 };
+        let origin = v.app.canvas.spatial3d_scene.as_ref().unwrap().origin;
+        let chosen = select(chunks, origin, &seen);
+        assert!(
+            !chosen.is_empty() && chosen.len() < chunks.len() && chosen.iter().all(|(_, level)| *level == 0),
+            "{} of {}",
+            chosen.len(),
+            chunks.len()
+        );
+        assert_eq!(near.0, chosen.iter().map(|(c, _)| c.counts().0).sum::<u64>());
+        // Looking at nothing.
+        camera.target = Vec3::new(5000.0, -5000.0, 0.0);
+        v.app.session.set_camera(camera);
+        v.frame();
+        assert_eq!(v.app.canvas.mesh3d_drawn, (0, 0));
+        assert_eq!(v.built(), built);
+    }
+
+    /// A long row of solids seen at an angle crosses the screen diagonally: its box on screen is
+    /// far larger than it is, yet the row is not drawn when it passes by the view.
+    #[test]
+    fn a_diagonal_chunk_beside_the_view_is_not_drawn() {
+        // A thin strip along x, as one line.
+        let mut m = Mesh3dData::default();
+        for x in [0.0, 1000.0] {
+            push_vertex3d(&mut m.lines, [x, 0.0, 0.0], [255; 4]);
+        }
+        let chunks = [Arc::new(Chunk3d::new(m))];
+        let mut camera = OrbitCamera::plan(Vec3::ZERO, 10.0);
+        camera.azimuth += std::f64::consts::FRAC_PI_4;
+        let (right, up) = (camera.right_dir(), camera.up_dir());
+        // The view's middle is beside the strip, within the box of the strip on screen.
+        let beside = Vec3::new(700.0, 300.0, 0.0);
+        let view = |target| super::View { target, right, up, half: [20.0, 20.0], scale: 1.0 };
+        assert!(select(&chunks, Vec3::ZERO, &view(beside)).is_empty());
+        assert_eq!(select(&chunks, Vec3::ZERO, &view(Vec3::new(700.0, 10.0, 0.0))).len(), 1);
     }
 
     #[test]

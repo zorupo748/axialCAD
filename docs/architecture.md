@@ -75,6 +75,11 @@ themselves.
   and the previous scene stays on screen meanwhile.
 - **Silhouettes** are instances carrying both face normals; `vs_smooth` drops those whose faces
   don't face opposite ways (the projection is parallel).
+- **Levels of detail** (`canvas/simplify.rs`): each chunk also holds its solids with fewer
+  triangles and edges, within 1/512, 1/128 and 1/32 of each solid's size, built with the scene. A frame
+  draws the chunks whose box is in view, each at the coarsest level within half a pixel of the full
+  geometry: it looks at boxes only, never at solids. Highlights, picking, measuring and export use
+  the full geometry.
 - **Follows the view**, in a small mesh of its own: POINT markers (camera and pixel size) and
   splines and lightweight polylines (tolerance, in powers of two).
 - **Highlights** are separate meshes drawn over the scene: the selection (and the MSPACE hover),

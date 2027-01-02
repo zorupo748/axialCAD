@@ -84,6 +84,18 @@ pub struct Mesh3dData {
     /// Edges the vertex shader shows only as silhouettes ([`SMOOTH_SIZE`] bytes each).
     pub smooth: Vec<u8>,
     pub solids: u32,
+    /// The same geometry with less detail, finest first, for when it is small on screen.
+    pub coarse: Vec<Coarse>,
+}
+
+/// A level of detail of a [`Mesh3dData`].
+#[derive(Default)]
+pub struct Coarse {
+    /// How far it may lie from the full geometry, in drawing units.
+    pub tolerance: f64,
+    pub tris: Vec<u8>,
+    pub lines: Vec<u8>,
+    pub smooth: Vec<u8>,
 }
 
 impl Mesh3dData {
@@ -103,17 +115,76 @@ struct Buffers3d {
 /// A piece of 3D geometry that never changes: built on any thread and uploaded once.
 pub struct Chunk3d {
     data: Mutex<Option<Mesh3dData>>,
-    buffers: OnceLock<Buffers3d>,
+    /// Full detail first, then each coarser level.
+    buffers: OnceLock<Vec<Buffers3d>>,
     counts: (u64, u64, u64),
+    /// Triangles and line segments of each level.
+    level_counts: Vec<(u64, u64)>,
+    /// The tolerance of each coarser level.
+    tolerances: Vec<f64>,
+    /// The box its vertices lie in, relative to the mesh origin; `None` when it has none.
+    bounds: Option<([f32; 3], [f32; 3])>,
+}
+
+/// The box of the positions in `data`.
+fn bounds_of(data: &Mesh3dData) -> Option<([f32; 3], [f32; 3])> {
+    let mut found: Option<([f32; 3], [f32; 3])> = None;
+    let mut add = |bytes: &[u8]| {
+        let Some(xyz) = bytes.get(..12) else { return };
+        let mut p = [0.0f32; 3];
+        for (v, b) in p.iter_mut().zip(xyz.as_chunks::<4>().0) {
+            *v = f32::from_le_bytes(*b);
+        }
+        let (min, max) = found.get_or_insert((p, p));
+        for i in 0..3 {
+            if let (Some(lo), Some(hi), Some(&v)) = (min.get_mut(i), max.get_mut(i), p.get(i)) {
+                *lo = lo.min(v);
+                *hi = hi.max(v);
+            }
+        }
+    };
+    data.tris.as_chunks::<VERTEX3D_SIZE>().0.iter().chain(data.lines.as_chunks::<VERTEX3D_SIZE>().0).for_each(|v| add(v));
+    for edge in data.smooth.as_chunks::<SMOOTH_SIZE>().0 {
+        add(edge);
+        add(edge.get(12..).unwrap_or_default());
+    }
+    found
 }
 
 impl Chunk3d {
     pub fn new(data: Mesh3dData) -> Self {
-        Self { counts: data.counts(), data: Mutex::new(Some(data)), buffers: OnceLock::new() }
+        let tolerances = data.coarse.iter().map(|c| c.tolerance).collect();
+        let full = data.counts();
+        let coarse = data
+            .coarse
+            .iter()
+            .map(|c| ((c.tris.len() / (3 * VERTEX3D_SIZE)) as u64, (c.lines.len() / (2 * VERTEX3D_SIZE) + c.smooth.len() / SMOOTH_SIZE) as u64));
+        let level_counts = std::iter::once((full.0, full.1)).chain(coarse).collect();
+        Self { counts: full, level_counts, tolerances, bounds: bounds_of(&data), data: Mutex::new(Some(data)), buffers: OnceLock::new() }
     }
 
     pub fn counts(&self) -> (u64, u64, u64) {
         self.counts
+    }
+
+    pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        self.bounds
+    }
+
+    /// Triangles and line segments drawn at `level`.
+    pub fn level_counts(&self, level: usize) -> (u64, u64) {
+        self.level_counts.get(level).copied().unwrap_or_default()
+    }
+
+    /// The coarsest level within `tolerance` of the full geometry: 0 is the full one.
+    pub fn level(&self, tolerance: f64) -> usize {
+        self.tolerances.iter().rposition(|t| *t <= tolerance).map_or(0, |i| i + 1)
+    }
+
+    /// The buffers of `level`, once uploaded.
+    fn level_buffers(&self, level: usize) -> Option<&Buffers3d> {
+        let buffers = self.buffers.get()?;
+        buffers.get(level).or_else(|| buffers.first())
     }
 
     /// Create the GPU buffers (freeing the CPU copy); false when they already exist.
@@ -123,13 +194,14 @@ impl Chunk3d {
         }
         let Some(data) = self.data.lock().ok().and_then(|mut d| d.take()) else { return false };
         let usage = wgpu::BufferUsages::VERTEX;
-        self.buffers
-            .set(Buffers3d {
-                tris: upload(device, "cad_3d_tris", &data.tris, VERTEX3D_SIZE, usage),
-                lines: upload(device, "cad_3d_lines", &data.lines, VERTEX3D_SIZE, usage),
-                smooth: upload(device, "cad_3d_silhouettes", &data.smooth, SMOOTH_SIZE, usage),
-            })
-            .is_ok()
+        let make = |tris: &[u8], lines: &[u8], smooth: &[u8]| Buffers3d {
+            tris: upload(device, "cad_3d_tris", tris, VERTEX3D_SIZE, usage),
+            lines: upload(device, "cad_3d_lines", lines, VERTEX3D_SIZE, usage),
+            smooth: upload(device, "cad_3d_silhouettes", smooth, SMOOTH_SIZE, usage),
+        };
+        let mut levels = vec![make(&data.tris, &data.lines, &data.smooth)];
+        levels.extend(data.coarse.iter().map(|c| make(&c.tris, &c.lines, &c.smooth)));
+        self.buffers.set(levels).is_ok()
     }
 
     /// The vertex data not uploaded yet, for tests.
@@ -1164,9 +1236,9 @@ impl GpuTimer {
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES) {
             return None;
         }
-        let buffer = |label, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false });
+        let buffer = |label, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 32, usage, mapped_at_creation: false });
         Some(Self {
-            queries: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("cad_3d_time"), ty: wgpu::QueryType::Timestamp, count: 2 }),
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("cad_3d_time"), ty: wgpu::QueryType::Timestamp, count: 4 }),
             resolve: buffer("cad_3d_time_resolve", wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
             read: buffer("cad_3d_time_read", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
             state: Arc::new(AtomicU8::new(TIMER_IDLE)),
@@ -1180,8 +1252,8 @@ impl GpuTimer {
     fn poll(&mut self, frame: u64, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, stats: &GpuStats) {
         match self.state.load(Ordering::Acquire) {
             TIMER_IDLE if self.written.swap(false, Ordering::AcqRel) => {
-                encoder.resolve_query_set(&self.queries, 0..2, &self.resolve, 0);
-                encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, 16);
+                encoder.resolve_query_set(&self.queries, 0..4, &self.resolve, 0);
+                encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, 32);
                 self.copied_at = frame;
                 self.state.store(TIMER_COPIED, Ordering::Release);
             }
@@ -1196,9 +1268,11 @@ impl GpuTimer {
             TIMER_MAPPED => {
                 if let Ok(data) = self.read.slice(..).get_mapped_range() {
                     let at = |i: usize| data.get(i * 8..i * 8 + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
-                    if let (Some(start), Some(end)) = (at(0), at(1)) {
-                        let ns = end.saturating_sub(start) as f64 * f64::from(queue.get_timestamp_period());
-                        stats.set_gpu((ns / 1e3) as u64);
+                    if let (Some(start), Some(faces), Some(edges), Some(end)) = (at(0), at(1), at(2), at(3)) {
+                        let period = f64::from(queue.get_timestamp_period());
+                        let us = |from: u64, to: u64| (to.saturating_sub(from) as f64 * period / 1e3) as u64;
+                        stats.set_gpu(us(start, end));
+                        stats.set_gpu_parts([us(start, faces), us(faces, edges), us(edges, end)]);
                     }
                 }
                 self.read.unmap();
@@ -1217,8 +1291,13 @@ impl GpuTimer {
         true
     }
 
+    /// The end of the faces (1) and of the edges (2).
+    fn stamp(&self, pass: &mut wgpu::RenderPass<'static>, at: u32) {
+        pass.write_timestamp(&self.queries, at);
+    }
+
     fn finish(&self, pass: &mut wgpu::RenderPass<'static>) {
-        pass.write_timestamp(&self.queries, 1);
+        pass.write_timestamp(&self.queries, 3);
         self.written.store(true, Ordering::Release);
     }
 }
@@ -1233,8 +1312,8 @@ pub struct Spatial3dCallback {
     pub offset: [f32; 3],
     /// Half the visible depth, in drawing units.
     pub depth_range: f32,
-    /// The drawing's geometry, in draw order.
-    pub scene: Vec<Arc<Chunk3d>>,
+    /// The drawing's geometry in view, in draw order, each with the level of detail to draw.
+    pub scene: Vec<(Arc<Chunk3d>, usize)>,
     /// What follows the camera (point markers, curves tessellated to the zoom).
     pub view: Option<Arc<Chunk3d>>,
     /// The selected objects again, in their highlight colour.
@@ -1244,11 +1323,23 @@ pub struct Spatial3dCallback {
     pub stats: Arc<GpuStats>,
     /// The frame this is drawn in.
     pub frame: u64,
+    /// What a benchmark leaves out, to measure what each part costs.
+    pub debug: PassDebug,
+}
+
+/// Switches of `ui.cameraBench`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PassDebug {
+    pub no_faces: bool,
+    pub no_edges: bool,
+    pub no_silhouettes: bool,
+    /// Draw into half the width and height: the same vertices over a quarter of the pixels.
+    pub half_resolution: bool,
 }
 
 impl Spatial3dCallback {
     fn chunks(&self) -> impl Iterator<Item = &Arc<Chunk3d>> {
-        self.scene.iter().chain(&self.view).chain(&self.overlay).chain(self.hover.as_ref().map(|(chunk, _)| chunk))
+        self.scene.iter().map(|(chunk, _)| chunk).chain(&self.view).chain(&self.overlay).chain(self.hover.as_ref().map(|(chunk, _)| chunk))
     }
 }
 
@@ -1299,32 +1390,39 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
         }
         let Some(bg3d) = &shared.bind_group3d else { return };
         let (Some(tri), Some(line), Some(smooth)) = (&shared.tri3d_pipeline, &shared.line3d_pipeline, &shared.smooth3d_pipeline) else { return };
-        pass.set_viewport(0.0, 0.0, sw as f32, sh as f32, 0.0, 1.0);
+        let part = if self.debug.half_resolution { 0.5 } else { 1.0 };
+        pass.set_viewport(0.0, 0.0, sw as f32 * part, sh as f32 * part, 0.0, 1.0);
         pass.set_bind_group(0, bg3d, &[]);
         let timed = shared.timer.as_ref().filter(|timer| timer.mark(self.frame, pass));
 
-        let scene = || self.scene.iter().filter_map(|c| c.buffers.get());
-        let view = self.view.as_ref().and_then(|c| c.buffers.get());
-        let overlay = self.overlay.as_ref().and_then(|c| c.buffers.get());
+        let scene = || self.scene.iter().filter_map(|(c, level)| c.level_buffers(*level));
+        let view = self.view.as_ref().and_then(|c| c.level_buffers(0));
+        let overlay = self.overlay.as_ref().and_then(|c| c.level_buffers(0));
         // Faces first, then the edges over them; the highlight colours over the scene's own.
         pass.set_pipeline(tri);
-        for b in scene().chain(overlay).flat_map(|c| &c.tris) {
+        for b in scene().chain(overlay).flat_map(|c| &c.tris).filter(|_| !self.debug.no_faces) {
             pass.set_vertex_buffer(0, b.buffer.slice(..));
             pass.draw(0..b.count, 0..1);
+        }
+        if let Some(timer) = timed {
+            timer.stamp(pass, 1);
         }
         pass.set_pipeline(line);
-        for b in scene().chain(view).chain(overlay).flat_map(|c| &c.lines) {
+        for b in scene().chain(view).chain(overlay).flat_map(|c| &c.lines).filter(|_| !self.debug.no_edges) {
             pass.set_vertex_buffer(0, b.buffer.slice(..));
             pass.draw(0..b.count, 0..1);
         }
+        if let Some(timer) = timed {
+            timer.stamp(pass, 2);
+        }
         pass.set_pipeline(smooth);
-        for b in scene().chain(overlay).flat_map(|c| &c.smooth) {
+        for b in scene().chain(overlay).flat_map(|c| &c.smooth).filter(|_| !self.debug.no_silhouettes) {
             pass.set_vertex_buffer(0, b.buffer.slice(..));
             pass.draw(0..2, 0..b.count);
         }
         // The hovered solid's outline, over its own edges but behind the faces in front.
         if let Some((chunk, width)) = &self.hover
-            && let Some(c) = chunk.buffers.get()
+            && let Some(c) = chunk.level_buffers(0)
         {
             let copies = line_copies(width * info.pixels_per_point);
             pass.set_pipeline(line);

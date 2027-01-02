@@ -540,7 +540,7 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("ui.inspect", "", "UI state, canvas rect, view, cursor and snap, performance, keyboard focus."),
     (
         "ui.cameraBench",
-        "{motion: orbit|pan|zoom, frames?}",
+        "{motion: orbit|pan|zoom, frames?, noFaces?, noEdges?, noSilhouettes?, halfResolution?}",
         "Move the camera one step per frame and time it; the report is in ui.inspect perf.cameraBench.",
     ),
     ("ui.elements", "{label?, role?, focused?}", "Observed visible controls with their egui id, rectangle, state and focus."),
@@ -626,6 +626,7 @@ fn perf_json(app: &CadApp) -> Value {
     let now = json!({"frameMs": app.frame_ms, "buildMs": app.canvas.build_ms, "drawMs": app.canvas.draw_ms, "meshMs": app.canvas.mesh_ms, "building": app.canvas.building(), "renderer": if app.canvas.gpu.is_some() { "gpu" } else { "cpu" }, "prims": app.canvas.list.as_ref().map(|l| l.prims.len()),
         "adapter": adapter, "backend": backend,
         "triangles": app.canvas.mesh3d_counts.0, "lines": app.canvas.mesh3d_counts.1, "solids": app.canvas.mesh3d_counts.2,
+        "drawnTriangles": app.canvas.mesh3d_drawn.0, "drawnLines": app.canvas.mesh3d_drawn.1,
         "meshRebuilds": app.canvas.mesh3d_rebuilds});
     if let (Some(all), Value::Object(now)) = (perf.as_object_mut(), now) {
         all.extend(now);
@@ -748,7 +749,14 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         "ui.cameraBench" => {
             let Some(motion) = s("motion").and_then(crate::perf::Motion::parse) else { return err("motion must be orbit, pan or zoom") };
             let frames = f("frames").unwrap_or(360.0).clamp(2.0, 3600.0) as u32;
-            app.perf.start(motion, frames, &app.session, app.canvas.mesh3d_rebuilds);
+            let off = |key: &str| p.get(key).and_then(Value::as_bool).unwrap_or(false);
+            let debug = crate::gpu::PassDebug {
+                no_faces: off("noFaces"),
+                no_edges: off("noEdges"),
+                no_silhouettes: off("noSilhouettes"),
+                half_resolution: off("halfResolution"),
+            };
+            app.perf.start(motion, frames, &app.session, app.canvas.mesh3d_rebuilds, debug);
             ctx.request_repaint();
             ok(Value::Null)
         }
