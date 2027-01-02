@@ -613,6 +613,8 @@ pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
         "snap": app.canvas.snap.map(|s| json!({"point": [s.point.x, s.point.y], "mode": s.name})),
         "session": app.session.summary(),
         "kernel": cadcraft_engine::brep::kernel::backend_status(),
+        // Which build is open: the version does not change between packages, the commit does.
+        "build": {"version": env!("CARGO_PKG_VERSION"), "commit": option_env!("CADCRAFT_BUILD_SHA")},
         "closePrompt": app.close_prompt(),
         "perf": perf_json(app),
     })
