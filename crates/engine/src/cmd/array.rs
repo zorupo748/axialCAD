@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::helpers::{line, v3};
 use super::machines::{SelOutcome, SelectPhase, number};
-use super::modify::transform_entities;
+use super::modify::{transform_entities, translate_entities_3d};
 use super::*;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -26,8 +26,6 @@ mod edit;
 const PREVIEW_LIMIT: usize = 2000;
 /// Keyword-only prompts: each typed token is matched on its own (no free text).
 const KEYWORDS: Accept = Accept { point: false, number: false, text: false, select: false, enter: true };
-
-const FLAT_LEVELS: &str = "Levels need an associative array; the copies are made on one level.";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -64,14 +62,17 @@ fn count32(n: u64) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// World transforms of the items of `p` with its base point at `base`, except the first item
-/// (the source objects themselves) and items above the first level (copies are flat).
-fn item_mats(p: &ArrayParams, base: Vec2) -> Vec<Mat3> {
+/// Where every item of `p` goes with its base point at `base`, except the first one (the source
+/// objects themselves): the transform in plan, then the height (levels and row elevation).
+fn item_places(p: &ArrayParams, base: Vec2) -> Vec<(Mat3, f64)> {
     p.items()
         .unwrap_or_default()
         .into_iter()
-        .filter(|it| it.level == 0 && (it.i, it.j) != (0, 0))
-        .map(|it| Mat3::translate(base + it.insert.xy()).then_before(Mat3::rotate(it.rotation)).then_before(Mat3::translate(-base)))
+        .filter(|it| (it.i, it.j, it.level) != (0, 0, 0))
+        .map(|it| {
+            let m = Mat3::translate(base + it.insert.xy()).then_before(Mat3::rotate(it.rotation)).then_before(Mat3::translate(-base));
+            (m, it.insert.z)
+        })
         .collect()
 }
 
@@ -164,10 +165,7 @@ fn create(s: &mut Session, objs: &[Handle], base: Vec2, p: ArrayParams, assoc: b
         let h = make_assoc(s, objs, base, p)?;
         return Ok(json!({ "handle": h.hex(), "created": copies, "associative": true }));
     }
-    if p.levels > 1 {
-        s.echo(FLAT_LEVELS);
-    }
-    let n = copy_all(s, objs, item_mats(&p, base).into_iter())?;
+    let n = copy_all(s, objs, item_places(&p, base).into_iter())?;
     Ok(json!({ "created": n }))
 }
 
@@ -185,12 +183,25 @@ pub(crate) fn explode_array(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
             EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => d.block(&i.block).map(|b| (i.transform(b.base.xy()), b)),
             _ => None,
         };
+        // The block transforms are plan ones: the heights of the array and of the item are added.
         match source {
-            Some((im, b)) => out.extend(b.entities.iter().map(|se| placed(&item, se, &im))),
-            None => out.push(item),
+            Some((im, b)) => {
+                let z = match &item.kind {
+                    EntityKind::Insert(i) => ins.insert.z + ins.scale.z * i.insert.z,
+                    _ => ins.insert.z,
+                };
+                out.extend(b.entities.iter().map(|se| raised(placed(&item, se, &im), z)));
+            }
+            None => out.push(raised(item, ins.insert.z)),
         }
     }
     Some(out)
+}
+
+/// `e` moved up by `dz`.
+fn raised(mut e: Entity, dz: f64) -> Entity {
+    e.kind.translate_3d(Vec3::new(0.0, 0.0, dz), e.common.extrusion);
+    e
 }
 
 /// `child` of a block referenced by `parent`, moved by `m`, with layer 0 and ByBlock properties
@@ -240,16 +251,20 @@ fn max_count(s: &Session, others: u64, objs: usize) -> u64 {
     (s.settings.maxarray / others.max(1).saturating_mul(objs.max(1) as u64)).max(1)
 }
 
-fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) -> Result<usize> {
+fn copy_all(s: &mut Session, hs: &[Handle], places: impl Iterator<Item = (Mat3, f64)>) -> Result<usize> {
     let mut n = 0;
-    for m in mats {
-        n += transform_entities(s, hs, &m, true)?.len();
+    for (m, dz) in places {
+        let made = transform_entities(s, hs, &m, true)?;
+        if dz != 0.0 {
+            translate_entities_3d(s, &made, Vec3::new(0.0, 0.0, dz), false)?;
+        }
+        n += made.len();
     }
     Ok(n)
 }
 
 /// The objects transformed by each matrix, for the preview.
-fn preview_copies(s: &Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) -> Vec<EntityKind> {
+fn preview_copies(s: &Session, hs: &[Handle], places: impl Iterator<Item = (Mat3, f64)>) -> Vec<EntityKind> {
     let Ok(d) = s.doc() else { return Vec::new() };
     let src: Vec<(EntityKind, Vec3)> =
         hs.iter().take(PREVIEW_LIMIT).filter_map(|h| d.entity(*h)).map(|e| (e.kind.clone(), e.common.extrusion)).collect();
@@ -257,13 +272,14 @@ fn preview_copies(s: &Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) 
         return Vec::new();
     }
     let mut out = Vec::new();
-    for m in mats {
+    for (m, dz) in places {
         for (k, ext) in &src {
             if out.len() >= PREVIEW_LIMIT {
                 return out;
             }
             let mut k = k.clone();
             k.transform(&m, *ext);
+            k.translate_3d(Vec3::new(0.0, 0.0, dz), *ext);
             out.push(k);
         }
     }
@@ -539,7 +555,7 @@ impl RectM {
             axis_angle: 0.0,
             row_elevation: self.elev,
         });
-        params(kind, if self.assoc { self.levels } else { 1 }, self.ls)
+        params(kind, self.levels, self.ls)
     }
 
     /// A distance typed or picked (from the base point); Enter keeps `cur`.
@@ -554,11 +570,7 @@ impl RectM {
     }
 
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
-        let levels = if self.assoc { self.levels } else { 1 };
-        check_size(s, self.rows.saturating_mul(self.cols).saturating_mul(levels), self.objs.len())?;
-        if !self.assoc && self.levels > 1 {
-            s.echo(FLAT_LEVELS);
-        }
+        check_size(s, self.rows.saturating_mul(self.cols).saturating_mul(self.levels), self.objs.len())?;
         create(s, &self.objs.clone(), self.base, self.params(), self.assoc)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
@@ -719,9 +731,6 @@ impl Interactive for RectM {
             (LevelsSpace, _) => match self.distance(&i, self.ls)? {
                 Some(d) => {
                     self.ls = d;
-                    if !self.assoc && self.levels > 1 {
-                        s.echo(FLAT_LEVELS);
-                    }
                     Main
                 }
                 None => stage,
@@ -785,7 +794,7 @@ impl Interactive for RectM {
         if !self.sel.done {
             return Vec::new();
         }
-        let mut out = preview_copies(s, &self.objs, item_mats(&self.params(), self.base).into_iter());
+        let mut out = preview_copies(s, &self.objs, item_places(&self.params(), self.base).into_iter());
         match (self.stage, self.corner) {
             (RStage::UnitCell, Some(c)) => out.push(line(c, cursor)),
             (
@@ -922,15 +931,11 @@ impl PolarM {
             row_spacing: self.rs,
             row_elevation: self.elev,
         });
-        params(kind, if self.assoc { self.levels } else { 1 }, self.ls)
+        params(kind, self.levels, self.ls)
     }
 
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
-        let levels = if self.assoc { self.levels } else { 1 };
-        check_size(s, self.items.saturating_mul(self.rows).saturating_mul(levels), self.objs.len())?;
-        if !self.assoc && self.levels > 1 {
-            s.echo(FLAT_LEVELS);
-        }
+        check_size(s, self.items.saturating_mul(self.rows).saturating_mul(self.levels), self.objs.len())?;
         let base = self.base_point(s, self.center);
         create(s, &self.objs.clone(), base, self.params(base, self.center), self.assoc)?;
         s.set_selection(Vec::new());
@@ -1105,9 +1110,6 @@ impl Interactive for PolarM {
             (LevelsSpace, _) => match self.distance(&i, self.ls)? {
                 Some(d) => {
                     self.ls = d;
-                    if !self.assoc && self.levels > 1 {
-                        s.echo(FLAT_LEVELS);
-                    }
                     Main
                 }
                 None => stage,
@@ -1166,7 +1168,7 @@ impl Interactive for PolarM {
             _ => self.center,
         };
         let base = self.base_point(s, center);
-        preview_copies(s, &self.objs, item_mats(&self.params(base, center), base).into_iter())
+        preview_copies(s, &self.objs, item_places(&self.params(base, center), base).into_iter())
     }
 }
 
@@ -1183,7 +1185,7 @@ mod tests {
     fn polar_angles() {
         // Base point (1,0) around the origin. Full circle: 4 items 90° apart; partial: the last
         // item sits at the fill angle.
-        let at = |p: &ArrayParams| -> Vec<Vec2> { item_mats(p, Vec2::X).iter().map(|m| m.apply(Vec2::X)).collect() };
+        let at = |p: &ArrayParams| -> Vec<Vec2> { item_places(p, Vec2::X).iter().map(|(m, _)| m.apply(Vec2::X)).collect() };
         let a = at(&polar(4, 360.0));
         assert_eq!(a.len(), 3);
         assert!(a[0].near(Vec2::new(0.0, 1.0), 1e-9) && a[2].near(Vec2::new(0.0, -1.0), 1e-9));
