@@ -71,7 +71,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(StlOutM::new())))
             .noundo(),
         CommandSpec::new("export.stl", "Export STL", run_export_stl)
-            .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64} — CLI: path required; desktop MCP: use the export_stl tool instead (path is confined to the configured export folder)")
+            .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64} — CLI: path required; desktop MCP: use the export_stl tool instead (path is confined to the active default or configured export folder)")
             .noundo(),
     ]
 }

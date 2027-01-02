@@ -17,6 +17,7 @@ use crate::mcp_credentials::{self, Action};
 
 const SETTINGS: &str = "axialcad-native-mcp";
 const DEFAULT_PORT: u16 = 7978;
+const DEFAULT_EXPORT_FOLDER: &str = "axialCAD-export";
 /// Long enough for a stopped OAuth bridge to exit and free its port.
 /// Most writes whose outcome is remembered; as many as operation ids are accepted.
 const MAX_OUTCOMES: usize = 4096;
@@ -65,6 +66,7 @@ pub(crate) struct Panel {
     autostart: bool,
     edit: bool,
     destructive: bool,
+    /// Manually chosen folder. Empty means that the computed default is in use.
     export_directory: String,
     pending_export_folder: Option<std::sync::mpsc::Receiver<Option<String>>>,
     port: u16,
@@ -199,6 +201,7 @@ impl Panel {
             crate::mcp_state::oauth_state_dir(),
             crate::mcp_state::legacy_store_present(),
             Arc::new(mcp_credentials::run),
+            default_export_directory(),
         )
     }
 
@@ -249,18 +252,21 @@ impl Panel {
         oauth_state_dir: Option<PathBuf>,
         oauth_adopt_legacy_key: bool,
         credential_runner: CredentialRunner,
+        default_export_directory: Option<PathBuf>,
     ) -> Self {
         let config: Value = config_override
             .unwrap_or_else(|| storage.and_then(|s| s.get_string(SETTINGS)).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default());
         let flag = |name| config.get(name).and_then(Value::as_bool).unwrap_or(false);
         let permission = Arc::new(AtomicBool::new(false));
         let export_directory = config.get("export_directory").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let export_state =
+            ExportDirectory { selected: (!export_directory.is_empty()).then(|| PathBuf::from(&export_directory)), default: default_export_directory };
         let backend = LocalBackend {
             tx,
             wake,
             edit: false,
             destructive: false,
-            export_directory: Arc::new(Mutex::new(resolve_export_directory(&export_directory))),
+            export_directory: Arc::new(Mutex::new(export_state)),
             permission: Arc::clone(&permission),
             operation: None,
             outcomes: Arc::default(),
@@ -490,13 +496,14 @@ impl Panel {
         self.stop();
         let permission = Arc::new(AtomicBool::new(true));
         let backend = LocalBackend { edit: self.edit, destructive: self.destructive, permission: Arc::clone(&permission), ..self.backend.clone() };
+        let export_error = if self.edit { self.prepare_export_directory().err() } else { None };
         let operations = Mutex::new(HashSet::new());
         match NativeGateway::start_paired(self.port, token, Arc::new(move |message| dispatch(&backend, &operations, message))) {
             Ok(gateway) => {
                 self.permission = permission;
                 self.gateway = Some(gateway);
                 self.pairing_recovery = false;
-                self.notice.clear();
+                self.notice = export_error.unwrap_or_default();
                 if self.remote_enabled {
                     self.start_remote();
                 }
@@ -512,6 +519,11 @@ impl Panel {
                 }
             }
         }
+    }
+
+    fn prepare_export_directory(&self) -> Result<(), String> {
+        let state = self.backend.export_directory.lock().map_err(|_| "STL export folder state unavailable".to_string())?.clone();
+        prepare_export_directory_for_state(&state, self.edit)
     }
 
     pub(crate) fn stop(&mut self) {
@@ -1153,9 +1165,9 @@ impl Panel {
             if let Some(rx) = self.pending_export_folder.take() {
                 match rx.try_recv() {
                     Ok(Some(path)) => {
-                        self.export_directory = path;
-                        if let Ok(mut selected) = self.backend.export_directory.lock() {
-                            *selected = resolve_export_directory(&self.export_directory);
+                        self.export_directory = path.clone();
+                        if let Ok(mut state) = self.backend.export_directory.lock() {
+                            state.selected = Some(PathBuf::from(path));
                         }
                     }
                     Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
@@ -1164,9 +1176,17 @@ impl Panel {
                     }
                 }
             }
+            let export_location = self
+                .backend
+                .export_directory
+                .lock()
+                .ok()
+                .map(|state| (state.requested_path().map(|path| path.to_string_lossy().into_owned()), state.is_default()))
+                .unwrap_or((None, false));
+            let open_folder_path = export_location.0.clone();
             ui.horizontal(|ui| {
                 ui.label(tl!("STL export folder"));
-                if ui.button(tl!("Choose folder")).clicked() && self.pending_export_folder.is_none() {
+                if ui.button(tl!("Change folder")).clicked() && self.pending_export_folder.is_none() {
                     let title = tl!("Choose STL export folder").to_owned();
                     let (tx, rx) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
@@ -1175,11 +1195,36 @@ impl Panel {
                     });
                     self.pending_export_folder = Some(rx);
                 }
+                if ui.add_enabled(open_folder_path.is_some(), egui::Button::new(tl!("Open folder"))).clicked()
+                    && let Some(path) = open_folder_path.as_deref()
+                    && let Err(error) = open_folder(Path::new(path))
+                {
+                    self.notice = error;
+                }
+                if ui.button(tl!("Use default folder")).clicked() {
+                    self.export_directory.clear();
+                    if let Ok(mut state) = self.backend.export_directory.lock() {
+                        state.selected = None;
+                    }
+                    if self.edit && self.is_running()
+                        && let Err(error) = self.prepare_export_directory()
+                    {
+                        self.notice = error;
+                    }
+                }
             });
-            if self.export_directory.is_empty() {
-                ui.label(tl!("Choose a folder to enable MCP STL export."));
-            } else {
-                ui.monospace(&self.export_directory);
+            match export_location.0 {
+                Some(path) if export_location.1 => {
+                    ui.label(tl!("Default STL export folder"));
+                    ui.monospace(path);
+                }
+                Some(path) => {
+                    ui.label(tl!("Chosen STL export folder"));
+                    ui.monospace(path);
+                }
+                None => {
+                    ui.label(tl!("STL export folder is unavailable."));
+                }
             }
             ui.separator();
             ui.collapsing(tl!("Remote access · ChatGPT"), |ui| {
@@ -1389,7 +1434,7 @@ struct LocalBackend {
     wake: ControlWake,
     edit: bool,
     destructive: bool,
-    export_directory: Arc<Mutex<Option<PathBuf>>>,
+    export_directory: Arc<Mutex<ExportDirectory>>,
     permission: Arc<AtomicBool>,
     /// `operationId` of the write this copy is carrying out.
     operation: Option<String>,
@@ -1447,7 +1492,7 @@ impl Backend for LocalBackend {
                     if !self.edit {
                         return Err("Drawing edits must be enabled before STL export".into());
                     }
-                    validate_safe_stl_path(&params["params"], &self.export_directory)?;
+                    validate_safe_stl_path(&params["params"], &self.export_directory, self.edit)?;
                 } else if !matches!(command, "entities" | "texts") {
                     local_policy::validate_with(self.edit, self.destructive, command, &params["params"])?;
                 }
@@ -1500,25 +1545,250 @@ impl Backend for LocalBackend {
     }
 }
 
-fn resolve_export_directory(directory: &str) -> Option<PathBuf> {
-    let path = Path::new(directory).canonicalize().ok()?;
-    path.is_dir().then_some(path)
+#[derive(Clone, Debug, Default)]
+struct ExportDirectory {
+    /// The folder chosen by the user. `None` means the computed default.
+    selected: Option<PathBuf>,
+    /// Computed at startup; it is never persisted as a manual choice.
+    default: Option<PathBuf>,
 }
 
-fn validate_safe_stl_path(params: &Value, export_directory: &Mutex<Option<PathBuf>>) -> Result<(), String> {
+impl ExportDirectory {
+    fn is_default(&self) -> bool {
+        self.selected.is_none()
+    }
+
+    fn requested_path(&self) -> Option<&Path> {
+        self.selected.as_deref().or(self.default.as_deref())
+    }
+}
+
+fn default_export_directory() -> Option<PathBuf> {
+    let documents = system_documents_dir();
+    let data = axialcad_data_dir();
+    default_export_directory_from(documents.as_deref(), data.as_deref())
+}
+
+/// The application data directory is the fallback when the system documents
+/// directory is unavailable. Honor explicit profile overrides as well.
+fn axialcad_data_dir() -> Option<PathBuf> {
+    for name in ["AXIALCAD_CONFIG_DIR", "CADCRAFT_CONFIG_DIR"] {
+        if let Some(path) = std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from) {
+            return Some(path);
+        }
+    }
+    eframe::storage_dir(crate::APP_ID).or_else(crate::config_dir)
+}
+
+fn default_export_directory_from(documents: Option<&Path>, data: Option<&Path>) -> Option<PathBuf> {
+    let base = documents.filter(|path| path.is_dir()).or(data)?;
+    let base = if base.is_absolute() { base.to_path_buf() } else { std::env::current_dir().ok()?.join(base) };
+    Some(base.join(DEFAULT_EXPORT_FOLDER))
+}
+
+#[cfg(target_os = "windows")]
+fn system_documents_dir() -> Option<PathBuf> {
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetFolderPath('MyDocuments')"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    let path = stdout.lines().rev().find(|line| !line.trim().is_empty())?.trim();
+    let path = PathBuf::from(path);
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(target_os = "macos")]
+fn system_documents_dir() -> Option<PathBuf> {
+    let output = std::process::Command::new("osascript").args(["-e", "POSIX path of (path to documents folder)"]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    let path = PathBuf::from(stdout.trim());
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn system_documents_dir() -> Option<PathBuf> {
+    xdg_documents_dir()
+}
+
+/// Read the XDG documents directory without assuming a localized folder name.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn xdg_documents_dir() -> Option<PathBuf> {
+    // Flatpak may expose the host documents directory through the document
+    // portal instead of the sandbox's own XDG configuration.
+    if let Some(path) = std::env::var_os("XDG_DOCUMENTS_DIR").filter(|value| !value.is_empty()).map(PathBuf::from)
+        && path.is_absolute()
+        && path.is_dir()
+    {
+        return Some(path);
+    }
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        let portal = PathBuf::from("/run/host/user-documents");
+        if portal.is_dir() {
+            return Some(portal);
+        }
+    }
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty()).map(PathBuf::from)?;
+    if !home.is_absolute() {
+        return None;
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let contents = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
+    xdg_documents_dir_from(&contents, &home)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn xdg_documents_dir_from(contents: &str, home: &Path) -> Option<PathBuf> {
+    contents.lines().find_map(|line| {
+        let line = line.trim();
+        if line.starts_with('#') {
+            return None;
+        }
+        let (key, value) = line.split_once('=')?;
+        if key.trim() != "XDG_DOCUMENTS_DIR" {
+            return None;
+        }
+        let value = parse_xdg_directory_value(value.trim())?;
+        let path = expand_xdg_home(&value, home)?;
+        path.is_absolute().then_some(path)
+    })
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn parse_xdg_directory_value(raw: &str) -> Option<String> {
+    let inner = if let Some(rest) = raw.strip_prefix('"') { rest.strip_suffix('"')? } else { raw };
+    let mut value = String::new();
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            value.push(chars.next()?);
+        } else {
+            value.push(ch);
+        }
+    }
+    Some(value)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn expand_xdg_home(value: &str, home: &Path) -> Option<PathBuf> {
+    if value == "$HOME" || value == "${HOME}" {
+        return Some(home.to_path_buf());
+    }
+    if let Some(rest) = value.strip_prefix("$HOME/").or_else(|| value.strip_prefix("${HOME}/")) {
+        return Some(home.join(rest));
+    }
+    let path = PathBuf::from(value);
+    path.is_absolute().then_some(path)
+}
+
+fn prepare_export_directory_for_state(state: &ExportDirectory, edit: bool) -> Result<(), String> {
+    if !edit || !state.is_default() {
+        return Ok(());
+    }
+    resolve_export_directory(state, true).map(|_| ())
+}
+
+/// Resolve the active folder. Only the computed default may be created; a
+/// manually chosen folder is never recreated or silently replaced.
+fn resolve_export_directory(state: &ExportDirectory, create_default: bool) -> Result<PathBuf, String> {
+    if let Some(selected) = &state.selected {
+        return resolve_chosen_export_directory(selected);
+    }
+    let default = state.default.as_ref().ok_or_else(|| "Cannot determine the default STL export folder".to_string())?;
+    resolve_default_export_directory(default, create_default)
+}
+
+fn resolve_chosen_export_directory(path: &Path) -> Result<PathBuf, String> {
+    match path.canonicalize() {
+        Ok(resolved) if resolved.is_dir() => Ok(resolved),
+        Ok(_) => Err(format!("STL export folder is not a directory: {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(format!("STL export folder does not exist: {}", path.display())),
+        Err(error) => Err(format!("Cannot access STL export folder {}: {error}", path.display())),
+    }
+}
+
+fn resolve_default_export_directory(path: &Path, create: bool) -> Result<PathBuf, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => check_default_export_directory(path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Err(format!("Default STL export folder does not exist: {}", path.display()));
+            }
+            std::fs::create_dir_all(path).map_err(|error| format!("Cannot create default STL export folder {}: {error}", path.display()))?;
+            check_default_export_directory(path)?;
+        }
+        Err(error) => return Err(format!("Cannot inspect default STL export folder {}: {error}", path.display())),
+    }
+    let resolved = path.canonicalize().map_err(|error| format!("Cannot resolve default STL export folder {}: {error}", path.display()))?;
+    if !resolved.is_dir() {
+        return Err(format!("Default STL export folder is not a directory: {}", path.display()));
+    }
+    Ok(resolved)
+}
+
+fn check_default_export_directory(path: &Path) -> Result<(), String> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!("Default STL export folder does not exist: {}", path.display())
+        } else {
+            format!("Cannot inspect default STL export folder {}: {error}", path.display())
+        }
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!("Default STL export folder must not be a symbolic link: {}", path.display()));
+    }
+    if !metadata.is_dir() {
+        return Err(format!("Default STL export folder is not a directory: {}", path.display()));
+    }
+    Ok(())
+}
+
+fn open_folder(path: &Path) -> Result<(), String> {
+    if !path.is_dir() {
+        return Err(format!("STL export folder is unavailable: {}", path.display()));
+    }
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("explorer.exe");
+        command.arg(path);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(path);
+        command
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(path);
+        command
+    };
+    command.spawn().map(|_| ()).map_err(|error| format!("Cannot open STL export folder {}: {error}", path.display()))
+}
+
+fn validate_safe_stl_path(params: &Value, export_directory: &Mutex<ExportDirectory>, create_default: bool) -> Result<(), String> {
     let output = params.get("path").and_then(Value::as_str).ok_or("STL export path is missing")?;
     let output = Path::new(output);
     if !output.is_absolute() {
-        return Err("STL export path must be inside the selected export folder".into());
+        return Err("STL export path must be inside the active export folder".into());
     }
-    let selected = export_directory
-        .lock()
-        .map_err(|_| "STL export folder state unavailable")?
-        .clone()
-        .ok_or("Choose an existing STL export folder in MCP settings")?;
+    let state = export_directory.lock().map_err(|_| "STL export folder state unavailable")?.clone();
+    let selected = resolve_export_directory(&state, create_default)?;
     let parent = output.parent().ok_or("STL export path has no parent folder")?.canonicalize().map_err(|_| "STL export folder is unavailable")?;
     if parent != selected {
-        return Err("STL exports are restricted to the selected folder".into());
+        return Err("STL exports are restricted to the active export folder".into());
     }
     let filename = output.file_name().and_then(|name| name.to_str()).ok_or("STL export filename is invalid")?;
     let Some(stem) = filename.strip_suffix(".stl") else {
@@ -1590,19 +1860,23 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             if let Err(error) = claim_operation(operations, args.get("operationId").and_then(Value::as_str)) {
                 return invalid(error);
             }
-            let directory = match backend.export_directory.lock() {
-                Ok(selected) => selected.clone(),
+            let state = match backend.export_directory.lock() {
+                Ok(state) => state.clone(),
                 Err(_) => return invalid("STL export folder state unavailable"),
             };
-            let Some(directory) = directory else { return invalid("Choose an existing STL export folder in MCP settings") };
+            let directory = match resolve_export_directory(&state, true) {
+                Ok(directory) => directory,
+                Err(error) => return invalid(error.as_str()),
+            };
             let nonce = match cadcraft_mcp::control_token::random_id() {
                 Ok(nonce) => nonce,
                 Err(_) => return invalid("Secure randomness unavailable for the STL filename"),
             };
             let output = directory.join(format!("{name}-{nonce}.stl"));
+            let output_path = output.to_string_lossy().into_owned();
             let params = json!({
                 "handles":handles,
-                "path":output.to_string_lossy(),
+                "path":output_path.clone(),
                 "unit":"mm",
                 "save_units":false,
                 "tolerance_mm":tolerance
@@ -1610,7 +1884,12 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             let mut call_backend = backend.clone();
             call_backend.operation = args.get("operationId").and_then(Value::as_str).map(str::to_owned);
             return Some(match call_backend.call("engine.execute", json!({"command":"export.stl","params":params})) {
-                Ok(result) => tool_reply(message["id"].clone(), result, false),
+                Ok(mut result) => {
+                    if let Some(object) = result.as_object_mut() {
+                        object.insert("path".into(), json!(output_path));
+                    }
+                    tool_reply(message["id"].clone(), result, false)
+                }
                 Err(error) => tool_reply(message["id"].clone(), json!({"error":error}), true),
             });
         }
@@ -1723,11 +2002,11 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             "inputSchema":{"type":"object","properties":{"operationId":{"type":"string","minLength":16,"maxLength":64}},"required":["operationId"]},
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
         }));
-        // Always listed so MCP clients can discover STL export; calling it
-        // without a configured export folder returns a clear error.
+        // Always listed so MCP clients can discover STL export. The default
+        // folder is computed by the desktop; MCP clients cannot choose it.
         tools.push(json!({
             "name":"export_stl",
-            "description":"Export selected solid handles as a validated STL into the folder explicitly selected in axialCAD's MCP settings (Tools → MCP → STL export folder). The filename is generated and existing files are never overwritten. Requires drawing edits enabled and an export folder chosen.",
+            "description":"Export selected solid handles as a validated STL into the default axialCAD-export folder in the system documents folder, or into the folder chosen in axialCAD's MCP panel. The default is created when drawing edits are enabled and recreated if deleted; a missing chosen folder returns an error with its path. The filename is generated, existing files are never overwritten, and the full created path is returned. Requires drawing edits enabled. MCP clients cannot choose or change the folder.",
             "inputSchema":{
                 "type":"object",
                 "properties":{
@@ -2059,7 +2338,7 @@ mod tests {
             wake: Arc::new(|| {}),
             edit: false,
             destructive: false,
-            export_directory: Arc::new(Mutex::new(None)),
+            export_directory: Arc::default(),
             permission: Arc::new(AtomicBool::new(true)),
             operation: None,
             outcomes: Arc::default(),
@@ -2087,66 +2366,211 @@ mod tests {
         worker.join().unwrap();
     }
 
-    #[test]
-    fn stl_exports_are_confined_to_the_selected_folder_and_never_overwrite() {
-        let root = std::env::temp_dir().join(format!("axialcad-mcp-export-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let selected = root.join("selected");
-        std::fs::create_dir_all(&selected).unwrap();
-        let directory = Arc::new(Mutex::new(resolve_export_directory(selected.to_str().unwrap())));
-        let output = selected.join("axialcad-random.stl");
-        assert!(validate_safe_stl_path(&json!({"path":output}), &directory).is_ok());
-        assert!(validate_safe_stl_path(&json!({"path":root.join("outside.stl")}), &directory).is_err());
-        std::fs::write(&output, b"existing").unwrap();
-        assert!(validate_safe_stl_path(&json!({"path":output}), &directory).is_err());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn stl_tool_is_advertised_after_folder_selection_and_uses_generated_confined_path() {
-        let root = std::env::temp_dir().join(format!("axialcad-mcp-export-tool-{}", std::process::id()));
+    fn export_test_root(tag: &str) -> PathBuf {
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("axialcad-mcp-export-{tag}-{}-{sequence}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let selected = resolve_export_directory(root.to_str().unwrap()).unwrap();
-        let (tx, rx) = mpsc::sync_channel(4);
-        let backend = LocalBackend {
+        root
+    }
+
+    fn stl_backend(tx: mpsc::SyncSender<ControlRequest>, edit: bool, state: ExportDirectory) -> LocalBackend {
+        LocalBackend {
             tx,
             wake: Arc::new(|| {}),
-            edit: true,
+            edit,
             destructive: false,
-            export_directory: Arc::new(Mutex::new(Some(selected.clone()))),
+            export_directory: Arc::new(Mutex::new(state)),
             permission: Arc::new(AtomicBool::new(true)),
             operation: None,
             outcomes: Arc::default(),
-        };
+        }
+    }
+
+    fn stl_request(operation_id: &str) -> Value {
+        json!({
+            "jsonrpc":"2.0",
+            "id":2,
+            "method":"tools/call",
+            "params":{
+                "name":"export_stl",
+                "arguments":{"handles":["10"],"operationId":operation_id}
+            }
+        })
+    }
+
+    fn export_with_mock_backend(backend: &LocalBackend, rx: mpsc::Receiver<ControlRequest>, operation_id: &str) -> (Value, PathBuf) {
         let operations = Mutex::new(HashSet::new());
-        let listing = dispatch(&backend, &operations, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
-        assert!(listing["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "export_stl"));
         let worker = std::thread::spawn(move || {
             let request = rx.recv_timeout(Duration::from_secs(2)).unwrap();
             assert!(request.begin());
             assert_eq!(request.params["command"], "export.stl");
             let output = PathBuf::from(request.params["params"]["path"].as_str().unwrap());
-            assert_eq!(output.parent(), Some(selected.as_path()));
-            assert_eq!(output.extension().and_then(|extension| extension.to_str()), Some("stl"));
             request.reply.send(json!({"ok":true,"result":{"status":"ok"}})).unwrap();
+            output
         });
-        let response = dispatch(
-            &backend,
-            &operations,
-            json!({
-                "jsonrpc":"2.0",
-                "id":2,
-                "method":"tools/call",
-                "params":{
-                    "name":"export_stl",
-                    "arguments":{"handles":["10"],"operationId":"0123456789abcdef"}
-                }
-            }),
-        )
-        .unwrap();
+        let response = dispatch(backend, &operations, stl_request(operation_id)).unwrap();
+        let output = worker.join().unwrap();
+        (response, output)
+    }
+
+    #[test]
+    fn stl_exports_are_confined_to_the_chosen_folder_and_never_overwrite() {
+        let root = export_test_root("confined");
+        let selected = root.join("selected");
+        std::fs::create_dir_all(&selected).unwrap();
+        let state = ExportDirectory { selected: Some(selected.clone()), default: Some(root.join("default")) };
+        let directory = Arc::new(Mutex::new(state));
+        let output = selected.join("axialcad-random.stl");
+        assert!(validate_safe_stl_path(&json!({"path":output}), &directory, true).is_ok());
+        assert!(validate_safe_stl_path(&json!({"path":root.join("outside.stl")}), &directory, true).is_err());
+        std::fs::write(&output, b"existing").unwrap();
+        assert!(validate_safe_stl_path(&json!({"path":output}), &directory, true).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stl_tool_uses_the_chosen_folder_and_returns_the_full_path() {
+        let root = export_test_root("chosen-tool");
+        let selected = root.join("selected");
+        std::fs::create_dir_all(&selected).unwrap();
+        let state = ExportDirectory { selected: Some(selected.clone()), default: Some(root.join("default")) };
+        let (tx, rx) = mpsc::sync_channel(4);
+        let backend = stl_backend(tx, true, state);
+        let operations = Mutex::new(HashSet::new());
+        let listing = dispatch(&backend, &operations, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
+        let tool = listing["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "export_stl").unwrap();
+        assert!(tool["description"].as_str().unwrap().contains("full created path"));
+        let (response, output) = export_with_mock_backend(&backend, rx, "0123456789abcdef");
+        let selected = selected.canonicalize().unwrap();
+        assert_eq!(output.parent(), Some(selected.as_path()));
+        assert_eq!(output.extension().and_then(|extension| extension.to_str()), Some("stl"));
         assert_eq!(response["result"]["structuredContent"]["status"], "ok");
-        worker.join().unwrap();
+        assert_eq!(response["result"]["structuredContent"]["path"], json!(output.to_string_lossy()));
+        assert!(!root.join("default").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stl_default_folder_requires_edits_and_is_recreated_for_export() {
+        let root = export_test_root("default-recreated");
+        let documents = root.join("documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        let default = documents.join(DEFAULT_EXPORT_FOLDER);
+        let state = ExportDirectory { selected: None, default: Some(default.clone()) };
+
+        let (tx, rx) = mpsc::sync_channel(4);
+        let read_only = stl_backend(tx, false, state.clone());
+        let response = dispatch(&read_only, &Mutex::new(HashSet::new()), stl_request("read-only-operation-1")).unwrap();
+        assert!(response["error"].is_object());
+        assert!(!default.exists(), "read-only export must not create the folder");
+        assert!(rx.try_recv().is_err(), "read-only export must not reach the drawing");
+
+        let (tx, rx) = mpsc::sync_channel(4);
+        let editable = stl_backend(tx, true, state.clone());
+        let (response, output) = export_with_mock_backend(&editable, rx, "default-operation-0001");
+        assert!(default.is_dir());
+        let resolved_default = default.canonicalize().unwrap();
+        assert_eq!(response["result"]["structuredContent"]["path"], json!(output.to_string_lossy()));
+        assert!(output.starts_with(&resolved_default));
+
+        std::fs::remove_dir_all(&default).unwrap();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let editable = stl_backend(tx, true, state);
+        let (_response, output) = export_with_mock_backend(&editable, rx, "default-operation-0002");
+        assert!(default.is_dir(), "export must recreate a deleted default folder");
+        assert!(output.starts_with(&resolved_default));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stl_default_folder_is_prepared_at_startup_only_with_edits() {
+        let root = export_test_root("startup");
+        let default = root.join("default");
+        let state = ExportDirectory { selected: None, default: Some(default.clone()) };
+        prepare_export_directory_for_state(&state, false).unwrap();
+        assert!(!default.exists());
+        prepare_export_directory_for_state(&state, true).unwrap();
+        assert!(default.is_dir());
+
+        let chosen = root.join("chosen-missing");
+        let manual = ExportDirectory { selected: Some(chosen.clone()), default: Some(root.join("other-default")) };
+        prepare_export_directory_for_state(&manual, true).unwrap();
+        assert!(!chosen.exists(), "a missing manually chosen folder must not be created");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stl_chosen_folder_that_was_deleted_reports_its_path_without_fallback() {
+        let root = export_test_root("chosen-deleted");
+        let selected = root.join("chosen");
+        std::fs::create_dir_all(&selected).unwrap();
+        let default = root.join("default");
+        let state = ExportDirectory { selected: Some(selected.clone()), default: Some(default.clone()) };
+        std::fs::remove_dir_all(&selected).unwrap();
+        let error = resolve_export_directory(&state, true).unwrap_err();
+        assert!(error.contains(&selected.to_string_lossy().into_owned()), "{error}");
+        assert!(!default.exists(), "a deleted chosen folder must not fall back to the default");
+
+        let (tx, rx) = mpsc::sync_channel(4);
+        let backend = stl_backend(tx, true, state);
+        let response = dispatch(&backend, &Mutex::new(HashSet::new()), stl_request("chosen-deleted-operation")).unwrap();
+        assert!(response["error"]["message"].as_str().is_some_and(|message| message.contains(&selected.to_string_lossy().into_owned())));
+        assert!(rx.try_recv().is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stl_default_folder_rejects_a_file_or_symbolic_link() {
+        let root = export_test_root("invalid-default");
+        let file = root.join("occupied");
+        std::fs::write(&file, b"keep me").unwrap();
+        let state = ExportDirectory { selected: None, default: Some(file.clone()) };
+        let error = resolve_export_directory(&state, true).unwrap_err();
+        assert!(error.contains("not a directory"), "{error}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep me");
+
+        #[cfg(unix)]
+        {
+            let target = root.join("target");
+            std::fs::create_dir_all(&target).unwrap();
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let state = ExportDirectory { selected: None, default: Some(link.clone()) };
+            let error = resolve_export_directory(&state, true).unwrap_err();
+            assert!(error.contains("symbolic link"), "{error}");
+            assert!(error.contains(&link.to_string_lossy().into_owned()), "{error}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stl_default_folder_uses_documents_then_data_fallback() {
+        let root = export_test_root("default-paths");
+        let documents = root.join("documents");
+        let data = root.join("data");
+        std::fs::create_dir_all(&documents).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        assert_eq!(default_export_directory_from(Some(&documents), Some(&data)), Some(documents.join(DEFAULT_EXPORT_FOLDER)));
+        let missing = root.join("missing-documents");
+        assert_eq!(default_export_directory_from(Some(&missing), Some(&data)), Some(data.join(DEFAULT_EXPORT_FOLDER)));
+        assert_eq!(default_export_directory_from(None, Some(&data)), Some(data.join(DEFAULT_EXPORT_FOLDER)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test]
+    fn xdg_documents_directory_comes_from_user_dirs() {
+        let root = export_test_root("xdg");
+        let home = root.join("home");
+        let config = home.join(".config");
+        let documents = home.join("Docs");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&documents).unwrap();
+        let contents = "# system user dirs\nXDG_DOCUMENTS_DIR=\"$HOME/Docs\"\n";
+        assert_eq!(xdg_documents_dir_from(contents, &home), Some(documents));
+        assert_eq!(xdg_documents_dir_from("XDG_DOCUMENTS_DIR=\"relative/path\"", &home), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2173,7 +2597,19 @@ mod tests {
                 let _ = guard.send(());
             }
         });
-        let panel = Panel::load_with(None, storage, tx, wake, secret_service, profile.into(), legacy_profile.into(), None, false, runner);
+        let panel = Panel::load_with(
+            None,
+            storage,
+            tx,
+            wake,
+            secret_service,
+            profile.into(),
+            legacy_profile.into(),
+            None,
+            false,
+            runner,
+            Some(std::env::temp_dir()),
+        );
         (panel, rx, wake_rx)
     }
 

@@ -1460,6 +1460,12 @@
 	Start remote tunnel	Iniciar túnel remoto
 	Stop remote tunnel	Detener túnel remoto
 	STL export folder	Carpeta de exportación STL
+	Change folder	Cambiar carpeta
+	Open folder	Abrir carpeta
+	Use default folder	Usar la predeterminada
+	Default STL export folder	Carpeta de exportación STL predeterminada
+	Chosen STL export folder	Carpeta de exportación STL elegida
+	STL export folder is unavailable.	La carpeta de exportación STL no está disponible.
 	Choose folder	Elegir carpeta
 	Choose STL export folder	Elegir carpeta de exportación STL
 	Choose a folder to enable MCP STL export.	Elige una carpeta para habilitar la exportación STL por MCP.
@@ -1565,8 +1571,9 @@
 	• 401 Unauthorized: check the Bearer pairing key or remote OAuth session; if you clicked Revoke pairing, copy the new key.	• 401 Unauthorized: revisa la clave Bearer o la sesión OAuth remota; si pulsaste Revocar emparejamiento, copia la clave nueva.
 	• Cloud client cannot reach 127.0.0.1: localhost only works on this computer; cloud clients need an external HTTPS endpoint.	• El cliente en la nube no alcanza 127.0.0.1: localhost solo funciona en este ordenador; los clientes en la nube necesitan un endpoint HTTPS externo.
 	• Destructive operations (opt-in): allows deleting, purging, or resetting drawing state. Keep 'Allow destructive operations' off unless explicitly needed.	• Operaciones destructivas (opcional): permite borrar, purgar o restablecer el estado del dibujo. Mantén «Permitir operaciones destructivas» desactivado salvo necesidad explícita.
-	• Drawing edits (opt-in): allows creating/modifying entities and exporting STL into the chosen folder. Enable 'Allow drawing edits' only for clients you trust.	• Ediciones en el dibujo (opcional): permite crear o modificar entidades y exportar STL en la carpeta elegida. Activa «Permitir ediciones en el dibujo» solo para clientes de confianza.
-	• Permission denied on edit or STL export: keep read-only for inspection, or explicitly enable 'Allow drawing edits' and select an STL export folder.	• Permiso denegado al editar o exportar STL: mantén solo lectura para inspeccionar, o activa explícitamente «Permitir ediciones en el dibujo» y elige una carpeta de exportación STL.
+	• Drawing edits (opt-in): allows creating/modifying entities and exporting STL into the default or chosen export folder. Enable 'Allow drawing edits' only for clients you trust.	• Ediciones en el dibujo (opcional): permite crear o modificar entidades y exportar STL en la carpeta predeterminada o elegida. Activa «Permitir ediciones en el dibujo» solo para clientes de confianza.
+	STL export uses the axialCAD-export folder in the system documents folder by default; the MCP panel shows the active path and lets you choose another folder.	La exportación STL usa por defecto la carpeta axialCAD-export en el directorio de documentos del sistema; el panel MCP muestra la ruta activa y permite elegir otra carpeta.
+	• Permission denied on edit or STL export: keep read-only for inspection, or explicitly enable 'Allow drawing edits'. The default STL export folder is created automatically.	• Permiso denegado al editar o exportar STL: mantén solo lectura para inspeccionar, o activa explícitamente «Permitir ediciones en el dibujo». La carpeta predeterminada de exportación STL se crea automáticamente.
 	• Read-only (recommended): inspects the drawing, queries entities, lists commands, and renders previews without modifying the file.	• Solo lectura (recomendado): inspecciona el dibujo, consulta entidades, lista comandos y genera vistas previas sin modificar el archivo.
 	• Server stopped or connection refused: enable local MCP in the panel and click Start.	• Servidor detenido o conexión rechazada: habilita MCP local en el panel y pulsa Iniciar.
 	+ Add Drawings...	+ Añadir dibujos...

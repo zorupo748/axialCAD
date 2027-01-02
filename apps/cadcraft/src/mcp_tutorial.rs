@@ -245,7 +245,8 @@ fn show_step_permissions(ui: &mut egui::Ui, info: &TutorialContext<'_>) {
     ui.label(tl!(
         "• Read-only (recommended): inspects the drawing, queries entities, lists commands, and renders previews without modifying the file."
     ));
-    ui.label(tl!("• Drawing edits (opt-in): allows creating/modifying entities and exporting STL into the chosen folder. Enable 'Allow drawing edits' only for clients you trust."));
+    ui.label(tl!("• Drawing edits (opt-in): allows creating/modifying entities and exporting STL into the default or chosen export folder. Enable 'Allow drawing edits' only for clients you trust."));
+    ui.label(tl!("STL export uses the axialCAD-export folder in the system documents folder by default; the MCP panel shows the active path and lets you choose another folder."));
     ui.label(tl!("• Destructive operations (opt-in): allows deleting, purging, or resetting drawing state. Keep 'Allow destructive operations' off unless explicitly needed."));
     ui.add_space(4.0);
     let status = match (info.edit, info.destructive) {
@@ -351,7 +352,7 @@ fn show_step_troubleshooting(ui: &mut egui::Ui) {
     ui.label(tl!("• Server stopped or connection refused: enable local MCP in the panel and click Start."));
     ui.label(tl!("• Cloud client cannot reach 127.0.0.1: localhost only works on this computer; cloud clients need an external HTTPS endpoint."));
     ui.label(tl!("• 401 Unauthorized: check the Bearer pairing key or remote OAuth session; if you clicked Revoke pairing, copy the new key."));
-    ui.label(tl!("• Permission denied on edit or STL export: keep read-only for inspection, or explicitly enable 'Allow drawing edits' and select an STL export folder."));
+    ui.label(tl!("• Permission denied on edit or STL export: keep read-only for inspection, or explicitly enable 'Allow drawing edits'. The default STL export folder is created automatically."));
 }
 
 #[cfg(test)]
@@ -503,6 +504,7 @@ mod tests {
             "Reveal pairing key",
             "Hide pairing key",
             "Completing this tutorial does not verify an external client connection.",
+            "STL export uses the axialCAD-export folder in the system documents folder by default; the MCP panel shows the active path and lets you choose another folder.",
         ] {
             let translated = cadcraft_ui_egui::i18n::tr("es", source);
             assert_ne!(translated, source, "missing Spanish translation for {source}");
