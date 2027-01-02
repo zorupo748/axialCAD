@@ -1245,3 +1245,21 @@
 	Select using two clicks only	Selecionar apenas com dois cliques
 	Define each corner of the selection window with a separate click.	Defina cada canto da janela de seleção com um clique separado.
 	3D Modeling	Modelagem 3D
+	Export for 3D Printing	Exportar para impressão 3D
+	Export for 3D Printing...	Exportar para impressão 3D...
+	Export 3MF...	Exportar 3MF...
+	3MF (recommended)	3MF (recomendado)
+	Quality	Qualidade
+	Draft	Rascunho
+	Fine	Fina
+	Drawing units	Unidades do desenho
+	Merge into one solid	Unir em um único sólido
+	One file for each	Um arquivo para cada
+	Keep as they are	Manter como estão
+	Drop to the build plate	Apoiar na mesa de impressão
+	Some solids touch or overlap.	Alguns sólidos se tocam ou se sobrepõem.
+	{count} solid(s), {triangles} triangles	{count} sólido(s), {triangles} triângulos
+	Size: {size} mm	Tamanho: {size} mm
+	Volume: {volume} cm³	Volume: {volume} cm³
+	File size: {size} KB	Tamanho do arquivo: {size} KB
+	Exported {path}	{path} exportado

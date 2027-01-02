@@ -1033,3 +1033,21 @@
 	Text color	Textfarbe
 	Click the ruler to add a tab stop, right-click to remove one	Klick auf das Lineal setzt einen Tabstopp, Rechtsklick entfernt ihn
 	3D Modeling	3D-Modellierung
+	Export for 3D Printing	Für den 3D-Druck exportieren
+	Export for 3D Printing...	Für den 3D-Druck exportieren...
+	Export 3MF...	3MF exportieren...
+	3MF (recommended)	3MF (empfohlen)
+	Quality	Qualität
+	Draft	Entwurf
+	Fine	Fein
+	Drawing units	Zeichnungseinheiten
+	Merge into one solid	Zu einem Volumenkörper vereinen
+	One file for each	Je eine Datei
+	Keep as they are	Unverändert lassen
+	Drop to the build plate	Auf das Druckbett setzen
+	Some solids touch or overlap.	Einige Volumenkörper berühren oder überlappen sich.
+	{count} solid(s), {triangles} triangles	{count} Volumenkörper, {triangles} Dreiecke
+	Size: {size} mm	Größe: {size} mm
+	Volume: {volume} cm³	Volumen: {volume} cm³
+	File size: {size} KB	Dateigröße: {size} KB
+	Exported {path}	{path} exportiert

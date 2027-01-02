@@ -1007,3 +1007,21 @@
 	Query Texts	Запрос текстов
 	Analyze Shapes	Анализ фигур
 	3D Modeling	3D-моделирование
+	Export for 3D Printing	Экспорт для 3D-печати
+	Export for 3D Printing...	Экспорт для 3D-печати...
+	Export 3MF...	Экспорт в 3MF...
+	3MF (recommended)	3MF (рекомендуется)
+	Quality	Качество
+	Draft	Черновое
+	Fine	Высокое
+	Drawing units	Единицы чертежа
+	Merge into one solid	Объединить в одно тело
+	One file for each	Каждое в отдельный файл
+	Keep as they are	Оставить как есть
+	Drop to the build plate	Положить на стол принтера
+	Some solids touch or overlap.	Некоторые тела соприкасаются или пересекаются.
+	{count} solid(s), {triangles} triangles	Тел: {count}, треугольников: {triangles}
+	Size: {size} mm	Размеры: {size} мм
+	Volume: {volume} cm³	Объём: {volume} cm³
+	File size: {size} KB	Размер файла: {size} KB
+	Exported {path}	Экспортировано: {path}

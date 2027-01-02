@@ -1231,3 +1231,21 @@ menu	View	عرض
 @plural	{n} commit	{n} إيداع|{n} إيداع|{n} إيداعان|{n} إيداعات|{n} إيداعاً|{n} إيداع
 @plural	{n} contributor	{n} مساهم|{n} مساهم|{n} مساهمان|{n} مساهمين|{n} مساهماً|{n} مساهم
 	3D Modeling	النمذجة ثلاثية الأبعاد
+	Export for 3D Printing	تصدير للطباعة ثلاثية الأبعاد
+	Export for 3D Printing...	تصدير للطباعة ثلاثية الأبعاد...
+	Export 3MF...	تصدير 3MF...
+	3MF (recommended)	3MF (مُوصى به)
+	Quality	الجودة
+	Draft	مسودة
+	Fine	دقيقة
+	Drawing units	وحدات الرسم
+	Merge into one solid	دمج في مجسم واحد
+	One file for each	ملف لكل مجسم
+	Keep as they are	إبقاؤها كما هي
+	Drop to the build plate	وضعها على سطح الطباعة
+	Some solids touch or overlap.	بعض المجسمات تتلامس أو تتداخل.
+	{count} solid(s), {triangles} triangles	المجسمات: {count}، المثلثات: {triangles}
+	Size: {size} mm	الأبعاد: {size} mm
+	Volume: {volume} cm³	الحجم: {volume} cm³
+	File size: {size} KB	حجم الملف: {size} KB
+	Exported {path}	تم تصدير {path}

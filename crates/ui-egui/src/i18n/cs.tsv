@@ -1216,3 +1216,21 @@ menu	Modify	Modifikace
 	Query Texts	Dotaz na texty
 	Analyze Shapes	Analyzovat tvary
 	3D Modeling	3D modelování
+	Export for 3D Printing	Export pro 3D tisk
+	Export for 3D Printing...	Export pro 3D tisk...
+	Export 3MF...	Exportovat 3MF...
+	3MF (recommended)	3MF (doporučeno)
+	Quality	Kvalita
+	Draft	Koncept
+	Fine	Jemná
+	Drawing units	Jednotky výkresu
+	Merge into one solid	Sloučit do jednoho tělesa
+	One file for each	Každé do zvláštního souboru
+	Keep as they are	Ponechat, jak jsou
+	Drop to the build plate	Položit na tiskovou podložku
+	Some solids touch or overlap.	Některá tělesa se dotýkají nebo překrývají.
+	{count} solid(s), {triangles} triangles	Tělesa: {count}, trojúhelníky: {triangles}
+	Size: {size} mm	Rozměry: {size} mm
+	Volume: {volume} cm³	Objem: {volume} cm³
+	File size: {size} KB	Velikost souboru: {size} KB
+	Exported {path}	Exportováno: {path}

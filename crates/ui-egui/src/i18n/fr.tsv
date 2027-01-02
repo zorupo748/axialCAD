@@ -1006,3 +1006,21 @@
 	Query Texts	Interroger les textes
 	Analyze Shapes	Analyser les formes
 	3D Modeling	Modélisation 3D
+	Export for 3D Printing	Exporter pour l'impression 3D
+	Export for 3D Printing...	Exporter pour l'impression 3D...
+	Export 3MF...	Exporter en 3MF...
+	3MF (recommended)	3MF (recommandé)
+	Quality	Qualité
+	Draft	Brouillon
+	Fine	Fine
+	Drawing units	Unités du dessin
+	Merge into one solid	Fusionner en un seul solide
+	One file for each	Un fichier par pièce
+	Keep as they are	Les laisser tels quels
+	Drop to the build plate	Poser sur le plateau
+	Some solids touch or overlap.	Certains solides se touchent ou se chevauchent.
+	{count} solid(s), {triangles} triangles	{count} solide(s), {triangles} triangles
+	Size: {size} mm	Dimensions : {size} mm
+	Volume: {volume} cm³	Volume : {volume} cm³
+	File size: {size} KB	Taille du fichier : {size} Ko
+	Exported {path}	{path} exporté

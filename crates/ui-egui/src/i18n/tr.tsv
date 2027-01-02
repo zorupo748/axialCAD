@@ -1342,3 +1342,21 @@ menu	Draw	Çiz
 menu	Modify	Değiştir
 menu	View	Görünüm
 	3D Modeling	3B Modelleme
+	Export for 3D Printing	3B baskı için dışa aktar
+	Export for 3D Printing...	3B baskı için dışa aktar...
+	Export 3MF...	3MF dışa aktar...
+	3MF (recommended)	3MF (önerilen)
+	Quality	Kalite
+	Draft	Taslak
+	Fine	İnce
+	Drawing units	Çizim birimleri
+	Merge into one solid	Tek bir katıda birleştir
+	One file for each	Her biri ayrı dosyaya
+	Keep as they are	Oldukları gibi bırak
+	Drop to the build plate	Baskı tablasına oturt
+	Some solids touch or overlap.	Bazı katılar birbirine değiyor veya çakışıyor.
+	{count} solid(s), {triangles} triangles	{count} katı, {triangles} üçgen
+	Size: {size} mm	Boyut: {size} mm
+	Volume: {volume} cm³	Hacim: {volume} cm³
+	File size: {size} KB	Dosya boyutu: {size} KB
+	Exported {path}	{path} dışa aktarıldı

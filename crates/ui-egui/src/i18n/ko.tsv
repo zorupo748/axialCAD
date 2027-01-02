@@ -1236,3 +1236,21 @@ menu	Draw	그리기
 menu	Dimension	치수
 menu	Modify	수정
 	3D Modeling	3D 모델링
+	Export for 3D Printing	3D 프린팅용 내보내기
+	Export for 3D Printing...	3D 프린팅용 내보내기...
+	Export 3MF...	3MF 내보내기...
+	3MF (recommended)	3MF(권장)
+	Quality	품질
+	Draft	초안
+	Fine	정밀
+	Drawing units	도면 단위
+	Merge into one solid	하나의 솔리드로 합치기
+	One file for each	각각 별도 파일로
+	Keep as they are	그대로 두기
+	Drop to the build plate	출력 베드에 놓기
+	Some solids touch or overlap.	일부 솔리드가 맞닿거나 겹칩니다.
+	{count} solid(s), {triangles} triangles	솔리드 {count}개, 삼각형 {triangles}개
+	Size: {size} mm	크기: {size} mm
+	Volume: {volume} cm³	부피: {volume} cm³
+	File size: {size} KB	파일 크기: {size} KB
+	Exported {path}	{path} 내보냄

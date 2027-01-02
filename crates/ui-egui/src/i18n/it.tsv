@@ -1357,3 +1357,21 @@ menu	Modify	Edita
 	Select using two clicks only	Seleziona solo con due clic
 	Define each corner of the selection window with a separate click.	Definire ogni angolo della finestra di selezione con un clic separato.
 	3D Modeling	Modellazione 3D
+	Export for 3D Printing	Esporta per la stampa 3D
+	Export for 3D Printing...	Esporta per la stampa 3D...
+	Export 3MF...	Esporta 3MF...
+	3MF (recommended)	3MF (consigliato)
+	Quality	Qualità
+	Draft	Bozza
+	Fine	Fine
+	Drawing units	Unità del disegno
+	Merge into one solid	Unisci in un unico solido
+	One file for each	Un file per ciascuno
+	Keep as they are	Lasciali come sono
+	Drop to the build plate	Appoggia sul piano di stampa
+	Some solids touch or overlap.	Alcuni solidi si toccano o si sovrappongono.
+	{count} solid(s), {triangles} triangles	{count} solidi, {triangles} triangoli
+	Size: {size} mm	Dimensioni: {size} mm
+	Volume: {volume} cm³	Volume: {volume} cm³
+	File size: {size} KB	Dimensione del file: {size} KB
+	Exported {path}	Esportato {path}

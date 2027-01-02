@@ -1339,3 +1339,21 @@ menu	Draw	Rajzolás
 menu	Modify	Módosítás
 menu	View	Nézet
 	3D Modeling	3D modellezés
+	Export for 3D Printing	Exportálás 3D nyomtatáshoz
+	Export for 3D Printing...	Exportálás 3D nyomtatáshoz...
+	Export 3MF...	3MF exportálása...
+	3MF (recommended)	3MF (ajánlott)
+	Quality	Minőség
+	Draft	Vázlat
+	Fine	Finom
+	Drawing units	Rajzegységek
+	Merge into one solid	Egyesítés egyetlen testté
+	One file for each	Mindegyik külön fájlba
+	Keep as they are	Maradjanak változatlanul
+	Drop to the build plate	Ráhelyezés a tárgyasztalra
+	Some solids touch or overlap.	Egyes testek érintik vagy átfedik egymást.
+	{count} solid(s), {triangles} triangles	{count} test, {triangles} háromszög
+	Size: {size} mm	Méret: {size} mm
+	Volume: {volume} cm³	Térfogat: {volume} cm³
+	File size: {size} KB	Fájlméret: {size} KB
+	Exported {path}	Exportálva: {path}

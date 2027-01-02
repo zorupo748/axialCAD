@@ -1363,3 +1363,21 @@
 	Customize	Налаштування інтерфейсу
 	Edit Command Aliases (PGP)...	Редагувати псевдоніми команд (PGP)...
 	3D Modeling	3D-моделювання
+	Export for 3D Printing	Експорт для 3D-друку
+	Export for 3D Printing...	Експорт для 3D-друку...
+	Export 3MF...	Експорт у 3MF...
+	3MF (recommended)	3MF (рекомендовано)
+	Quality	Якість
+	Draft	Чорнова
+	Fine	Висока
+	Drawing units	Одиниці креслення
+	Merge into one solid	Об’єднати в одне тіло
+	One file for each	Кожне в окремий файл
+	Keep as they are	Залишити як є
+	Drop to the build plate	Покласти на стіл принтера
+	Some solids touch or overlap.	Деякі тіла торкаються або перетинаються.
+	{count} solid(s), {triangles} triangles	Тіл: {count}, трикутників: {triangles}
+	Size: {size} mm	Розміри: {size} мм
+	Volume: {volume} cm³	Об’єм: {volume} cm³
+	File size: {size} KB	Розмір файлу: {size} KB
+	Exported {path}	Експортовано: {path}

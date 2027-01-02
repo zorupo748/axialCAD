@@ -1680,3 +1680,21 @@
 	Two fingers: pan · Shift + two fingers: orbit · Ctrl + two fingers or pinch: zoom	Dos dedos: desplazar · Shift + dos dedos: orbitar · Ctrl + dos dedos o pinza: zoom
 	3D solid kernel: Open CASCADE Technology 7.9.3, LGPL-2.1 with exception, running unmodified as a separate, replaceable helper process. Its licence files are next to it (LICENSE-OCCT.txt). Sources: https://dev.opencascade.org (release 7.9.3).	Núcleo de sólidos 3D: Open CASCADE Technology 7.9.3, LGPL-2.1 con excepción, sin modificar y en un proceso ayudante separado y reemplazable. Sus licencias están junto a él (LICENSE-OCCT.txt). Código fuente: https://dev.opencascade.org (versión 7.9.3).
 	Calculating solids…	Calculando sólidos…
+	Export for 3D Printing	Exportar para impresión 3D
+	Export for 3D Printing...	Exportar para impresión 3D...
+	Export 3MF...	Exportar 3MF...
+	3MF (recommended)	3MF (recomendado)
+	Quality	Calidad
+	Draft	Borrador
+	Fine	Fina
+	Drawing units	Unidades del dibujo
+	Merge into one solid	Unir en un solo sólido
+	One file for each	Un archivo por pieza
+	Keep as they are	Dejarlos como están
+	Drop to the build plate	Apoyar en la cama
+	Some solids touch or overlap.	Algunos sólidos se tocan o se solapan.
+	{count} solid(s), {triangles} triangles	{count} sólido(s), {triangles} triángulos
+	Size: {size} mm	Tamaño: {size} mm
+	Volume: {volume} cm³	Volumen: {volume} cm³
+	File size: {size} KB	Tamaño del archivo: {size} KB
+	Exported {path}	Exportado {path}

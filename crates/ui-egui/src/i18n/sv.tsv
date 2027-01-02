@@ -1392,3 +1392,21 @@ menu	Modify	Ändra
 	X offset (mm)	X-förskjutning (mm)
 	Y offset (mm)	Y-förskjutning (mm)
 	3D Modeling	3D-modellering
+	Export for 3D Printing	Exportera för 3D-utskrift
+	Export for 3D Printing...	Exportera för 3D-utskrift...
+	Export 3MF...	Exportera 3MF...
+	3MF (recommended)	3MF (rekommenderas)
+	Quality	Kvalitet
+	Draft	Utkast
+	Fine	Fin
+	Drawing units	Ritningens enheter
+	Merge into one solid	Slå ihop till en solid
+	One file for each	En fil för var och en
+	Keep as they are	Behåll dem som de är
+	Drop to the build plate	Placera på byggplattan
+	Some solids touch or overlap.	Vissa solider vidrör eller överlappar varandra.
+	{count} solid(s), {triangles} triangles	{count} solid(er), {triangles} trianglar
+	Size: {size} mm	Storlek: {size} mm
+	Volume: {volume} cm³	Volym: {volume} cm³
+	File size: {size} KB	Filstorlek: {size} KB
+	Exported {path}	Exporterade {path}

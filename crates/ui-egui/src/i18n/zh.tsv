@@ -1339,3 +1339,21 @@
 	US Survey Yard	美国测量码
 	US Survey Mile	美国测量英里
 	3D Modeling	3D 建模
+	Export for 3D Printing	导出用于 3D 打印
+	Export for 3D Printing...	导出用于 3D 打印...
+	Export 3MF...	导出 3MF...
+	3MF (recommended)	3MF（推荐）
+	Quality	质量
+	Draft	草稿
+	Fine	精细
+	Drawing units	绘图单位
+	Merge into one solid	合并为一个实体
+	One file for each	每个实体一个文件
+	Keep as they are	保持原样
+	Drop to the build plate	放置到打印平台
+	Some solids touch or overlap.	部分实体相互接触或重叠。
+	{count} solid(s), {triangles} triangles	{count} 个实体，{triangles} 个三角形
+	Size: {size} mm	尺寸：{size} mm
+	Volume: {volume} cm³	体积：{volume} cm³
+	File size: {size} KB	文件大小：{size} KB
+	Exported {path}	已导出 {path}

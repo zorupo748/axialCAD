@@ -1328,3 +1328,21 @@ menu	Draw	Σχεδίαση
 menu	Modify	Τροποποίηση
 menu	View	Προβολή
 	3D Modeling	Τρισδιάστατη μοντελοποίηση
+	Export for 3D Printing	Εξαγωγή για 3D εκτύπωση
+	Export for 3D Printing...	Εξαγωγή για 3D εκτύπωση...
+	Export 3MF...	Εξαγωγή 3MF...
+	3MF (recommended)	3MF (συνιστάται)
+	Quality	Ποιότητα
+	Draft	Πρόχειρη
+	Fine	Λεπτή
+	Drawing units	Μονάδες σχεδίου
+	Merge into one solid	Ένωση σε ένα στερεό
+	One file for each	Ένα αρχείο για το καθένα
+	Keep as they are	Να μείνουν ως έχουν
+	Drop to the build plate	Τοποθέτηση στην πλάκα εκτύπωσης
+	Some solids touch or overlap.	Κάποια στερεά αγγίζονται ή επικαλύπτονται.
+	{count} solid(s), {triangles} triangles	{count} στερεά, {triangles} τρίγωνα
+	Size: {size} mm	Διαστάσεις: {size} mm
+	Volume: {volume} cm³	Όγκος: {volume} cm³
+	File size: {size} KB	Μέγεθος αρχείου: {size} KB
+	Exported {path}	Εξήχθη: {path}
