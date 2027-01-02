@@ -2032,6 +2032,7 @@ impl MeshScene {
     }
 
     /// Whether the mesh is large enough to take a noticeable part of a frame.
+    #[cfg(not(target_arch = "wasm32"))]
     fn is_heavy(&self) -> bool {
         let Some(store) = self.doc.space(&self.space) else { return false };
         let mut solids = cadcraft_doc::Solids::new(&self.doc);
@@ -2267,6 +2268,7 @@ impl MeshScene {
 }
 
 /// Faces from which the 3D mesh is built off the UI thread (about 100 ms of work).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const BACKGROUND_FACES: usize = 200_000;
 
 /// A 3D mesh being built on its own thread, for the key and origin it will be shown with.
