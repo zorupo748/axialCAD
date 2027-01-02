@@ -264,6 +264,7 @@ pub struct CanvasState {
     /// 3D spatial mesh on the GPU with hardware depth testing (see [`draw_spatial_gpu`]).
     spatial3d_key: Option<u64>,
     spatial3d_slot: crate::gpu::Mesh3dSlot,
+    spatial3d_job: Option<MeshJob>,
     spatial3d_origin: Vec3,
     /// Edges of the hovered solid, hidden by the mesh like its own edges (see [`build_hover_mesh`]).
     hover3d_key: Option<u64>,
@@ -415,7 +416,7 @@ impl CanvasState {
     /// Whether a rebuild for the current view is still running in the background (the canvas
     /// shows the previous list until it lands).
     pub fn building(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.spatial3d_job.is_some()
     }
 
     /// Put a finished background build in place, with its GPU vertex data when it has some.
@@ -2004,6 +2005,277 @@ impl SolidPaint {
     }
 }
 
+/// What the 3D mesh is built from, taken from the session so the build can run on its own thread.
+struct MeshScene {
+    doc: std::sync::Arc<cadcraft_doc::Drawing>,
+    space: cadcraft_doc::Space,
+    selection: Vec<Handle>,
+    settings: cadcraft_engine::Settings,
+    camera: OrbitCamera,
+    pixel_size: f64,
+    /// The theme's colours, read where they are set (the UI thread).
+    tokens: Tokens,
+}
+
+impl MeshScene {
+    fn of(session: &cadcraft_engine::Session) -> Option<Self> {
+        let st = session.state().ok()?;
+        Some(Self {
+            doc: st.doc.clone(),
+            space: session.space(),
+            selection: session.selection(),
+            settings: session.settings.clone(),
+            camera: session.preview_camera().unwrap_or_else(|| session.camera()),
+            pixel_size: session.pixel_size(),
+            tokens: Tokens::get(),
+        })
+    }
+
+    /// Whether the mesh is large enough to take a noticeable part of a frame.
+    fn is_heavy(&self) -> bool {
+        let Some(store) = self.doc.space(&self.space) else { return false };
+        let mut solids = cadcraft_doc::Solids::new(&self.doc);
+        let mut faces = 0usize;
+        for e in store.iter().filter(|e| self.doc.is_visible(e)) {
+            solids.visit(e, &mut |i| faces = faces.saturating_add(i.solid.faces.len()));
+            if faces > BACKGROUND_FACES {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn build(&self, origin: Vec3, view_dir: Vec3, mode: Visual3dMode, hover_handle: Option<cadcraft_doc::Handle>) -> crate::gpu::Mesh3dData {
+        let scene = self;
+        let mut m = crate::gpu::Mesh3dData::default();
+        let Some(store) = scene.doc.space(&scene.space) else { return m };
+        let sel = &scene.selection;
+        let t = &scene.tokens;
+        let selection_look = Look::selection(&scene.settings);
+        let preview_look = Look::preview(&scene.settings);
+        let camera = scene.camera;
+
+        let light = Vec3::new(0.5, 0.5, 0.707).normalized();
+        let point_overlay = spatial_point_overlay_for_camera(&camera, &scene.doc);
+
+        let mut solids = cadcraft_doc::Solids::new(&scene.doc);
+        let mut edge_cache = SolidEdgeCache::default();
+
+        for e in store.iter() {
+            if !scene.doc.is_visible(e) {
+                continue;
+            }
+            let block_solids = matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)) && solids.any_in(e);
+            if !block_solids && !is_spatial_pass_entity(e, point_overlay) {
+                continue;
+            }
+            let is_sel = sel.contains(&e.handle);
+            let look = if is_sel {
+                selection_look
+            } else if hover_handle == Some(e.handle) {
+                Some(preview_look)
+            } else {
+                None
+            };
+            let (color_r, color_g, color_b) = if is_sel && look.is_some() {
+                (t.selection.r(), t.selection.g(), t.selection.b())
+            } else if !is_sel && look.is_some() {
+                (t.hover.r(), t.hover.g(), t.hover.b())
+            } else {
+                let layer_color = scene.doc.layer(&e.common.layer).map_or(cadcraft_color::Color::WHITE, |layer| layer.color);
+                let rgb = e.common.color.resolve(layer_color, cadcraft_color::Color::WHITE);
+                (rgb.0, rgb.1, rgb.2)
+            };
+            let transparency = if scene.settings.transparency_display {
+                match e.common.transparency {
+                    cadcraft_doc::Transparency::Percent(p) => p.min(90),
+                    cadcraft_doc::Transparency::ByLayer => scene.doc.layer(&e.common.layer).map_or(0, |l| l.transparency.min(90)),
+                    cadcraft_doc::Transparency::ByBlock => 0,
+                }
+            } else {
+                0
+            };
+            let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
+            let edge_col = crate::gpu::premultiplied_u8([color_r, color_g, color_b], alpha);
+
+            // The solids inside a block reference or array: their own colours, unless the reference
+            // is picked or hovered.
+            if block_solids {
+                solids.visit(e, &mut |i| {
+                    let (rgb, alpha) = match look {
+                        Some(_) => ([color_r, color_g, color_b], alpha),
+                        None => {
+                            let clear = if scene.settings.transparency_display { u32::from(i.transparency) } else { 0 };
+                            ([i.rgb.0, i.rgb.1, i.rgb.2], (((100 - clear) * 255) / 100) as u8)
+                        }
+                    };
+                    SolidPaint { origin, light, mode, view_dir, rgb, alpha }.push(&mut m, i.solid, &i.place, &mut edge_cache);
+                });
+                continue;
+            }
+
+            match &e.kind {
+                cadcraft_doc::EntityKind::Face3d(f) => {
+                    let c = &f.corners;
+                    let is_triangle = c[2] == c[3];
+                    let show_faces =
+                        matches!(mode, Visual3dMode::Conceptual | Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+                    let show_edges = matches!(
+                        mode,
+                        Visual3dMode::Wireframe | Visual3dMode::Conceptual | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray
+                    );
+                    // 1. Filled faces (Conceptual/Shaded/Shaded with Edges/Shades of Gray)
+                    if show_faces {
+                        let v1 = c[1] - c[0];
+                        let v2 = c[2] - c[0];
+                        let n = v1.cross(v2);
+                        if n.len() > 1e-9 {
+                            let normal = n.normalized();
+                            let factor = face_shade(light, normal, mode);
+                            let [r, g, b] = shade_rgb([color_r, color_g, color_b], factor, mode);
+                            let fill_col = crate::gpu::premultiplied_u8([r, g, b], alpha);
+
+                            let p0 = [(c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32];
+                            let p1 = [(c[1].x - origin.x) as f32, (c[1].y - origin.y) as f32, (c[1].z - origin.z) as f32];
+                            let p2 = [(c[2].x - origin.x) as f32, (c[2].y - origin.y) as f32, (c[2].z - origin.z) as f32];
+
+                            crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
+                            crate::gpu::push_vertex3d(&mut m.tris, p1, fill_col);
+                            crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
+
+                            if !is_triangle {
+                                let p3 = [(c[3].x - origin.x) as f32, (c[3].y - origin.y) as f32, (c[3].z - origin.z) as f32];
+                                crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
+                                crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
+                                crate::gpu::push_vertex3d(&mut m.tris, p3, fill_col);
+                            }
+                        }
+                    }
+                    // 2. Edges according to hidden_edges
+                    if show_edges {
+                        let edge_count = if is_triangle { 3 } else { 4 };
+                        for i in 0..edge_count {
+                            if f.hidden_edges & (1 << i) == 0 {
+                                let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
+                                let p1 = c[i];
+                                let p2 = c[next];
+                                if p1 != p2 {
+                                    let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
+                                    let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
+                                    crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
+                                    crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                                }
+                            }
+                        }
+                    }
+                }
+                cadcraft_doc::EntityKind::Solid3d(s) => {
+                    let paint = SolidPaint { origin, light, mode, view_dir, rgb: [color_r, color_g, color_b], alpha };
+                    paint.push(&mut m, s, &cadcraft_doc::Placement::IDENTITY, &mut edge_cache);
+                }
+                cadcraft_doc::EntityKind::Line(l) if l.a.z != 0.0 || l.b.z != 0.0 => {
+                    let rel1 = [(l.a.x - origin.x) as f32, (l.a.y - origin.y) as f32, (l.a.z - origin.z) as f32];
+                    let rel2 = [(l.b.x - origin.x) as f32, (l.b.y - origin.y) as f32, (l.b.z - origin.z) as f32];
+                    crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
+                    crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                }
+                cadcraft_doc::EntityKind::Circle(c) if c.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
+                    let pts3 = c.sample_points_3d(e.common.extrusion, 64);
+                    for seg in pts3.windows(2) {
+                        let rel1 = [(seg[0].x - origin.x) as f32, (seg[0].y - origin.y) as f32, (seg[0].z - origin.z) as f32];
+                        let rel2 = [(seg[1].x - origin.x) as f32, (seg[1].y - origin.y) as f32, (seg[1].z - origin.z) as f32];
+                        crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
+                        crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                    }
+                    if let (Some(first), Some(last)) = (pts3.first(), pts3.last()) {
+                        let rel1 = [(last.x - origin.x) as f32, (last.y - origin.y) as f32, (last.z - origin.z) as f32];
+                        let rel2 = [(first.x - origin.x) as f32, (first.y - origin.y) as f32, (first.z - origin.z) as f32];
+                        crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
+                        crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                    }
+                }
+                cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(e.common.extrusion) => {
+                    let points = el.sample_points_3d(e.common.extrusion, 128);
+                    push_3d_polyline(&mut m.lines, origin, &points, edge_col);
+                }
+                cadcraft_doc::EntityKind::Arc(arc) if arc.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
+                    let points = arc.sample_points_3d(e.common.extrusion, 64);
+                    push_3d_polyline(&mut m.lines, origin, &points, edge_col);
+                }
+                cadcraft_doc::EntityKind::LwPolyline(pl) if pl.elevation.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
+                    let pts3 = spatial_lwpolyline_path(pl, e.common.extrusion, scene.pixel_size);
+                    push_3d_polyline(&mut m.lines, origin, &pts3, edge_col);
+                }
+                cadcraft_doc::EntityKind::Polyline3d(pl) if pl.is_spatial() => {
+                    push_3d_polyline(&mut m.lines, origin, &pl.path_3d(), edge_col);
+                }
+                // Spatial splines are meshed with their real XYZ, like the other spatial entities
+                // (this is the GPU path; the CPU path in `draw_spatial_lines` has its own arm).
+                // Planar ones stay in the 2D display list only.
+                cadcraft_doc::EntityKind::Spline(s) if !s.is_planar() => {
+                    let tol = (0.5 * scene.pixel_size).max(1e-9);
+                    push_3d_polyline(&mut m.lines, origin, &s.tessellate3(tol), edge_col);
+                }
+                cadcraft_doc::EntityKind::Text(text) if text.insert.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
+                    let strokes = cadcraft_render::text_strokes_3d(&scene.doc, text, e.common.extrusion);
+                    for s in strokes {
+                        for seg in s.windows(2) {
+                            let rel1 = [(seg[0].x - origin.x) as f32, (seg[0].y - origin.y) as f32, (seg[0].z - origin.z) as f32];
+                            let rel2 = [(seg[1].x - origin.x) as f32, (seg[1].y - origin.y) as f32, (seg[1].z - origin.z) as f32];
+                            crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
+                            crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                        }
+                    }
+                }
+                cadcraft_doc::EntityKind::Point(p)
+                    if p.p.z.abs() > 1e-6
+                        || (!camera.is_plan() && scene.doc.header.i64("PDMODE", 0) & 32 != 0 && scene.doc.header.i64("PDMODE", 0) & 31 != 1) =>
+                {
+                    let cam = camera;
+                    let view_height = cam.height.max(1e-12);
+                    let pdmode = scene.doc.header.i64("PDMODE", 0);
+                    let pdsize = scene.doc.header.f64("PDSIZE", 0.0);
+                    let size = cadcraft_render::point::size(pdsize, view_height);
+                    let tol = scene.pixel_size.max(1e-6);
+                    let fig = cadcraft_render::point::figure(pdmode, size, Vec2::ZERO, p.angle, tol);
+                    if fig.dot && p.p.z.abs() > 1e-6 {
+                        let half = scene.pixel_size.max(1e-6) * 1.5;
+                        let r = cam.right_dir() * half;
+                        let u = cam.up_dir() * half;
+                        for (a3, b3) in [(p.p - r, p.p + r), (p.p - u, p.p + u)] {
+                            let rel1 = [(a3.x - origin.x) as f32, (a3.y - origin.y) as f32, (a3.z - origin.z) as f32];
+                            let rel2 = [(b3.x - origin.x) as f32, (b3.y - origin.y) as f32, (b3.z - origin.z) as f32];
+                            crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
+                            crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
+                        }
+                    }
+                    if !fig.lines.is_empty() {
+                        // Keep the marker in the world XY plane at the entity's real elevation.
+                        let (ax, ay) = (Vec3::X, Vec3::Y);
+                        for l in &fig.lines {
+                            let pts3: Vec<Vec3> = l.iter().map(|pt| p.p + ax * pt.x + ay * pt.y).collect();
+                            push_3d_polyline(&mut m.lines, origin, &pts3, edge_col);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        m
+    }
+}
+
+/// Faces from which the 3D mesh is built off the UI thread (about 100 ms of work).
+pub(crate) const BACKGROUND_FACES: usize = 200_000;
+
+/// A 3D mesh being built on its own thread, for the key and origin it will be shown with.
+struct MeshJob {
+    key: u64,
+    origin: Vec3,
+    mesh: std::sync::mpsc::Receiver<crate::gpu::Mesh3dData>,
+}
+
 pub(crate) fn build_3d_mesh(
     session: &cadcraft_engine::Session,
     origin: Vec3,
@@ -2011,222 +2283,59 @@ pub(crate) fn build_3d_mesh(
     mode: Visual3dMode,
     hover_handle: Option<cadcraft_doc::Handle>,
 ) -> crate::gpu::Mesh3dData {
-    let mut m = crate::gpu::Mesh3dData::default();
-    let Ok(st) = session.state() else { return m };
-    let space = session.space();
-    let Some(store) = st.doc.space(&space) else { return m };
-    let sel = session.selection();
-    let t = Tokens::get();
-    let selection_look = Look::selection(&session.settings);
-    let preview_look = Look::preview(&session.settings);
-    let camera = session.preview_camera().unwrap_or_else(|| session.camera());
+    MeshScene::of(session).map_or_else(Default::default, |scene| scene.build(origin, view_dir, mode, hover_handle))
+}
 
-    let light = Vec3::new(0.5, 0.5, 0.707).normalized();
-    let point_overlay = spatial_point_overlay_for_camera(&camera, &st.doc);
-
-    let mut solids = cadcraft_doc::Solids::new(&st.doc);
-    let mut edge_cache = SolidEdgeCache::default();
-
-    for e in store.iter() {
-        if !st.doc.is_visible(e) {
-            continue;
+/// Start building the mesh on its own thread when it is heavy; false when it should be built now.
+fn spawn_mesh(
+    c: &mut CanvasState,
+    session: &cadcraft_engine::Session,
+    ctx: &egui::Context,
+    key: u64,
+    args: (Vec3, Vec3, Visual3dMode, Option<Handle>),
+) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(scene) = MeshScene::of(session) else { return false };
+        if !scene.is_heavy() {
+            return false;
         }
-        let block_solids = matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)) && solids.any_in(e);
-        if !block_solids && !is_spatial_pass_entity(e, point_overlay) {
-            continue;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (origin, view_dir, mode, hover) = args;
+        let ctx = ctx.clone();
+        let started = std::thread::Builder::new().name("mesh-3d".into()).spawn(move || {
+            let _ = tx.send(scene.build(origin, view_dir, mode, hover));
+            ctx.request_repaint();
+        });
+        if started.is_err() {
+            return false;
         }
-        let is_sel = sel.contains(&e.handle);
-        let look = if is_sel {
-            selection_look
-        } else if hover_handle == Some(e.handle) {
-            Some(preview_look)
-        } else {
-            None
-        };
-        let (color_r, color_g, color_b) = if is_sel && look.is_some() {
-            (t.selection.r(), t.selection.g(), t.selection.b())
-        } else if !is_sel && look.is_some() {
-            (t.hover.r(), t.hover.g(), t.hover.b())
-        } else {
-            let layer_color = st.doc.layer(&e.common.layer).map_or(cadcraft_color::Color::WHITE, |layer| layer.color);
-            let rgb = e.common.color.resolve(layer_color, cadcraft_color::Color::WHITE);
-            (rgb.0, rgb.1, rgb.2)
-        };
-        let transparency = if session.settings.transparency_display {
-            match e.common.transparency {
-                cadcraft_doc::Transparency::Percent(p) => p.min(90),
-                cadcraft_doc::Transparency::ByLayer => st.doc.layer(&e.common.layer).map_or(0, |l| l.transparency.min(90)),
-                cadcraft_doc::Transparency::ByBlock => 0,
-            }
-        } else {
-            0
-        };
-        let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
-        let edge_col = crate::gpu::premultiplied_u8([color_r, color_g, color_b], alpha);
-
-        // The solids inside a block reference or array: their own colours, unless the reference
-        // is picked or hovered.
-        if block_solids {
-            solids.visit(e, &mut |i| {
-                let (rgb, alpha) = match look {
-                    Some(_) => ([color_r, color_g, color_b], alpha),
-                    None => {
-                        let clear = if session.settings.transparency_display { u32::from(i.transparency) } else { 0 };
-                        ([i.rgb.0, i.rgb.1, i.rgb.2], (((100 - clear) * 255) / 100) as u8)
-                    }
-                };
-                SolidPaint { origin, light, mode, view_dir, rgb, alpha }.push(&mut m, i.solid, &i.place, &mut edge_cache);
-            });
-            continue;
-        }
-
-        match &e.kind {
-            cadcraft_doc::EntityKind::Face3d(f) => {
-                let c = &f.corners;
-                let is_triangle = c[2] == c[3];
-                let show_faces =
-                    matches!(mode, Visual3dMode::Conceptual | Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
-                let show_edges =
-                    matches!(mode, Visual3dMode::Wireframe | Visual3dMode::Conceptual | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
-                // 1. Filled faces (Conceptual/Shaded/Shaded with Edges/Shades of Gray)
-                if show_faces {
-                    let v1 = c[1] - c[0];
-                    let v2 = c[2] - c[0];
-                    let n = v1.cross(v2);
-                    if n.len() > 1e-9 {
-                        let normal = n.normalized();
-                        let factor = face_shade(light, normal, mode);
-                        let [r, g, b] = shade_rgb([color_r, color_g, color_b], factor, mode);
-                        let fill_col = crate::gpu::premultiplied_u8([r, g, b], alpha);
-
-                        let p0 = [(c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32];
-                        let p1 = [(c[1].x - origin.x) as f32, (c[1].y - origin.y) as f32, (c[1].z - origin.z) as f32];
-                        let p2 = [(c[2].x - origin.x) as f32, (c[2].y - origin.y) as f32, (c[2].z - origin.z) as f32];
-
-                        crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
-                        crate::gpu::push_vertex3d(&mut m.tris, p1, fill_col);
-                        crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
-
-                        if !is_triangle {
-                            let p3 = [(c[3].x - origin.x) as f32, (c[3].y - origin.y) as f32, (c[3].z - origin.z) as f32];
-                            crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
-                            crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
-                            crate::gpu::push_vertex3d(&mut m.tris, p3, fill_col);
-                        }
-                    }
-                }
-                // 2. Edges according to hidden_edges
-                if show_edges {
-                    let edge_count = if is_triangle { 3 } else { 4 };
-                    for i in 0..edge_count {
-                        if f.hidden_edges & (1 << i) == 0 {
-                            let next = if is_triangle && i == 2 { 0 } else { (i + 1) % 4 };
-                            let p1 = c[i];
-                            let p2 = c[next];
-                            if p1 != p2 {
-                                let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
-                                let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
-                                crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
-                                crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
-                            }
-                        }
-                    }
-                }
-            }
-            cadcraft_doc::EntityKind::Solid3d(s) => {
-                let paint = SolidPaint { origin, light, mode, view_dir, rgb: [color_r, color_g, color_b], alpha };
-                paint.push(&mut m, s, &cadcraft_doc::Placement::IDENTITY, &mut edge_cache);
-            }
-            cadcraft_doc::EntityKind::Line(l) if l.a.z != 0.0 || l.b.z != 0.0 => {
-                let rel1 = [(l.a.x - origin.x) as f32, (l.a.y - origin.y) as f32, (l.a.z - origin.z) as f32];
-                let rel2 = [(l.b.x - origin.x) as f32, (l.b.y - origin.y) as f32, (l.b.z - origin.z) as f32];
-                crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
-                crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
-            }
-            cadcraft_doc::EntityKind::Circle(c) if c.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
-                let pts3 = c.sample_points_3d(e.common.extrusion, 64);
-                for seg in pts3.windows(2) {
-                    let rel1 = [(seg[0].x - origin.x) as f32, (seg[0].y - origin.y) as f32, (seg[0].z - origin.z) as f32];
-                    let rel2 = [(seg[1].x - origin.x) as f32, (seg[1].y - origin.y) as f32, (seg[1].z - origin.z) as f32];
-                    crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
-                    crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
-                }
-                if let (Some(first), Some(last)) = (pts3.first(), pts3.last()) {
-                    let rel1 = [(last.x - origin.x) as f32, (last.y - origin.y) as f32, (last.z - origin.z) as f32];
-                    let rel2 = [(first.x - origin.x) as f32, (first.y - origin.y) as f32, (first.z - origin.z) as f32];
-                    crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
-                    crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
-                }
-            }
-            cadcraft_doc::EntityKind::Ellipse(el) if el.is_spatial(e.common.extrusion) => {
-                let points = el.sample_points_3d(e.common.extrusion, 128);
-                push_3d_polyline(&mut m.lines, origin, &points, edge_col);
-            }
-            cadcraft_doc::EntityKind::Arc(arc) if arc.center.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
-                let points = arc.sample_points_3d(e.common.extrusion, 64);
-                push_3d_polyline(&mut m.lines, origin, &points, edge_col);
-            }
-            cadcraft_doc::EntityKind::LwPolyline(pl) if pl.elevation.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
-                let pts3 = spatial_lwpolyline_path(pl, e.common.extrusion, session.pixel_size());
-                push_3d_polyline(&mut m.lines, origin, &pts3, edge_col);
-            }
-            cadcraft_doc::EntityKind::Polyline3d(pl) if pl.is_spatial() => {
-                push_3d_polyline(&mut m.lines, origin, &pl.path_3d(), edge_col);
-            }
-            // Spatial splines are meshed with their real XYZ, like the other spatial entities
-            // (this is the GPU path; the CPU path in `draw_spatial_lines` has its own arm).
-            // Planar ones stay in the 2D display list only.
-            cadcraft_doc::EntityKind::Spline(s) if !s.is_planar() => {
-                let tol = (0.5 * session.pixel_size()).max(1e-9);
-                push_3d_polyline(&mut m.lines, origin, &s.tessellate3(tol), edge_col);
-            }
-            cadcraft_doc::EntityKind::Text(text) if text.insert.z.abs() > 1e-6 || !e.common.extrusion.near(Vec3::Z, 1e-6) => {
-                let strokes = cadcraft_render::text_strokes_3d(&st.doc, text, e.common.extrusion);
-                for s in strokes {
-                    for seg in s.windows(2) {
-                        let rel1 = [(seg[0].x - origin.x) as f32, (seg[0].y - origin.y) as f32, (seg[0].z - origin.z) as f32];
-                        let rel2 = [(seg[1].x - origin.x) as f32, (seg[1].y - origin.y) as f32, (seg[1].z - origin.z) as f32];
-                        crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
-                        crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
-                    }
-                }
-            }
-            cadcraft_doc::EntityKind::Point(p)
-                if p.p.z.abs() > 1e-6
-                    || (!camera.is_plan() && st.doc.header.i64("PDMODE", 0) & 32 != 0 && st.doc.header.i64("PDMODE", 0) & 31 != 1) =>
-            {
-                let cam = camera;
-                let view_height = cam.height.max(1e-12);
-                let pdmode = st.doc.header.i64("PDMODE", 0);
-                let pdsize = st.doc.header.f64("PDSIZE", 0.0);
-                let size = cadcraft_render::point::size(pdsize, view_height);
-                let tol = session.pixel_size().max(1e-6);
-                let fig = cadcraft_render::point::figure(pdmode, size, Vec2::ZERO, p.angle, tol);
-                if fig.dot && p.p.z.abs() > 1e-6 {
-                    let half = session.pixel_size().max(1e-6) * 1.5;
-                    let r = cam.right_dir() * half;
-                    let u = cam.up_dir() * half;
-                    for (a3, b3) in [(p.p - r, p.p + r), (p.p - u, p.p + u)] {
-                        let rel1 = [(a3.x - origin.x) as f32, (a3.y - origin.y) as f32, (a3.z - origin.z) as f32];
-                        let rel2 = [(b3.x - origin.x) as f32, (b3.y - origin.y) as f32, (b3.z - origin.z) as f32];
-                        crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
-                        crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
-                    }
-                }
-                if !fig.lines.is_empty() {
-                    // Keep the marker in the world XY plane at the entity's real elevation.
-                    let (ax, ay) = (Vec3::X, Vec3::Y);
-                    for l in &fig.lines {
-                        let pts3: Vec<Vec3> = l.iter().map(|pt| p.p + ax * pt.x + ay * pt.y).collect();
-                        push_3d_polyline(&mut m.lines, origin, &pts3, edge_col);
-                    }
-                }
-            }
-            _ => {}
-        }
+        c.spatial3d_job = Some(MeshJob { key, origin, mesh: rx });
+        true
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (c, session, ctx, key, args);
+        false
+    }
+}
 
-    m
+/// Show the mesh of a finished job.
+fn deliver_mesh(c: &mut CanvasState) {
+    let Some(job) = &c.spatial3d_job else { return };
+    match job.mesh.try_recv() {
+        Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        Ok(mesh) => {
+            if let Ok(mut slot) = c.spatial3d_slot.lock() {
+                *slot = Some(mesh);
+            }
+        }
+        // The thread failed: keep what is shown rather than starting it again every frame.
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+    }
+    c.spatial3d_key = Some(job.key);
+    c.spatial3d_origin = job.origin;
+    c.spatial3d_job = None;
 }
 
 /// Where the 3D mesh's vertices are measured from. `built` is the origin of the mesh on the GPU,
@@ -2269,6 +2378,7 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
         c.spatial3d_extents_key = content_key;
         c.spatial3d_extents_space = space.clone();
     }
+    deliver_mesh(c);
     let model_center = if state.is_some() { c.spatial3d_extents_center } else { Vec3::ZERO };
 
     // The mesh keeps its origin while the camera moves, so orbiting, panning and zooming don't
@@ -2292,7 +2402,8 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
         h.finish()
     };
 
-    if c.spatial3d_key != Some(key) {
+    if c.spatial3d_key != Some(key) && c.spatial3d_job.is_none() && !spawn_mesh(c, session, painter.ctx(), key, (origin, view_dir, mode, mesh_hover))
+    {
         let mesh = build_3d_mesh(session, origin, view_dir, mode, mesh_hover);
         if let Ok(mut slot) = c.spatial3d_slot.lock() {
             *slot = Some(mesh);
@@ -2300,6 +2411,8 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
         c.spatial3d_key = Some(key);
         c.spatial3d_origin = origin;
     }
+    // While a mesh is being built the previous one stays, with its own origin.
+    let (key, origin) = (c.spatial3d_key, c.spatial3d_origin);
 
     let scale = xf.scale.max(1e-12);
     let half_view = [f64::from(xf.rect.width()) * 0.5 / scale, f64::from(xf.rect.height()) * 0.5 / scale];
@@ -2336,21 +2449,24 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     // Moving along the view direction puts depth 0 in the middle of what is visible and changes
     // nothing else, since the projection is parallel.
     let offset = origin - (target + view_dir * mid_depth);
-    painter.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
-        crate::gpu::Spatial3dCallback {
-            key,
-            slot: c.spatial3d_slot.clone(),
-            right: [right.x as f32, right.y as f32, right.z as f32],
-            up: [up.x as f32, up.y as f32, up.z as f32],
-            view_dir: [view_dir.x as f32, view_dir.y as f32, view_dir.z as f32],
-            scale: xf.scale as f32,
-            center: [center.x, center.y],
-            offset: [offset.x as f32, offset.y as f32, offset.z as f32],
-            depth_range: half_depth as f32,
-            hover: hover_key.map(|key| crate::gpu::Hover3d { key, slot: c.hover3d_slot.clone(), width: look.width }),
-        },
-    ));
+    // Nothing to show yet while the first mesh is being built.
+    if let Some(key) = key {
+        painter.add(egui_wgpu::Callback::new_paint_callback(
+            xf.rect,
+            crate::gpu::Spatial3dCallback {
+                key,
+                slot: c.spatial3d_slot.clone(),
+                right: [right.x as f32, right.y as f32, right.z as f32],
+                up: [up.x as f32, up.y as f32, up.z as f32],
+                view_dir: [view_dir.x as f32, view_dir.y as f32, view_dir.z as f32],
+                scale: xf.scale as f32,
+                center: [center.x, center.y],
+                offset: [offset.x as f32, offset.y as f32, offset.z as f32],
+                depth_range: half_depth as f32,
+                hover: hover_key.map(|key| crate::gpu::Hover3d { key, slot: c.hover3d_slot.clone(), width: look.width }),
+            },
+        ));
+    }
 
     // Spatial entities are absent from the 2D display list, so the usual highlight pass cannot
     // draw their hover. Tessellate only the hovered entity, never the whole drawing. Planar
@@ -11723,5 +11839,41 @@ mod block_solid_tests {
             let at = xf.to_screen3(Vec3::new(65.0, 65.0, 105.0));
             assert_eq!(screen_projected_pick_at(&app, &xf, at), handle, "{preset}");
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod heavy_mesh_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The mesh of a large drawing is built off the UI thread: the frame that finds it out of date
+    /// does not build it, and it arrives in a later one.
+    #[test]
+    fn a_large_mesh_is_not_built_inside_the_frame() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let h = app.session.execute("solid.cylinder", &json!({"center": [0, 0, 0], "radius": 3, "height": 5})).unwrap()["handle"].clone();
+        app.session
+            .execute("arrayrect", &json!({"handles": [h], "rows": 35, "cols": 40, "rowSpacing": 10, "colSpacing": 10, "associative": false}))
+            .unwrap();
+        let camera = app.session.camera();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0));
+        let xf = Xf { rect, center: camera.target.xy(), scale: 2.0, camera: Some(camera) };
+        let ctx = egui::Context::default();
+        let frame = |app: &mut CadApp| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_spatial_gpu(&mut app.canvas, &app.session, ui.painter(), &xf));
+            out.textures_delta.clear();
+        };
+        let built = |app: &CadApp| app.canvas.spatial3d_slot.lock().is_ok_and(|slot| slot.is_some());
+        frame(&mut app);
+        assert!(!built(&app), "built inside the frame");
+        assert!(app.canvas.building(), "a screenshot would not wait for it");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !built(&app) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            frame(&mut app);
+        }
+        assert!(built(&app), "the mesh never arrived");
+        assert!(!app.canvas.building());
     }
 }

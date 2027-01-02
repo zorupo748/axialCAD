@@ -686,6 +686,7 @@ fn preview_transparency_menu(app: &CadApp, ui: &mut egui::Ui, cache_id: egui::Id
 
 const MODEL_DEBOUNCE_SECS: f64 = 0.35;
 const MODEL_PROJECTION_INTERVAL_SECS: f64 = 1.0 / 30.0;
+const MODEL_JOB_POLL_SECS: f64 = 0.1;
 
 #[derive(Clone, Default)]
 struct ModelCache {
@@ -694,6 +695,8 @@ struct ModelCache {
     layers: Vec<(String, bool, cadcraft_color::Color)>,
     hidden_objects: BTreeSet<Handle>,
     wireframe: Option<Arc<ViewCubeWireframe>>,
+    /// A large model being prepared on its own thread.
+    job: Option<Arc<std::sync::OnceLock<Arc<ViewCubeWireframe>>>>,
     rebuild_at: Option<f64>,
     texture: Option<egui::TextureHandle>,
     drawing: Option<Arc<Drawing>>,
@@ -703,6 +706,35 @@ struct ModelCache {
 }
 
 impl ModelCache {
+    /// Prepare a large model on its own thread; false when it should be done now.
+    fn start_job(&mut self, doc: &Drawing, store: &EntityStore) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut faces = 0usize;
+            let heavy = store.iter().any(|e| {
+                if let cadcraft_doc::EntityKind::Solid3d(solid) = &e.kind {
+                    faces = faces.saturating_add(solid.faces.len());
+                }
+                faces > crate::canvas::BACKGROUND_FACES
+            });
+            if !heavy {
+                return false;
+            }
+            let slot = Arc::new(std::sync::OnceLock::new());
+            let (done, doc, store) = (slot.clone(), doc.clone(), store.clone());
+            let started = std::thread::Builder::new().name("viewcube-model".into()).spawn(move || {
+                let _ = done.set(Arc::new(ViewCubeWireframe::build(&doc, &store)));
+            });
+            if started.is_ok() {
+                self.job = Some(slot);
+                return true;
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (doc, store);
+        false
+    }
+
     /// Track the most recently observed input and return the delay until the next check.
     fn update(&mut self, doc: &Drawing, store: &EntityStore, now: f64, is_active: bool) -> Option<f64> {
         let layers = doc.layers.iter().map(|layer| (&layer.name, layer.visible(), layer.color));
@@ -716,6 +748,19 @@ impl ModelCache {
             self.rebuild_at = Some(now + MODEL_DEBOUNCE_SECS);
         }
 
+        if let Some(job) = &self.job {
+            if let Some(built) = job.get() {
+                self.wireframe = Some(built.clone());
+                self.projection = None;
+                self.job = None;
+            } else if Arc::strong_count(job) > 1 {
+                return Some(MODEL_JOB_POLL_SECS);
+            } else {
+                // The thread ended without a model: keep the one shown.
+                self.job = None;
+            }
+        }
+
         let deadline = self.rebuild_at?;
         if is_active {
             return Some(MODEL_DEBOUNCE_SECS);
@@ -724,9 +769,12 @@ impl ModelCache {
             return Some(deadline - now);
         }
 
+        self.rebuild_at = None;
+        if self.start_job(doc, store) {
+            return Some(MODEL_JOB_POLL_SECS);
+        }
         self.wireframe = Some(Arc::new(ViewCubeWireframe::build(doc, store)));
         self.projection = None;
-        self.rebuild_at = None;
         None
     }
 }
@@ -1840,6 +1888,25 @@ mod tests {
         assert!(Arc::ptr_eq(cache.wireframe.as_ref().unwrap(), &updated));
         assert_eq!(cache.update(&doc, &doc.model, 2.5, false), None);
         assert_eq!(cache.wireframe.as_ref().unwrap().segments.len(), 2);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_large_viewcube_model_is_prepared_off_the_ui_thread() {
+        let mut session = cadcraft_engine::Session::new();
+        let h = session.execute("solid.cylinder", &json!({"center": [0, 0, 0], "radius": 3, "height": 5})).unwrap()["handle"].clone();
+        session
+            .execute("arrayrect", &json!({"handles": [h], "rows": 35, "cols": 40, "rowSpacing": 10, "colSpacing": 10, "associative": false}))
+            .unwrap();
+        let doc = session.doc().unwrap();
+        let mut cache = ModelCache::default();
+        assert!(cache.update(doc, &doc.model, 0.0, false).is_some(), "built inside the frame");
+        assert!(cache.wireframe.is_none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while cache.update(doc, &doc.model, 1.0, false).is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(cache.wireframe.is_some(), "the model never arrived");
     }
 
     #[test]
