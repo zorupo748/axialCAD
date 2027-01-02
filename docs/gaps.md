@@ -147,6 +147,7 @@ Detail: [localization-parity.md](localization-parity.md).
 | A5 | (P2) `union`/`intersect` over handles that no longer exist answer "Select at least one region" instead of naming the missing handles; other commands also accept missing handles silently (`arrayrect` answers `created: 0`) | To estimate |
 | A6 | (P2) Copies are slow: `arrayrect` of 6,000 cylinders took 36 s, about 6 ms a copy | To estimate |
 | A7 | (P2) MCP contract: non-associative arrays don't return the created handles; `solid.subtract` rejects the documented `tools`; `command_line` is recommended but not exposed; no atomic `batch`; `ui_inspect` telemetry (`prims`, `meshMs`) is empty and replies lack the command's duration | To estimate |
+| A8 | Solids inside blocks and arrays draw, pick and count in extents, but are left out of the ViewCube miniature and can't be object-snapped to | To estimate |
 | A1 | Smart Blocks equivalents (placement suggestions, replace, detect and convert, search), using local open models | 25–50 + model licensing |
 | A2 | An in-app assistant (AutoCAD has Autodesk Assistant); CADCraft's MCP server already lets any agent drive it, including read-only structured queries of the current selection (`query_entities selected:true`) | 10–20 |
 | A3 | Markup Assist (import markups from PDFs/images) | 10–20 |
