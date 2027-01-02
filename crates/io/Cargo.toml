@@ -27,3 +27,4 @@ quick-xml = { workspace = true }
 # Reads CADCraft's DWG output as written (tests only; the same version as cadcraft-dwg's).
 acadrust = "0.6.5"
 tiny-skia = { workspace = true }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
