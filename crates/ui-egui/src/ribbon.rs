@@ -404,6 +404,7 @@ pub const TABS: &[RibbonTab] = &[
                 ],
                 more: &[
                     ("massprop", "Region/Mass Properties", Icon::Area),
+                    ("ui.dialog.print3dsend", "Print in 3D...", Icon::Export),
                     ("ui.dialog.print3d", "Export for 3D Printing...", Icon::Export),
                     ("stlout", "Export STL...", Icon::Export),
                 ],

@@ -70,6 +70,7 @@
 	All Scales	Tüm Ölçekler
 	All Used Layers	Kullanılan Tüm Katmanlar
 	All files	Tüm dosyalar
+	All together ({size} mm) the solids are larger than the printer.	Katıların tümü birlikte ({size} mm) yazıcıdan büyük.
 	An array that would create more objects than this is refused.	Bundan daha fazla nesne oluşturacak bir dizi reddedilir.
 	Angle	Açı
 	Angular	Açısal
@@ -138,6 +139,34 @@
 	ByBlock	BloğaGöre
 	ByColor	RengeGöre
 	ByLayer	KatmanaGöre
+	Choose where to send the file.	Dosyanın nereye gönderileceğini seçin.
+	Could not start {program}: {error}	{program} başlatılamadı: {error}
+	Depth	Derinlik
+	Installed application	Yüklü uygulama
+	No installed application opens this format.	Yüklü hiçbir uygulama bu biçimi açmıyor.
+	No problems found.	Sorun bulunamadı.
+	Nozzle	Nozul
+	Optional: without it, sizes are not compared.	İsteğe bağlı: yazıcı olmadan boyutlar karşılaştırılmaz.
+	Print anyway	Yine de yazdır
+	Print in 3D	3B yazdır
+	Print in 3D...	3B yazdır...
+	Printer	Yazıcı
+	Send to	Gönder
+	Show it in the drawing	Çizimde göster
+	Solid {id} ({size} mm) is larger than the printer.	{id} katısı ({size} mm) yazıcıdan büyük.
+	Solid {id} has no volume.	{id} katısının hacmi yok.
+	Solid {id} is not a valid solid.	{id} katısı geçerli bir katı değil.
+	Solid {id} is not closed or faces the wrong way.	{id} katısı kapalı değil veya ters yöne bakıyor.
+	Solids {a} and {b} overlap.	{a} ve {b} katıları iç içe geçiyor.
+	Solids {a} and {b} touch.	{a} ve {b} katıları birbirine değiyor.
+	The address must start with https:// or http://	Adres https:// veya http:// ile başlamalı
+	The drawing has no units: check what 1 unit is.	Çizimin birimi yok: 1 birimin ne olduğunu denetleyin.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Dosya kaydedilir ve sayfa açılır: dosyayı sayfaya sürükleyin. Hiçbir şey yüklenmez.
+	The model is {size} mm. Check the drawing units.	Model {size} mm. Çizim birimlerini denetleyin.
+	There is no folder to save the print file in.	Yazdırma dosyasının kaydedileceği bir klasör yok.
+	This build can't start other programs.	Bu sürüm başka program başlatamaz.
+	Web slicer	Web dilimleyici
+	Width	Genişlik
 	axialCAD	axialCAD
 	axialCAD Help	axialCAD Yardımı
 	axialCAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	axialCAD bu tercihleri, nesne kenetleme kiplerini ve çizim seçeneklerini kullanıcı hesabınız için saklar ve açılışta geri yükler.
@@ -1327,6 +1356,8 @@
 	min	dk
 	objects	nesne
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	{count} tane daha listelenmedi.
+	{file} is the print file. The command runs without a shell.	{file} yazdırma dosyasıdır. Komut kabuk olmadan çalışır.
 	{kind} (constraint {id})	{kind} (kısıtlama {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	{kind} kısıtlaması {name} = {expression}  (düzenlemek için çift tıklayın)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

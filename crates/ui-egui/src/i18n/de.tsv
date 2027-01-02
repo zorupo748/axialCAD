@@ -37,6 +37,7 @@
 	All	Alle
 	All Used Layers	Alle verwendeten Layer
 	All files	Alle Dateien
+	All together ({size} mm) the solids are larger than the printer.	Zusammen ({size} mm) sind die Volumenkörper größer als der Drucker.
 	Angle	Winkel
 	Angular	Winkelbemaßung
 	Annotation Visibility	Sichtbarkeit der Beschriftungen
@@ -83,6 +84,34 @@
 	ByBlock	VonBlock
 	ByColor	VonFarbe
 	ByLayer	VonLayer
+	Choose where to send the file.	Wählen Sie, wohin die Datei gesendet werden soll.
+	Could not start {program}: {error}	{program} konnte nicht gestartet werden: {error}
+	Depth	Tiefe
+	Installed application	Installierte Anwendung
+	No installed application opens this format.	Keine installierte Anwendung öffnet dieses Format.
+	No problems found.	Keine Probleme gefunden.
+	Nozzle	Düse
+	Optional: without it, sizes are not compared.	Optional: Ohne Drucker werden keine Größen verglichen.
+	Print anyway	Trotzdem drucken
+	Print in 3D	In 3D drucken
+	Print in 3D...	In 3D drucken...
+	Printer	Drucker
+	Send to	Senden an
+	Show it in the drawing	In der Zeichnung zeigen
+	Solid {id} ({size} mm) is larger than the printer.	Volumenkörper {id} ({size} mm) ist größer als der Drucker.
+	Solid {id} has no volume.	Volumenkörper {id} hat kein Volumen.
+	Solid {id} is not a valid solid.	Volumenkörper {id} ist kein gültiger Volumenkörper.
+	Solid {id} is not closed or faces the wrong way.	Volumenkörper {id} ist nicht geschlossen oder falsch herum orientiert.
+	Solids {a} and {b} overlap.	Die Volumenkörper {a} und {b} überlappen sich.
+	Solids {a} and {b} touch.	Die Volumenkörper {a} und {b} berühren sich.
+	The address must start with https:// or http://	Die Adresse muss mit https:// oder http:// beginnen
+	The drawing has no units: check what 1 unit is.	Die Zeichnung hat keine Einheiten: Prüfen Sie, was 1 Einheit ist.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Die Datei wird gespeichert und die Seite geöffnet: Ziehen Sie die Datei hinein. Es wird nichts hochgeladen.
+	The model is {size} mm. Check the drawing units.	Das Modell misst {size} mm. Prüfen Sie die Zeichnungseinheiten.
+	There is no folder to save the print file in.	Es gibt keinen Ordner, in dem die Druckdatei gespeichert werden kann.
+	This build can't start other programs.	Diese Version kann keine anderen Programme starten.
+	Web slicer	Web-Slicer
+	Width	Breite
 	axialCAD Help	axialCAD-Hilfe
 	Cancel	Abbrechen
 	Cartesian (x, y)	Kartesisch (x, y)
@@ -985,6 +1014,8 @@
 	Zoom Window	Zoom Fenster
 	error	Fehler
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	{count} weitere nicht aufgeführt.
+	{file} is the print file. The command runs without a shell.	{file} ist die Druckdatei. Der Befehl läuft ohne Shell.
 	{kind} (constraint {id})	{kind} (Abhängigkeit {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Abhängigkeit {kind} {name} = {expression}  (Doppelklick zum Bearbeiten)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

@@ -418,6 +418,8 @@ impl CadApp {
             "navDevice": self.options.nav_device.as_str(),
             "drawingsDir": self.ui.default_drawings_dir,
             "templatesDir": self.ui.default_templates_dir,
+            "printer": self.session.settings.printer,
+            "printTarget": self.print_target.to_json(),
         })
         .to_string()
     }
@@ -431,6 +433,12 @@ impl CadApp {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
         if let Some(vars) = v.get("sysvars") {
             cadcraft_engine::cmd::options::restore(&mut self.session, vars);
+        }
+        if let Some(printer) = v.get("printer").and_then(|p| cadcraft_engine::cmd::Printer::from_json(p).ok()) {
+            self.session.settings.printer = Some(printer);
+        }
+        if let Some(target) = v.get("printTarget") {
+            self.print_target = crate::print_send::Target::from_json(target);
         }
         let mut c = UiChanges::default();
         for key in [

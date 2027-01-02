@@ -71,6 +71,7 @@
 	All Scales	Összes lépték
 	All Used Layers	Összes használt réteg
 	All files	Minden fájl
+	All together ({size} mm) the solids are larger than the printer.	A testek együtt ({size} mm) nagyobbak, mint a nyomtató.
 	An array that would create more objects than this is refused.	A program nem készít ennél több objektumból álló kiosztást.
 	Angle	Szög
 	Angular	Szögméret
@@ -138,6 +139,34 @@
 	ByBlock	Blokk szerint
 	ByColor	Szín szerint
 	ByLayer	Réteg szerint
+	Choose where to send the file.	Válassza ki, hová küldje a fájlt.
+	Could not start {program}: {error}	Nem sikerült elindítani: {program}: {error}
+	Depth	Mélység
+	Installed application	Telepített alkalmazás
+	No installed application opens this format.	Egyetlen telepített alkalmazás sem nyitja meg ezt a formátumot.
+	No problems found.	Nem található probléma.
+	Nozzle	Fúvóka
+	Optional: without it, sizes are not compared.	Nem kötelező: nyomtató nélkül a méretek nincsenek összehasonlítva.
+	Print anyway	Nyomtatás mégis
+	Print in 3D	3D nyomtatás
+	Print in 3D...	3D nyomtatás...
+	Printer	Nyomtató
+	Send to	Küldés ide
+	Show it in the drawing	Megjelenítés a rajzon
+	Solid {id} ({size} mm) is larger than the printer.	A(z) {id} test ({size} mm) nagyobb, mint a nyomtató.
+	Solid {id} has no volume.	A(z) {id} testnek nincs térfogata.
+	Solid {id} is not a valid solid.	A(z) {id} test nem érvényes test.
+	Solid {id} is not closed or faces the wrong way.	A(z) {id} test nem zárt, vagy ki van fordítva.
+	Solids {a} and {b} overlap.	A(z) {a} és {b} testek átfedik egymást.
+	Solids {a} and {b} touch.	A(z) {a} és {b} testek érintkeznek.
+	The address must start with https:// or http://	A címnek https:// vagy http:// kezdetűnek kell lennie
+	The drawing has no units: check what 1 unit is.	A rajznak nincs mértékegysége: ellenőrizze, mennyi 1 egység.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	A fájl mentésre kerül és megnyílik az oldal: húzza rá a fájlt. Semmi sem töltődik fel.
+	The model is {size} mm. Check the drawing units.	A modell mérete {size} mm. Ellenőrizze a rajz mértékegységét.
+	There is no folder to save the print file in.	Nincs mappa, ahová a nyomtatási fájl menthető.
+	This build can't start other programs.	Ez a változat nem tud más programokat indítani.
+	Web slicer	Webes szeletelő
+	Width	Szélesség
 	axialCAD Help	A axialCAD súgója
 	axialCAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	A axialCAD ezeket a beállításokat, objektumillesztési módokat és rajzolási kapcsolókat a felhasználói fiókodhoz menti, és indításkor visszaállítja.
 	Calibrate	Kalibrálás
@@ -1324,6 +1353,8 @@
 	min	perc
 	objects	objektum
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	További {count} nincs felsorolva.
+	{file} is the print file. The command runs without a shell.	A {file} a nyomtatási fájl. A parancs parancsértelmező nélkül fut.
 	{kind} (constraint {id})	{kind} (kényszer: {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	{kind} kényszer: {name} = {expression}  (dupla kattintással szerkesztheted)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

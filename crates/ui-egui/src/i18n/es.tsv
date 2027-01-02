@@ -50,6 +50,7 @@
 	All Scales	Todas las escalas
 	All Used Layers	Todas las capas usadas
 	All files	Todos los archivos
+	All together ({size} mm) the solids are larger than the printer.	En conjunto ({size} mm), los sólidos son más grandes que la impresora.
 	An array that would create more objects than this is refused.	Se rechaza una matriz que crearía más objetos que este límite.
 	Angle	Ángulo
 	Angular	Angular
@@ -108,6 +109,18 @@
 	Boundary	Contorno
 	Boundary...	Contorno...
 	Box	Prisma
+	Choose where to send the file.	Elige adónde enviar el archivo.
+	Could not start {program}: {error}	No se pudo iniciar {program}: {error}
+	Depth	Fondo
+	Installed application	Aplicación instalada
+	No installed application opens this format.	Ninguna aplicación instalada abre este formato.
+	No problems found.	No se han encontrado problemas.
+	Nozzle	Boquilla
+	Optional: without it, sizes are not compared.	Opcional: sin ella no se comparan los tamaños.
+	Print anyway	Imprimir de todos modos
+	Print in 3D	Imprimir en 3D
+	Print in 3D...	Imprimir en 3D...
+	Printer	Impresora
 	Rectangular box	Prisma rectangular
 	Break	Partir
 	Break At Point	Partir en un punto
@@ -118,6 +131,22 @@
 	ByBlock	PorBloque
 	ByColor	PorColor
 	ByLayer	Por capa
+	Send to	Enviar a
+	Show it in the drawing	Mostrarlo en el dibujo
+	Solid {id} ({size} mm) is larger than the printer.	El sólido {id} ({size} mm) es más grande que la impresora.
+	Solid {id} has no volume.	El sólido {id} no tiene volumen.
+	Solid {id} is not a valid solid.	El sólido {id} no es un sólido válido.
+	Solid {id} is not closed or faces the wrong way.	El sólido {id} no está cerrado o está orientado al revés.
+	Solids {a} and {b} overlap.	Los sólidos {a} y {b} se solapan.
+	Solids {a} and {b} touch.	Los sólidos {a} y {b} se tocan.
+	The address must start with https:// or http://	La dirección debe empezar por https:// o http://
+	The drawing has no units: check what 1 unit is.	El dibujo no tiene unidades: comprueba cuánto es 1 unidad.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Se guarda el archivo y se abre la página: arrastra el archivo a ella. No se sube nada.
+	The model is {size} mm. Check the drawing units.	El modelo mide {size} mm. Comprueba las unidades del dibujo.
+	There is no folder to save the print file in.	No hay ninguna carpeta donde guardar el archivo de impresión.
+	This build can't start other programs.	Esta versión no puede abrir otros programas.
+	Web slicer	Laminador web
+	Width	Anchura
 	axialCAD	axialCAD
 	axialCAD Help	Ayuda de axialCAD
 	axialCAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	axialCAD guarda estas preferencias, los modos de referencia a objetos y los ajustes de dibujo para tu cuenta de usuario y los restaura al iniciarse.
@@ -428,6 +457,8 @@
 	Grid spacing	Espaciado de rejilla
 	Z=0 acquired; Free/F releases it. ORTHO/V and axis tracking are bypassed.	Suelo Z=0 adquirido; Punto libre/F lo libera. ORTO/V y el rastreo de ejes se omiten.
 	Locked Dynamic Input has priority over acquired Z=0.	La entrada dinámica bloqueada tiene prioridad sobre el Z=0 adquirido.
+	{count} more not listed.	{count} más sin listar.
+	{file} is the print file. The command runs without a shell.	{file} es el archivo de impresión. La orden se ejecuta sin intérprete de comandos.
 	{snap} snap has priority over acquired Z=0.	La referencia {snap} tiene prioridad sobre el Z=0 adquirido.
 	Grid	Cuadrícula
 	Grip Edit	Pinzamiento

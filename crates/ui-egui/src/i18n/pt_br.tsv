@@ -45,6 +45,7 @@
 	All Scales	Todas as escalas
 	All Used Layers	Todas as camadas em uso
 	All files	Todos os arquivos
+	All together ({size} mm) the solids are larger than the printer.	Juntos ({size} mm), os sólidos são maiores que a impressora.
 	An array that would create more objects than this is refused.	Uma matriz que criaria mais objetos do que isso é recusada.
 	Angle	Ângulo
 	Angular	Angular
@@ -105,6 +106,34 @@
 	ByBlock	PorBloco
 	ByColor	PorCor
 	ByLayer	PorCamada
+	Choose where to send the file.	Escolha para onde enviar o arquivo.
+	Could not start {program}: {error}	Não foi possível iniciar {program}: {error}
+	Depth	Profundidade
+	Installed application	Aplicativo instalado
+	No installed application opens this format.	Nenhum aplicativo instalado abre este formato.
+	No problems found.	Nenhum problema encontrado.
+	Nozzle	Bico
+	Optional: without it, sizes are not compared.	Opcional: sem ela, os tamanhos não são comparados.
+	Print anyway	Imprimir mesmo assim
+	Print in 3D	Imprimir em 3D
+	Print in 3D...	Imprimir em 3D...
+	Printer	Impressora
+	Send to	Enviar para
+	Show it in the drawing	Mostrar no desenho
+	Solid {id} ({size} mm) is larger than the printer.	O sólido {id} ({size} mm) é maior que a impressora.
+	Solid {id} has no volume.	O sólido {id} não tem volume.
+	Solid {id} is not a valid solid.	O sólido {id} não é um sólido válido.
+	Solid {id} is not closed or faces the wrong way.	O sólido {id} não está fechado ou está orientado ao contrário.
+	Solids {a} and {b} overlap.	Os sólidos {a} e {b} se sobrepõem.
+	Solids {a} and {b} touch.	Os sólidos {a} e {b} se tocam.
+	The address must start with https:// or http://	O endereço deve começar com https:// ou http://
+	The drawing has no units: check what 1 unit is.	O desenho não tem unidades: verifique quanto vale 1 unidade.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	O arquivo é salvo e a página aberta: arraste o arquivo para ela. Nada é enviado.
+	The model is {size} mm. Check the drawing units.	O modelo mede {size} mm. Verifique as unidades do desenho.
+	There is no folder to save the print file in.	Não há pasta onde salvar o arquivo de impressão.
+	This build can't start other programs.	Esta versão não pode iniciar outros programas.
+	Web slicer	Fatiador web
+	Width	Largura
 	axialCAD	axialCAD
 	axialCAD Help	Ajuda do axialCAD
 	axialCAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	O axialCAD mantém estas preferências, os modos de snap a objetos e as opções de desenho na sua conta de usuário e os restaura ao iniciar.
@@ -1200,6 +1229,8 @@
 	min	min
 	objects	objetos
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	Mais {count} não listados.
+	{file} is the print file. The command runs without a shell.	{file} é o arquivo de impressão. O comando é executado sem shell.
 	{kind} (constraint {id})	{kind} (restrição {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Restrição {kind} {name} = {expression}  (clique duas vezes para editar)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

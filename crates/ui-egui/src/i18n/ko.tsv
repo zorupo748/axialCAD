@@ -3,24 +3,51 @@
 # Written from CADCraft English strings; no proprietary translations copied.
 # UTF-8: context<TAB>English source<TAB>Korean translation.
 # @plural uses a single Korean form with {n}.
+	All together ({size} mm) the solids are larger than the printer.	솔리드 전체({size} mm)가 프린터보다 큽니다.
 	Apply	적용
 	Attach DWG...	DWG 부착...
 	Bind	결합
+	Choose where to send the file.	파일을 보낼 곳을 선택하세요.
+	Could not start {program}: {error}	{program}을(를) 시작할 수 없습니다: {error}
+	Depth	깊이
 	Detach	분리
+	Installed application	설치된 앱
 	Loaded	로드됨
 	Make it a block of this drawing, keeping its layer names	도면층 이름을 유지하여 이 도면의 블록으로 만들기
 	Make it a block of this drawing; its layers become NAME$0$LAYER	이 도면의 블록으로 만들기; 도면층 이름은 NAME$0$LAYER로 변경됨
 	No external references are attached.	부착된 외부 참조가 없습니다.
+	No installed application opens this format.	이 형식을 여는 설치된 앱이 없습니다.
+	No problems found.	문제가 없습니다.
 	Not Found	찾을 수 없음
 	Not loaded	로드되지 않음
+	Nozzle	노즐
 	Open	열기
+	Optional: without it, sizes are not compared.	선택 사항: 프린터가 없으면 크기를 비교하지 않습니다.
 	Overlay	중첩
+	Print anyway	그래도 인쇄
+	Print in 3D	3D 인쇄
+	Print in 3D...	3D 인쇄...
+	Printer	프린터
 	Reference Manager	참조 관리자
 	Reference Name	참조 이름
 	References: {n}	참조: {n}개
 	Reload	다시 로드
 	Reload All	모두 다시 로드
 	Saved Path	저장된 경로
+	Send to	보낼 곳
+	Show it in the drawing	도면에 표시
+	Solid {id} ({size} mm) is larger than the printer.	솔리드 {id}({size} mm)이(가) 프린터보다 큽니다.
+	Solid {id} has no volume.	솔리드 {id}에 부피가 없습니다.
+	Solid {id} is not a valid solid.	솔리드 {id}은(는) 유효한 솔리드가 아닙니다.
+	Solid {id} is not closed or faces the wrong way.	솔리드 {id}이(가) 닫혀 있지 않거나 뒤집혀 있습니다.
+	Solids {a} and {b} overlap.	솔리드 {a}와(과) {b}이(가) 겹칩니다.
+	Solids {a} and {b} touch.	솔리드 {a}와(과) {b}이(가) 맞닿아 있습니다.
+	The address must start with https:// or http://	주소는 https:// 또는 http://로 시작해야 합니다
+	The drawing has no units: check what 1 unit is.	도면에 단위가 없습니다. 1단위가 얼마인지 확인하세요.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	파일을 저장하고 페이지를 엽니다. 파일을 페이지로 끌어다 놓으세요. 아무것도 업로드하지 않습니다.
+	The model is {size} mm. Check the drawing units.	모델 크기가 {size} mm입니다. 도면 단위를 확인하세요.
+	There is no folder to save the print file in.	인쇄 파일을 저장할 폴더가 없습니다.
+	This build can't start other programs.	이 빌드는 다른 프로그램을 실행할 수 없습니다.
 	Unload	언로드
 	Unloaded	언로드됨
 	Unreferenced	참조되지 않음
@@ -111,6 +138,8 @@
 	ByBlock	블록별
 	ByColor	색상별
 	ByLayer	도면층별
+	Web slicer	웹 슬라이서
+	Width	너비
 	axialCAD Help	axialCAD 도움말
 	Cancel	취소
 	Cartesian (x, y)	직교 좌표(x, y)
@@ -1157,6 +1186,8 @@
 	Zoom Window	창 줌
 	error	오류
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	{count}개가 더 있지만 표시하지 않았습니다.
+	{file} is the print file. The command runs without a shell.	{file}은(는) 인쇄 파일입니다. 명령은 셸 없이 실행됩니다.
 	{kind} (constraint {id})	{kind}(구속조건 {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	{kind} 구속조건 {name} = {expression}  (두 번 클릭하여 편집)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

@@ -5,24 +5,51 @@
 # Empty context = ordinary label; @plural = one|few|many forms with {n}.
 # Keep command IDs, keywords, technology/product names and user data unchanged.
 # External References palette (#525).
+	All together ({size} mm) the solids are larger than the printer.	Разом ({size} мм) тіла більші за принтер.
 	Apply	Застосувати
 	Attach DWG...	Приєднати DWG...
 	Bind	Вбудувати
+	Choose where to send the file.	Виберіть, куди надіслати файл.
+	Could not start {program}: {error}	Не вдалося запустити {program}: {error}
+	Depth	Глибина
 	Detach	Від'єднати
+	Installed application	Встановлена програма
 	Loaded	Завантажено
 	Make it a block of this drawing, keeping its layer names	Зробити блоком цього креслення зі збереженням назв шарів
 	Make it a block of this drawing; its layers become NAME$0$LAYER	Зробити блоком цього креслення; його шари стануть NAME$0$LAYER
 	No external references are attached.	Зовнішні посилання не приєднано.
+	No installed application opens this format.	Жодна встановлена програма не відкриває цей формат.
+	No problems found.	Проблем не знайдено.
 	Not Found	Не знайдено
 	Not loaded	Не завантажено
+	Nozzle	Сопло
 	Open	Відкрити
+	Optional: without it, sizes are not compared.	Необов'язково: без принтера розміри не порівнюються.
 	Overlay	Накладення
+	Print anyway	Усе одно надрукувати
+	Print in 3D	Друк у 3D
+	Print in 3D...	Друк у 3D...
+	Printer	Принтер
 	Reference Manager	Диспетчер посилань
 	Reference Name	Ім'я посилання
 	References: {n}	Посилань: {n}
 	Reload	Оновити
 	Reload All	Оновити всі
 	Saved Path	Збережений шлях
+	Send to	Надіслати до
+	Show it in the drawing	Показати на кресленні
+	Solid {id} ({size} mm) is larger than the printer.	Тіло {id} ({size} мм) більше за принтер.
+	Solid {id} has no volume.	Тіло {id} не має об'єму.
+	Solid {id} is not a valid solid.	Тіло {id} не є коректним тілом.
+	Solid {id} is not closed or faces the wrong way.	Тіло {id} не замкнене або вивернуте назовні.
+	Solids {a} and {b} overlap.	Тіла {a} і {b} перетинаються.
+	Solids {a} and {b} touch.	Тіла {a} і {b} торкаються.
+	The address must start with https:// or http://	Адреса має починатися з https:// або http://
+	The drawing has no units: check what 1 unit is.	У кресленні не задано одиниць: перевірте, чому дорівнює 1 одиниця.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Файл зберігається й відкривається сторінка: перетягніть файл на неї. Нічого не завантажується.
+	The model is {size} mm. Check the drawing units.	Розмір моделі {size} мм. Перевірте одиниці креслення.
+	There is no folder to save the print file in.	Немає теки, куди зберегти файл для друку.
+	This build can't start other programs.	Ця збірка не може запускати інші програми.
 	Unload	Вивантажити
 	Unloaded	Вивантажено
 	Unreferenced	Без посилань
@@ -114,6 +141,8 @@
 	ByBlock	За блоком
 	ByColor	За кольором
 	ByLayer	За шаром
+	Web slicer	Вебслайсер
+	Width	Ширина
 	axialCAD Help	Довідка axialCAD
 	Cancel	Скасувати
 	Cartesian (x, y)	Декартові (x, y)
@@ -1208,6 +1237,8 @@
 	Zoom Window	Масштабувати рамкою
 	error	помилка
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	Ще {count} не показано.
+	{file} is the print file. The command runs without a shell.	{file} — файл для друку. Команда виконується без оболонки.
 	{kind} (constraint {id})	{kind} (обмеження {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Обмеження «{kind}» {name} = {expression}  (двічі клацніть для редагування)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

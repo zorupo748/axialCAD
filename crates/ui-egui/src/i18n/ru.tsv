@@ -37,6 +37,7 @@
 	All	Все
 	All Used Layers	Все используемые слои
 	All files	Все файлы
+	All together ({size} mm) the solids are larger than the printer.	Все вместе ({size} мм) тела больше принтера.
 	Angle	Угол
 	Angular	Угловой
 	Annotation Visibility	Видимость аннотаций
@@ -83,6 +84,34 @@
 	ByBlock	Поблоку
 	ByColor	ПоЦвету
 	ByLayer	Послою
+	Choose where to send the file.	Выберите, куда отправить файл.
+	Could not start {program}: {error}	Не удалось запустить {program}: {error}
+	Depth	Глубина
+	Installed application	Установленное приложение
+	No installed application opens this format.	Ни одно установленное приложение не открывает этот формат.
+	No problems found.	Проблем не найдено.
+	Nozzle	Сопло
+	Optional: without it, sizes are not compared.	Необязательно: без принтера размеры не сравниваются.
+	Print anyway	Всё равно напечатать
+	Print in 3D	Печать в 3D
+	Print in 3D...	Печать в 3D...
+	Printer	Принтер
+	Send to	Отправить в
+	Show it in the drawing	Показать на чертеже
+	Solid {id} ({size} mm) is larger than the printer.	Тело {id} ({size} мм) больше принтера.
+	Solid {id} has no volume.	У тела {id} нет объёма.
+	Solid {id} is not a valid solid.	Тело {id} не является допустимым телом.
+	Solid {id} is not closed or faces the wrong way.	Тело {id} не замкнуто или вывернуто наизнанку.
+	Solids {a} and {b} overlap.	Тела {a} и {b} пересекаются.
+	Solids {a} and {b} touch.	Тела {a} и {b} соприкасаются.
+	The address must start with https:// or http://	Адрес должен начинаться с https:// или http://
+	The drawing has no units: check what 1 unit is.	В чертеже не заданы единицы: проверьте, чему равна 1 единица.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Файл сохраняется и открывается страница: перетащите файл на неё. Ничего не загружается.
+	The model is {size} mm. Check the drawing units.	Размер модели {size} мм. Проверьте единицы чертежа.
+	There is no folder to save the print file in.	Нет папки, в которую можно сохранить файл для печати.
+	This build can't start other programs.	Эта сборка не может запускать другие программы.
+	Web slicer	Веб-слайсер
+	Width	Ширина
 	axialCAD Help	Справка axialCAD
 	Cancel	Отмена
 	Cartesian (x, y)	Декартовы (x, y)
@@ -979,6 +1008,8 @@
 	Zoom Window	Показать рамкой
 	error	ошибка
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	Ещё {count} не показано.
+	{file} is the print file. The command runs without a shell.	{file} — файл для печати. Команда запускается без оболочки.
 	{kind} (constraint {id})	{kind} (ограничение {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Ограничение «{kind}» {name} = {expression}  (дважды щелкните для редактирования)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

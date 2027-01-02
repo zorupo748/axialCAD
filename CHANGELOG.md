@@ -6,6 +6,8 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Añadido
 
+- **Imprimir en 3D** (menú Archivo): comprueba los sólidos, exporta y abre el archivo con una aplicación instalada, una orden propia (sin intérprete de comandos) o un laminador web (nada se sube). Los avisos se pulsan para ver la pieza. Impresora opcional (nombre, medidas y boquilla).
+- Comandos `printcheck` (también por MCP) y `printer`: malla cerrada, volumen, contactos y solapes, tamaño frente a la impresora y unidades sospechosas.
 - MCP: desde el menú se pueden permitir otras IAs pegando su dirección de retorno o el error que muestran al conectar.
 - **Workspaces 2D/3D**: workspaces «2D Drafting» y «3D Modeling» con cinta propia por workspace, selector en la barra de estado (`ui.workspace.switch/cycle`) y estilos visuales por workspace (2D Wireframe, Shaded, Shaded with Edges) persistidos por workspace; el espacio 2D queda libre de paneles 3D.
 - **Modelado de sólidos 3D**: kernel B-Rep con primitivas (caja, cilindro, esfera), extrusión de perfiles, booleanas UNION/SUSTRAER/INTERSECAR, transformaciones de sólidos (trasladar, rotar, escalar uniforme positivo, espejar plano), métricas analíticas (volumen, caja envolvente) y exportación STL.

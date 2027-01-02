@@ -30,6 +30,8 @@ pub mod history_bar;
 pub mod history_chips;
 mod mtext_editor;
 mod print3d;
+mod print_send;
+mod slicers;
 pub mod spacemouse;
 pub mod start_catalog;
 mod text_editor;
@@ -389,6 +391,9 @@ pub struct Services {
     /// The host has no file system to read a path from (the browser): a dropped file's contents
     /// are what it loads, and APPLOAD says so instead of asking for a name it cannot read.
     pub no_file_system: bool,
+    /// Starts a program with its arguments, without a shell and without waiting for it.
+    /// `None` where programs can't be started (the web).
+    pub launch: Option<Box<dyn Fn(&[String]) -> Result<(), String>>>,
 }
 
 pub struct CadApp {
@@ -438,6 +443,8 @@ pub struct CadApp {
     pending_picker: Option<(std::sync::mpsc::Receiver<Option<String>>, Box<dyn FnOnce(&mut CadApp, Option<String>)>)>,
     /// The Export for 3D Printing dialog, while open.
     print3d: Option<print3d::State>,
+    /// Where "Print in 3D" sends the file, kept in the profile.
+    print_target: print_send::Target,
     /// Whether the last applied theme was handed to egui as the System preference.
     shown_follows_system: bool,
     /// Whether egui was last told to animate (`None` until the first frame).
@@ -507,6 +514,7 @@ impl CadApp {
             shown_theme: None,
             pending_picker: None,
             print3d: None,
+            print_target: print_send::Target::default(),
             shown_follows_system: false,
             shown_animations: None,
             shown_interface_scale: None,

@@ -49,6 +49,7 @@
 	All Scales	Alla skalor
 	All Used Layers	Alla använda lager
 	All files	Alla filer
+	All together ({size} mm) the solids are larger than the printer.	Tillsammans ({size} mm) är solidkropparna större än skrivaren.
 	An array that would create more objects than this is refused.	En array som skulle skapa fler objekt än så avvisas.
 	Angle	Vinkel
 	Angular	Vinkelmått
@@ -109,6 +110,34 @@
 	ByBlock	Enligt block
 	ByColor	Enligt färg
 	ByLayer	Enligt lager
+	Choose where to send the file.	Välj vart filen ska skickas.
+	Could not start {program}: {error}	Kunde inte starta {program}: {error}
+	Depth	Djup
+	Installed application	Installerat program
+	No installed application opens this format.	Inget installerat program öppnar det här formatet.
+	No problems found.	Inga problem hittades.
+	Nozzle	Munstycke
+	Optional: without it, sizes are not compared.	Valfritt: utan skrivare jämförs inga storlekar.
+	Print anyway	Skriv ut ändå
+	Print in 3D	Skriv ut i 3D
+	Print in 3D...	Skriv ut i 3D...
+	Printer	Skrivare
+	Send to	Skicka till
+	Show it in the drawing	Visa i ritningen
+	Solid {id} ({size} mm) is larger than the printer.	Solid {id} ({size} mm) är större än skrivaren.
+	Solid {id} has no volume.	Solid {id} har ingen volym.
+	Solid {id} is not a valid solid.	Solid {id} är inte en giltig solid.
+	Solid {id} is not closed or faces the wrong way.	Solid {id} är inte sluten eller är vänd ut och in.
+	Solids {a} and {b} overlap.	Solid {a} och {b} överlappar varandra.
+	Solids {a} and {b} touch.	Solid {a} och {b} rör vid varandra.
+	The address must start with https:// or http://	Adressen måste börja med https:// eller http://
+	The drawing has no units: check what 1 unit is.	Ritningen saknar enheter: kontrollera vad 1 enhet är.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Filen sparas och sidan öppnas: dra filen dit. Ingenting laddas upp.
+	The model is {size} mm. Check the drawing units.	Modellen mäter {size} mm. Kontrollera ritningsenheterna.
+	There is no folder to save the print file in.	Det finns ingen mapp att spara utskriftsfilen i.
+	This build can't start other programs.	Den här versionen kan inte starta andra program.
+	Web slicer	Webbslicer
+	Width	Bredd
 	axialCAD	axialCAD
 	axialCAD Help	Hjälp för axialCAD
 	axialCAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	axialCAD sparar de här inställningarna, objektfästena och ritlägena för ditt användarkonto och återställer dem när programmet startar.
@@ -1199,6 +1228,8 @@
 	min	min
 	objects	objekt
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	Ytterligare {count} visas inte.
+	{file} is the print file. The command runs without a shell.	{file} är utskriftsfilen. Kommandot körs utan skal.
 	{kind} (constraint {id})	{kind} (villkor {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Villkor {kind} {name} = {expression}  (dubbelklicka för att redigera)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

@@ -56,6 +56,7 @@
 	All Scales	كل المقاييس
 	All Used Layers	كل الطبقات المستخدمة
 	All files	كل الملفات
+	All together ({size} mm) the solids are larger than the printer.	المجسمات مجتمعةً ({size} مم) أكبر من الطابعة.
 	An array that would create more objects than this is refused.	يُرفض المصفوف الذي ينشئ كائنات أكثر من هذا.
 	Angle	الزاوية
 	Angular	زاوي
@@ -115,6 +116,34 @@
 	ByBlock	حسب الكتلة
 	ByColor	حسب اللون
 	ByLayer	حسب الطبقة
+	Choose where to send the file.	اختر الجهة التي يُرسل إليها الملف.
+	Could not start {program}: {error}	تعذّر تشغيل {program}: {error}
+	Depth	العمق
+	Installed application	تطبيق مثبّت
+	No installed application opens this format.	لا يوجد تطبيق مثبّت يفتح هذا التنسيق.
+	No problems found.	لم يُعثر على مشكلات.
+	Nozzle	الفوهة
+	Optional: without it, sizes are not compared.	اختياري: بدونها لا تُقارن الأحجام.
+	Print anyway	اطبع على أي حال
+	Print in 3D	طباعة ثلاثية الأبعاد
+	Print in 3D...	طباعة ثلاثية الأبعاد...
+	Printer	الطابعة
+	Send to	إرسال إلى
+	Show it in the drawing	أظهره في الرسم
+	Solid {id} ({size} mm) is larger than the printer.	المجسم {id} ({size} مم) أكبر من الطابعة.
+	Solid {id} has no volume.	المجسم {id} لا حجم له.
+	Solid {id} is not a valid solid.	المجسم {id} ليس مجسمًا صالحًا.
+	Solid {id} is not closed or faces the wrong way.	المجسم {id} غير مغلق أو متجه إلى الداخل.
+	Solids {a} and {b} overlap.	المجسمان {a} و{b} متداخلان.
+	Solids {a} and {b} touch.	المجسمان {a} و{b} متلامسان.
+	The address must start with https:// or http://	يجب أن يبدأ العنوان بـ https:// أو http://
+	The drawing has no units: check what 1 unit is.	لا توجد وحدات للرسم: تحقّق من قيمة الوحدة الواحدة.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	يُحفظ الملف وتُفتح الصفحة: اسحب الملف إليها. لا يُرفع أي شيء.
+	The model is {size} mm. Check the drawing units.	أبعاد النموذج {size} مم. تحقّق من وحدات الرسم.
+	There is no folder to save the print file in.	لا يوجد مجلد لحفظ ملف الطباعة فيه.
+	This build can't start other programs.	لا يمكن لهذا الإصدار تشغيل برامج أخرى.
+	Web slicer	برنامج تقطيع على الويب
+	Width	العرض
 	axialCAD Help	تعليمات axialCAD
 	axialCAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	يحتفظ axialCAD بهذه التفضيلات وأنماط الالتقاط بالكائن ومفاتيح تبديل الرسم لحساب مستخدمك ويعيدها عند بدء التشغيل.
 	Calibrate	معايرة
@@ -1216,6 +1245,8 @@
 	min	دقيقة
 	objects	كائنات
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	{count} أخرى غير مدرجة.
+	{file} is the print file. The command runs without a shell.	{file} هو ملف الطباعة. يُشغَّل الأمر دون صدفة أوامر.
 	{kind} (constraint {id})	{kind} (قيد {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	قيد {kind} {name} = {expression}  (انقر نقراً مزدوجاً للتحرير)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

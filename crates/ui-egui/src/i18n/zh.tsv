@@ -37,6 +37,7 @@
 	All	全部
 	All Used Layers	所有已使用的图层
 	All files	所有文件
+	All together ({size} mm) the solids are larger than the printer.	所有实体合起来（{size} mm）大于打印机。
 	Angle	角度
 	Angular	角度
 	Annotation Visibility	注释可见性
@@ -83,6 +84,34 @@
 	ByBlock	ByBlock
 	ByColor	ByColor
 	ByLayer	ByLayer
+	Choose where to send the file.	请选择文件的发送目标。
+	Could not start {program}: {error}	无法启动 {program}：{error}
+	Depth	深度
+	Installed application	已安装的应用
+	No installed application opens this format.	没有已安装的应用可打开此格式。
+	No problems found.	未发现问题。
+	Nozzle	喷嘴
+	Optional: without it, sizes are not compared.	可选：未设置时不比较尺寸。
+	Print anyway	仍然打印
+	Print in 3D	3D 打印
+	Print in 3D...	3D 打印...
+	Printer	打印机
+	Send to	发送到
+	Show it in the drawing	在图形中显示
+	Solid {id} ({size} mm) is larger than the printer.	实体 {id}（{size} mm）大于打印机。
+	Solid {id} has no volume.	实体 {id} 没有体积。
+	Solid {id} is not a valid solid.	实体 {id} 不是有效实体。
+	Solid {id} is not closed or faces the wrong way.	实体 {id} 未封闭或内外朝向相反。
+	Solids {a} and {b} overlap.	实体 {a} 和 {b} 重叠。
+	Solids {a} and {b} touch.	实体 {a} 和 {b} 相接触。
+	The address must start with https:// or http://	地址必须以 https:// 或 http:// 开头
+	The drawing has no units: check what 1 unit is.	图形没有单位：请确认 1 个单位是多少。
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	文件会保存并打开网页：请将文件拖入网页。不会上传任何内容。
+	The model is {size} mm. Check the drawing units.	模型尺寸为 {size} mm。请检查图形单位。
+	There is no folder to save the print file in.	没有可保存打印文件的文件夹。
+	This build can't start other programs.	此版本无法启动其他程序。
+	Web slicer	网页切片软件
+	Width	宽度
 	axialCAD Help	axialCAD 帮助
 	Cancel	取消
 	Cartesian (x, y)	笛卡尔坐标 (x, y)
@@ -980,6 +1009,8 @@
 	Zoom Window	窗口缩放
 	error	错误
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	另有 {count} 项未列出。
+	{file} is the print file. The command runs without a shell.	{file} 代表打印文件。命令不经过 shell 直接运行。
 	{kind} (constraint {id})	{kind} (约束 {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	{kind} 约束 {name} = {expression}  (双击编辑)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

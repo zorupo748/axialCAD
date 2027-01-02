@@ -8,24 +8,51 @@
 menu	View	Visualizza
 menu	Modify	Edita
 # External References palette.
+	All together ({size} mm) the solids are larger than the printer.	Nell'insieme ({size} mm) i solidi sono più grandi della stampante.
 	Apply	Applica
 	Attach DWG...	Associa DWG...
 	Bind	Unisci
+	Choose where to send the file.	Scegli dove inviare il file.
+	Could not start {program}: {error}	Impossibile avviare {program}: {error}
+	Depth	Profondità
 	Detach	Scollega
+	Installed application	Applicazione installata
 	Loaded	Caricato
 	Make it a block of this drawing, keeping its layer names	Lo rende un blocco di questo disegno, conservando i nomi dei layer
 	Make it a block of this drawing; its layers become NAME$0$LAYER	Lo rende un blocco di questo disegno; i suoi layer diventano NOME$0$LAYER
 	No external references are attached.	Nessun riferimento esterno associato.
+	No installed application opens this format.	Nessuna applicazione installata apre questo formato.
+	No problems found.	Nessun problema trovato.
 	Not Found	Non trovato
 	Not loaded	Non caricato
+	Nozzle	Ugello
 	Open	Apri
+	Optional: without it, sizes are not compared.	Facoltativa: senza, le dimensioni non vengono confrontate.
 	Overlay	Sovrapposizione
+	Print anyway	Stampa comunque
+	Print in 3D	Stampa in 3D
+	Print in 3D...	Stampa in 3D...
+	Printer	Stampante
 	Reference Manager	Gestore riferimenti
 	Reference Name	Nome riferimento
 	References: {n}	Riferimenti: {n}
 	Reload	Ricarica
 	Reload All	Ricarica tutto
 	Saved Path	Percorso salvato
+	Send to	Invia a
+	Show it in the drawing	Mostralo nel disegno
+	Solid {id} ({size} mm) is larger than the printer.	Il solido {id} ({size} mm) è più grande della stampante.
+	Solid {id} has no volume.	Il solido {id} non ha volume.
+	Solid {id} is not a valid solid.	Il solido {id} non è un solido valido.
+	Solid {id} is not closed or faces the wrong way.	Il solido {id} non è chiuso o è orientato al contrario.
+	Solids {a} and {b} overlap.	I solidi {a} e {b} si sovrappongono.
+	Solids {a} and {b} touch.	I solidi {a} e {b} si toccano.
+	The address must start with https:// or http://	L'indirizzo deve iniziare con https:// o http://
+	The drawing has no units: check what 1 unit is.	Il disegno non ha unità: controlla quanto vale 1 unità.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Il file viene salvato e la pagina aperta: trascina il file al suo interno. Non viene caricato nulla.
+	The model is {size} mm. Check the drawing units.	Il modello misura {size} mm. Controlla le unità del disegno.
+	There is no folder to save the print file in.	Non c'è una cartella in cui salvare il file di stampa.
+	This build can't start other programs.	Questa versione non può avviare altri programmi.
 	Unload	Scarica
 	Unloaded	Scaricato
 	Unreferenced	Senza riferimenti
@@ -117,6 +144,8 @@ menu	Modify	Edita
 	ByBlock	DaBlocco
 	ByColor	DaColore
 	ByLayer	DaLayer
+	Web slicer	Slicer web
+	Width	Larghezza
 	axialCAD Help	Aiuto di axialCAD
 	Cancel	Annulla
 	Cartesian (x, y)	Cartesiane (x, y)
@@ -1166,6 +1195,8 @@ menu	Modify	Edita
 	Zoom Window	Zoom finestra
 	error	errore
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	Altri {count} non elencati.
+	{file} is the print file. The command runs without a shell.	{file} è il file di stampa. Il comando viene eseguito senza shell.
 	{kind} (constraint {id})	{kind} (vincolo {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Vincolo {kind} {name} = {expression}  (doppio clic per modificare)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

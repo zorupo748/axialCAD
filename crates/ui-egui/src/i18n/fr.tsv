@@ -37,6 +37,7 @@
 	All	Tous
 	All Used Layers	Tous les calques utilisés
 	All files	Tous les fichiers
+	All together ({size} mm) the solids are larger than the printer.	Ensemble ({size} mm), les solides sont plus grands que l'imprimante.
 	Angle	Angle
 	Angular	Angulaire
 	Annotation Visibility	Visibilité des annotations
@@ -83,6 +84,34 @@
 	ByBlock	DuBloc
 	ByColor	Par couleur
 	ByLayer	DuCalque
+	Choose where to send the file.	Choisissez où envoyer le fichier.
+	Could not start {program}: {error}	Impossible de lancer {program} : {error}
+	Depth	Profondeur
+	Installed application	Application installée
+	No installed application opens this format.	Aucune application installée n'ouvre ce format.
+	No problems found.	Aucun problème trouvé.
+	Nozzle	Buse
+	Optional: without it, sizes are not compared.	Facultatif : sans imprimante, les tailles ne sont pas comparées.
+	Print anyway	Imprimer quand même
+	Print in 3D	Imprimer en 3D
+	Print in 3D...	Imprimer en 3D...
+	Printer	Imprimante
+	Send to	Envoyer à
+	Show it in the drawing	Le montrer dans le dessin
+	Solid {id} ({size} mm) is larger than the printer.	Le solide {id} ({size} mm) est plus grand que l'imprimante.
+	Solid {id} has no volume.	Le solide {id} n'a pas de volume.
+	Solid {id} is not a valid solid.	Le solide {id} n'est pas un solide valide.
+	Solid {id} is not closed or faces the wrong way.	Le solide {id} n'est pas fermé ou est orienté à l'envers.
+	Solids {a} and {b} overlap.	Les solides {a} et {b} se chevauchent.
+	Solids {a} and {b} touch.	Les solides {a} et {b} se touchent.
+	The address must start with https:// or http://	L'adresse doit commencer par https:// ou http://
+	The drawing has no units: check what 1 unit is.	Le dessin n'a pas d'unités : vérifiez ce que vaut 1 unité.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Le fichier est enregistré et la page ouverte : faites-y glisser le fichier. Rien n'est envoyé.
+	The model is {size} mm. Check the drawing units.	Le modèle mesure {size} mm. Vérifiez les unités du dessin.
+	There is no folder to save the print file in.	Aucun dossier où enregistrer le fichier d'impression.
+	This build can't start other programs.	Cette version ne peut pas lancer d'autres programmes.
+	Web slicer	Trancheur web
+	Width	Largeur
 	axialCAD Help	Aide de axialCAD
 	Cancel	Annuler
 	Cartesian (x, y)	Cartésien (x, y)
@@ -979,6 +1008,8 @@
 	Zoom Window	Zoom fenêtre
 	error	erreur
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	{count} autres non affichés.
+	{file} is the print file. The command runs without a shell.	{file} est le fichier d'impression. La commande s'exécute sans interpréteur de commandes.
 	{kind} (constraint {id})	{kind} (contrainte {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Contrainte {kind} {name} = {expression}  (double-cliquez pour modifier)
 	{name}: {distance} < {angle}°	{name} : {distance} < {angle}°

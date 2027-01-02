@@ -18,7 +18,8 @@ pub(crate) struct State {
     /// The calculation under way, if any.
     running: Option<Running>,
     /// The last finished one, with what it was asked.
-    done: Option<(String, Result<Arc<PrintPreview>, String>)>,
+    done: Option<(String, Done)>,
+    send: crate::print_send::Send,
 }
 
 #[derive(Clone, Default)]
@@ -32,10 +33,18 @@ struct Form {
     unit: usize,
 }
 
+/// What was worked out for one set of options.
+#[derive(Clone)]
+struct Done {
+    /// The findings of `printcheck`, when printing.
+    check: Option<Arc<Value>>,
+    preview: Result<Arc<PrintPreview>, String>,
+}
+
 /// A preview on its own thread. Dropping it stops the calculation.
 struct Running {
     key: String,
-    result: Receiver<Result<PrintPreview, String>>,
+    result: Receiver<Done>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -66,17 +75,27 @@ impl Form {
 }
 
 /// Start calculating what `form` would write, off the UI thread.
-fn start(app: &CadApp, ctx: &egui::Context, key: String, form: &Form, ask_unit: bool) -> Result<Running, String> {
-    let work = solids::print_work(&app.session, &form.params(ask_unit), form.stl).map_err(|e| e.to_string())?;
+fn start(app: &CadApp, ctx: &egui::Context, key: String, form: &Form, ask_unit: bool, check: bool) -> Result<Running, String> {
+    let params = form.params(ask_unit);
+    let work = solids::print_work(&app.session, &params, form.stl).map_err(|e| e.to_string())?;
+    let check = match check {
+        // Every solid, as the preview writes, read in the same unit.
+        true => Some(solids::check_work(&app.session, &json!({ "unit": params["unit"] })).map_err(|e| e.to_string())?),
+        false => None,
+    };
     let (tx, result) = std::sync::mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&cancel);
     let ctx = ctx.clone();
     let run = move || {
-        let calculate = || work(&flag).map_err(|e| e.to_string());
+        let calculate = || {
+            let check = check.and_then(|c| c(&flag).ok()).map(Arc::new);
+            Done { check, preview: work(&flag).map(Arc::new).map_err(|e| e.to_string()) }
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let calculate = || cadcraft_engine::brep::kernel::isolated(Arc::clone(&flag), calculate);
-        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(calculate)).unwrap_or_else(|_| Err("the calculation failed".to_string()));
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(calculate))
+            .unwrap_or_else(|_| Done { check: None, preview: Err("the calculation failed".to_string()) });
         let _ = tx.send(done);
         ctx.request_repaint();
     };
@@ -90,15 +109,15 @@ fn start(app: &CadApp, ctx: &egui::Context, key: String, form: &Form, ask_unit: 
 
 impl State {
     /// Keep the preview up to date with `key`: take a finished one, start what is missing.
-    fn update(&mut self, app: &CadApp, ctx: &egui::Context, key: &str, ask_unit: bool) {
+    fn update(&mut self, app: &CadApp, ctx: &egui::Context, key: &str, ask_unit: bool, check: bool) {
         if let Some(running) = &self.running {
             match running.result.try_recv() {
                 Ok(result) => {
-                    self.done = Some((running.key.clone(), result.map(Arc::new)));
+                    self.done = Some((running.key.clone(), result));
                     self.running = None;
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.done = Some((running.key.clone(), Err("the calculation failed".into())));
+                    self.done = Some((running.key.clone(), Done { check: None, preview: Err("the calculation failed".into()) }));
                     self.running = None;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -109,17 +128,17 @@ impl State {
             return;
         }
         // Whatever ran for other options is stopped as it is replaced.
-        match start(app, ctx, key.to_string(), &self.form, ask_unit) {
+        match start(app, ctx, key.to_string(), &self.form, ask_unit, check) {
             Ok(running) => self.running = Some(running),
             Err(message) => {
                 self.running = None;
-                self.done = Some((key.to_string(), Err(message)));
+                self.done = Some((key.to_string(), Done { check: None, preview: Err(message) }));
             }
         }
     }
 
     /// The preview of what is asked now, if it is ready.
-    fn ready(&self, key: &str) -> Option<&Result<Arc<PrintPreview>, String>> {
+    fn ready(&self, key: &str) -> Option<&Done> {
         self.done.as_ref().filter(|(k, _)| k == key).map(|(_, r)| r)
     }
 }
@@ -137,17 +156,29 @@ fn summary(ui: &mut egui::Ui, r: &Value) {
     }
 }
 
-pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+/// "Export for 3D Printing", or with `printing` "Print in 3D", which checks the solids first and
+/// hands the file to a slicer.
+pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, printing: bool) {
     let mut state = app.print3d.take().unwrap_or_else(|| State { form: Form { quality: 1, ..Form::default() }, ..State::default() });
     let ask_unit = app.session.doc().is_ok_and(|d| cadcraft_engine::units::insunits_info(d.header.i64("INSUNITS", 0)).is_none());
     // Calculate again only when the options, the drawing or the selection change.
     let drawing = app.session.state().map(|s| format!("{} {} {:p}", s.uid, s.revision, Arc::as_ptr(&s.doc))).unwrap_or_default();
-    let key = format!("{}{}{drawing}{:?}", state.form.stl, state.form.params(ask_unit), app.session.selection());
-    state.update(app, ctx, &key, ask_unit);
+    // One file goes to a slicer: parts kept apart are objects inside it.
+    if printing && MODES.get(state.form.mode).is_some_and(|m| m.0 == "separate") {
+        state.form.mode = 0;
+    }
+    let key = format!("{printing}{}{}{drawing}{:?}", state.form.stl, state.form.params(ask_unit), app.session.settings.printer);
+    state.update(app, ctx, &key, ask_unit, printing);
     let (mut export, mut cancel) = (false, false);
-    let ready = state.ready(&key).cloned();
+    let done = state.ready(&key).cloned();
+    let ready = done.as_ref().map(|d| d.preview.clone());
+    let check = done.and_then(|d| d.check).filter(|_| printing);
+    let blocked = check.as_ref().is_some_and(|c| c["blocks"] == true);
+    let warned = check.as_ref().and_then(|c| c["findings"].as_array()).is_some_and(|f| !f.is_empty());
     let form = &mut state.form;
-    egui::Window::new(tl!("Export for 3D Printing")).id(egui::Id::new("print3d")).open(open).resizable(false).collapsible(false).show(ctx, |ui| {
+    let sending = &mut state.send;
+    let title = if printing { tl!("Print in 3D") } else { tl!("Export for 3D Printing") };
+    egui::Window::new(title).id(egui::Id::new("print3d")).open(open).resizable(false).collapsible(false).show(ctx, |ui| {
         egui::Grid::new("print3d_options").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
             ui.label(tl!("Format"));
             ui.horizontal(|ui| {
@@ -181,7 +212,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         form.keep_height = !drop;
         ui.separator();
         let mut modes = |ui: &mut egui::Ui| {
-            for (i, (_, label)) in MODES.iter().enumerate() {
+            for (i, (_, label)) in MODES.iter().enumerate().filter(|(_, m)| !printing || m.0 != "separate") {
                 ui.radio_value(&mut form.mode, i, crate::i18n::t(label));
             }
         };
@@ -210,14 +241,33 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 });
             }
         }
+        if let Some(check) = &check {
+            ui.separator();
+            crate::print_send::findings(app, ui, check);
+        }
+        if printing {
+            ui.separator();
+            crate::print_send::settings(app, ui, sending, form.stl);
+        }
         ui.separator();
         ui.horizontal(|ui| {
-            export = ui.add_enabled(matches!(ready, Some(Ok(_))), egui::Button::new(tl!("Export..."))).clicked();
+            let sends = printing && app.services.launch.is_some();
+            let label = match sends {
+                true if warned => tl!("Print anyway"),
+                true => tl!("Print"),
+                false => tl!("Export..."),
+            };
+            let enabled = matches!(ready, Some(Ok(_))) && !blocked && (!sends || crate::print_send::ready(app, sending, form.stl));
+            export = ui.add_enabled(enabled, egui::Button::new(label)).clicked();
             cancel = ui.button(tl!("Cancel")).clicked();
         });
     });
     if export && let Some(Ok(preview)) = &ready {
-        save(app, Arc::clone(preview), state.form.stl);
+        if printing && app.services.launch.is_some() {
+            crate::print_send::send(app, ctx, preview, &state.send);
+        } else {
+            save(app, Arc::clone(preview), state.form.stl);
+        }
     }
     if export || cancel || !*open {
         // Dropping the state stops a calculation still running.

@@ -56,6 +56,7 @@
 	All files	Όλα τα αρχεία
 	All Scales	Όλες οι κλίμακες
 	All Used Layers	Όλα τα χρησιμοποιούμενα επίπεδα (Layers)
+	All together ({size} mm) the solids are larger than the printer.	Όλα μαζί ({size} mm) τα στερεά είναι μεγαλύτερα από τον εκτυπωτή.
 	An array that would create more objects than this is refused.	Απορρίπτεται η διάταξη επειδή θα δημιουργούσε περισσότερα αντικείμενα από το επιτρεπτό όριο.
 	Angle	Γωνία
 	Angular	Γωνιακό
@@ -124,6 +125,34 @@
 	ByBlock	Κατά μπλοκ (ByBlock)
 	ByColor	Κατά χρώμα (ByColor)
 	ByLayer	Κατά επίπεδο (ByLayer)
+	Choose where to send the file.	Επιλέξτε πού θα σταλεί το αρχείο.
+	Could not start {program}: {error}	Δεν ήταν δυνατή η εκκίνηση του {program}: {error}
+	Depth	Βάθος
+	Installed application	Εγκατεστημένη εφαρμογή
+	No installed application opens this format.	Καμία εγκατεστημένη εφαρμογή δεν ανοίγει αυτή τη μορφή.
+	No problems found.	Δεν βρέθηκαν προβλήματα.
+	Nozzle	Ακροφύσιο
+	Optional: without it, sizes are not compared.	Προαιρετικό: χωρίς αυτόν δεν συγκρίνονται μεγέθη.
+	Print anyway	Εκτύπωση παρόλα αυτά
+	Print in 3D	Εκτύπωση σε 3D
+	Print in 3D...	Εκτύπωση σε 3D...
+	Printer	Εκτυπωτής
+	Send to	Αποστολή σε
+	Show it in the drawing	Εμφάνιση στο σχέδιο
+	Solid {id} ({size} mm) is larger than the printer.	Το στερεό {id} ({size} mm) είναι μεγαλύτερο από τον εκτυπωτή.
+	Solid {id} has no volume.	Το στερεό {id} δεν έχει όγκο.
+	Solid {id} is not a valid solid.	Το στερεό {id} δεν είναι έγκυρο στερεό.
+	Solid {id} is not closed or faces the wrong way.	Το στερεό {id} δεν είναι κλειστό ή είναι στραμμένο ανάποδα.
+	Solids {a} and {b} overlap.	Τα στερεά {a} και {b} επικαλύπτονται.
+	Solids {a} and {b} touch.	Τα στερεά {a} και {b} ακουμπούν.
+	The address must start with https:// or http://	Η διεύθυνση πρέπει να αρχίζει με https:// ή http://
+	The drawing has no units: check what 1 unit is.	Το σχέδιο δεν έχει μονάδες: ελέγξτε πόσο είναι 1 μονάδα.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Το αρχείο αποθηκεύεται και ανοίγει η σελίδα: σύρετε το αρχείο μέσα της. Δεν μεταφορτώνεται τίποτα.
+	The model is {size} mm. Check the drawing units.	Το μοντέλο είναι {size} mm. Ελέγξτε τις μονάδες του σχεδίου.
+	There is no folder to save the print file in.	Δεν υπάρχει φάκελος για την αποθήκευση του αρχείου εκτύπωσης.
+	This build can't start other programs.	Αυτή η έκδοση δεν μπορεί να εκκινήσει άλλα προγράμματα.
+	Web slicer	Διαδικτυακός τεμαχιστής
+	Width	Πλάτος
 	axialCAD	axialCAD
 	axialCAD Help	Βοήθεια axialCAD
 	axialCAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	Το axialCAD αποθηκεύει τις προτιμήσεις, τις λειτουργίες έλξης αντικειμένων και τους διακόπτες σχεδίασης στον λογαριασμό σας και τις επαναφέρει στην εκκίνηση.
@@ -1313,6 +1342,8 @@
 	Zoom sensitivity	Ευαισθησία μεγέθυνσης
 	Zoom Window	Μεγέθυνση περιοχής παραθύρου
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	Άλλα {count} δεν εμφανίζονται.
+	{file} is the print file. The command runs without a shell.	Το {file} είναι το αρχείο εκτύπωσης. Η εντολή εκτελείται χωρίς κέλυφος.
 	{kind} (constraint {id})	{kind} (περιορισμός {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	{kind} περιορισμός {name} = {expression}  (διπλό κλικ για επεξεργασία)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

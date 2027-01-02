@@ -3,24 +3,51 @@
 # Written from the meaning of CADCraft English strings; no proprietary translations copied.
 # UTF-8: context<TAB>English source<TAB>Czech translation.
 # @plural = one|few|other forms for integer counts.
+	All together ({size} mm) the solids are larger than the printer.	Dohromady ({size} mm) jsou tělesa větší než tiskárna.
 	Apply	Použít
 	Attach DWG...	Připojit DWG...
 	Bind	Svázat
+	Choose where to send the file.	Vyberte, kam soubor odeslat.
+	Could not start {program}: {error}	Nepodařilo se spustit {program}: {error}
+	Depth	Hloubka
 	Detach	Odpojit
+	Installed application	Nainstalovaná aplikace
 	Loaded	Načteno
 	Make it a block of this drawing, keeping its layer names	Převést na blok tohoto výkresu a zachovat názvy hladin
 	Make it a block of this drawing; its layers become NAME$0$LAYER	Převést na blok tohoto výkresu; názvy hladin budou NAME$0$LAYER
 	No external references are attached.	Nejsou připojeny žádné externí reference.
+	No installed application opens this format.	Žádná nainstalovaná aplikace tento formát neotevírá.
+	No problems found.	Nenalezeny žádné problémy.
 	Not Found	Nenalezeno
 	Not loaded	Nenačteno
+	Nozzle	Tryska
 	Open	Otevřít
+	Optional: without it, sizes are not compared.	Nepovinné: bez tiskárny se velikosti neporovnávají.
 	Overlay	Překrytí
+	Print anyway	Přesto vytisknout
+	Print in 3D	Vytisknout ve 3D
+	Print in 3D...	Vytisknout ve 3D...
+	Printer	Tiskárna
 	Reference Manager	Správce referencí
 	Reference Name	Název reference
 	References: {n}	Reference: {n}
 	Reload	Znovu načíst
 	Reload All	Znovu načíst vše
 	Saved Path	Uložená cesta
+	Send to	Odeslat do
+	Show it in the drawing	Ukázat ve výkresu
+	Solid {id} ({size} mm) is larger than the printer.	Těleso {id} ({size} mm) je větší než tiskárna.
+	Solid {id} has no volume.	Těleso {id} nemá žádný objem.
+	Solid {id} is not a valid solid.	Těleso {id} není platné těleso.
+	Solid {id} is not closed or faces the wrong way.	Těleso {id} není uzavřené nebo je obrácené naruby.
+	Solids {a} and {b} overlap.	Tělesa {a} a {b} se překrývají.
+	Solids {a} and {b} touch.	Tělesa {a} a {b} se dotýkají.
+	The address must start with https:// or http://	Adresa musí začínat https:// nebo http://
+	The drawing has no units: check what 1 unit is.	Výkres nemá jednotky: zkontrolujte, kolik je 1 jednotka.
+	The file is saved and the page opened: drag the file into it. Nothing is uploaded.	Soubor se uloží a otevře se stránka: přetáhněte do ní soubor. Nic se nenahrává.
+	The model is {size} mm. Check the drawing units.	Model měří {size} mm. Zkontrolujte jednotky výkresu.
+	There is no folder to save the print file in.	Není žádná složka, kam by šlo tiskový soubor uložit.
+	This build can't start other programs.	Toto sestavení nemůže spouštět jiné programy.
 	Unload	Uvolnit
 	Unloaded	Uvolněno
 	Unreferenced	Bez odkazu
@@ -111,6 +138,8 @@
 	ByBlock	Dle bloku
 	ByColor	Dle barvy
 	ByLayer	Dle hladiny
+	Web slicer	Webový slicer
+	Width	Šířka
 	axialCAD Help	Nápověda axialCAD
 	Cancel	Zrušit
 	Cartesian (x, y)	Kartézské (x, y)
@@ -1158,6 +1187,8 @@
 	Zoom Window	Přiblížit oknem
 	error	chyba
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} more not listed.	Dalších {count} není uvedeno.
+	{file} is the print file. The command runs without a shell.	{file} je tiskový soubor. Příkaz se spouští bez shellu.
 	{kind} (constraint {id})	{kind} (vazba {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Vazba {kind} {name} = {expression}  (dvojitým kliknutím upravíte)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°

@@ -14,7 +14,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::quick::quick_properties(app, ctx);
     crate::chrome::trash_confirmation_dialog(app, ctx);
     // A dialog closed or replaced from elsewhere takes its calculation with it.
-    if app.ui.dialog.as_deref() != Some("print3d") {
+    if !matches!(app.ui.dialog.as_deref(), Some("print3d" | "print3dsend")) {
         app.print3d = None;
     }
     let Some(d) = app.ui.dialog.clone() else { return };
@@ -32,7 +32,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
         "about" => about(ctx, &mut open, app.product_name),
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
-        "print3d" => crate::print3d::dialog(app, ctx, &mut open),
+        "print3d" => crate::print3d::dialog(app, ctx, &mut open, false),
+        "print3dsend" => crate::print3d::dialog(app, ctx, &mut open, true),
         "commands" => commands(app, ctx, &mut open),
         "blocks" => blocks(app, ctx, &mut open),
         "bedit" => crate::bedit::dialog(app, ctx, &mut open),

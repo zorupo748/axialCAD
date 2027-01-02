@@ -201,6 +201,23 @@ fn run_rfd_dialog(spec: cadcraft_ui_egui::FileDialogSpec) -> Option<String> {
     }
 }
 
+/// Start a program the user chose to print with. Arguments go to it as they are: no shell reads
+/// them, so a file name can't run anything.
+fn launch_program(argv: &[String]) -> Result<(), String> {
+    use std::process::Stdio;
+    let (program, args) = argv.split_first().ok_or("no program")?;
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // Collect it when it ends; without the thread it only lingers until axialCAD closes.
+    let _ = std::thread::Builder::new().name("slicer".into()).spawn(move || child.wait());
+    Ok(())
+}
+
 fn services() -> Services {
     Services {
         pick_async: Some(Box::new(|spec, tx| {
@@ -259,6 +276,7 @@ fn services() -> Services {
             dialog.pick_file().map(|p| p.to_string_lossy().to_string())
         })),
         trash_file: Some(Box::new(desktop_trash_file)),
+        launch: Some(Box::new(launch_program)),
         no_file_system: false,
     }
 }
