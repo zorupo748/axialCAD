@@ -29,5 +29,7 @@ rstar = { version = "0.13", default-features = false }
 libc = "0.2"
 
 [dev-dependencies]
+# Reads the 3MF packages the export writes.
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 # Real DXF files for the external reference tests (io is a lower layer).
 cadcraft-io = { workspace = true }

@@ -40,11 +40,7 @@ pub enum ThreeMfError {
     #[error("object {0} has no placements")]
     NoPlacements(usize),
     #[error("object {object}, triangle {triangle}: vertex index {index} is out of range")]
-    TriangleIndexOutOfRange {
-        object: usize,
-        triangle: usize,
-        index: u32,
-    },
+    TriangleIndexOutOfRange { object: usize, triangle: usize, index: u32 },
     #[error("object {object}, triangle {triangle} repeats a vertex index")]
     RepeatedTriangleIndex { object: usize, triangle: usize },
     #[error("object {0} has a non-finite vertex coordinate")]
@@ -107,18 +103,11 @@ fn validate(objects: &[Object]) -> Result<Vec<[u8; 3]>, ThreeMfError> {
             for index in [v1, v2, v3] {
                 let in_range = usize::try_from(index).ok().is_some_and(|index| index < object.vertices.len());
                 if !in_range {
-                    return Err(ThreeMfError::TriangleIndexOutOfRange {
-                        object: object_number,
-                        triangle: triangle_index + 1,
-                        index,
-                    });
+                    return Err(ThreeMfError::TriangleIndexOutOfRange { object: object_number, triangle: triangle_index + 1, index });
                 }
             }
             if v1 == v2 || v1 == v3 || v2 == v3 {
-                return Err(ThreeMfError::RepeatedTriangleIndex {
-                    object: object_number,
-                    triangle: triangle_index + 1,
-                });
+                return Err(ThreeMfError::RepeatedTriangleIndex { object: object_number, triangle: triangle_index + 1 });
             }
         }
 
@@ -134,11 +123,7 @@ fn validate(objects: &[Object]) -> Result<Vec<[u8; 3]>, ThreeMfError> {
 
 /// Check the aggregate triangle budget without requiring a large test allocation.
 fn check_triangle_count(total: usize) -> Result<(), ThreeMfError> {
-    if total > MAX_TRIANGLES {
-        Err(ThreeMfError::TooManyTriangles)
-    } else {
-        Ok(())
-    }
+    if total > MAX_TRIANGLES { Err(ThreeMfError::TooManyTriangles) } else { Ok(()) }
 }
 
 /// Resource IDs start at one. A palette, when present, is declared first and therefore gets ID 1.
@@ -176,7 +161,10 @@ fn model_xml(objects: &[Object], palette: &[[u8; 3]]) -> Result<String, ThreeMfE
         xml.push("\"")?;
         if let Some(color) = object.color {
             let palette_id = palette_id.ok_or_else(|| ThreeMfError::Package("color palette is missing".into()))?;
-            let pindex = palette.iter().position(|candidate| *candidate == color).ok_or_else(|| ThreeMfError::Package("object color is missing from the palette".into()))?;
+            let pindex = palette
+                .iter()
+                .position(|candidate| *candidate == color)
+                .ok_or_else(|| ThreeMfError::Package("object color is missing from the palette".into()))?;
             let pindex = u32::try_from(pindex).map_err(|_| ThreeMfError::Package("color index is out of range".into()))?;
             xml.write(format_args!(" pid=\"{palette_id}\" pindex=\"{pindex}\""))?;
         }
@@ -237,10 +225,7 @@ impl fmt::Write for Xml {
 
 impl Xml {
     fn new() -> Self {
-        Self {
-            text: String::new(),
-            error: None,
-        }
+        Self { text: String::new(), error: None }
     }
 
     fn push(&mut self, text: &str) -> Result<(), ThreeMfError> {
@@ -249,11 +234,7 @@ impl Xml {
 
     fn write(&mut self, args: fmt::Arguments<'_>) -> Result<(), ThreeMfError> {
         let result = fmt::write(&mut *self, args);
-        if let Some(error) = self.error.take() {
-            Err(error)
-        } else {
-            result.map_err(|_| ThreeMfError::Package("could not format XML".into()))
-        }
+        if let Some(error) = self.error.take() { Err(error) } else { result.map_err(|_| ThreeMfError::Package("could not format XML".into())) }
     }
 }
 
@@ -531,28 +512,16 @@ mod tests {
             b"vertex" => {
                 if let Some(object) = *current_object {
                     let object = parsed.objects.get_mut(object).unwrap();
-                    object.vertices.push([
-                        required_f64(element, "x"),
-                        required_f64(element, "y"),
-                        required_f64(element, "z"),
-                    ]);
+                    object.vertices.push([required_f64(element, "x"), required_f64(element, "y"), required_f64(element, "z")]);
                 }
             }
             b"triangle" => {
                 if let Some(object) = *current_object {
                     let object = parsed.objects.get_mut(object).unwrap();
-                    object.triangles.push([
-                        required_u32(element, "v1"),
-                        required_u32(element, "v2"),
-                        required_u32(element, "v3"),
-                    ]);
+                    object.triangles.push([required_u32(element, "v1"), required_u32(element, "v2"), required_u32(element, "v3")]);
                 }
             }
-            b"item" => {
-                if *in_build {
-                    parsed.items.push((required_u32(element, "objectid"), required(element, "transform")));
-                }
-            }
+            b"item" if *in_build => parsed.items.push((required_u32(element, "objectid"), required(element, "transform"))),
             _ => {}
         }
     }
@@ -648,15 +617,10 @@ mod tests {
             let expected_color = expected.color.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"));
             assert_eq!(color_of(&parsed, actual), expected_color.as_deref());
 
-            let items: Vec<&str> = parsed
-                .items
-                .iter()
-                .filter(|(id, _)| *id == actual.id)
-                .map(|(_, transform)| transform.as_str())
-                .collect();
+            let items: Vec<&str> = parsed.items.iter().filter(|(id, _)| *id == actual.id).map(|(_, transform)| transform.as_str()).collect();
             assert_eq!(items.len(), expected.placements.len());
             for (transform, placement) in items.iter().zip(expected.placements.iter()) {
-                assert_transform(*transform, *placement);
+                assert_transform(transform, *placement);
             }
         }
 
@@ -684,11 +648,7 @@ mod tests {
         let parsed = parse_model(&part(&bytes, "3D/3dmodel.model"));
         assert_eq!(parsed.objects.len(), 1);
         assert_eq!(parsed.items.len(), 3);
-        for (item, expected) in parsed.items.iter().zip([
-            [1.0, 2.0, 3.0],
-            [-4.0, 5.5, 6.0],
-            [0.0, 0.0, 0.0],
-        ]) {
+        for (item, expected) in parsed.items.iter().zip([[1.0, 2.0, 3.0], [-4.0, 5.5, 6.0], [0.0, 0.0, 0.0]]) {
             assert_eq!(item.0, parsed.objects[0].id);
             assert_transform(&item.1, expected);
         }

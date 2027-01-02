@@ -7,15 +7,15 @@
 //! - `query.solid`, `query.metrics`
 //! - `stlout`, `export.stl` (validated binary STL in millimeters)
 
-use cadcraft_brep::{MIN_SAFE_MESH_TOLERANCE, TriangleMesh, kernel};
+use cadcraft_brep::{TriangleMesh, kernel};
 use cadcraft_doc::{BooleanKind, Bounds3, Drawing, EntityKind, FeatureOp, Handle, Recipe, Solid3d, Solid3dStatus};
 use cadcraft_geom::{Mat4, Polyline, Vec2, Vec3};
 use serde_json::{Value, json};
 
-use super::bad;
 use super::machines::{SelOutcome, SelectPhase};
 use super::solid_metrics::{Primitive, Transform, analytical_metrics};
 use super::{CommandSpec, Result, Session};
+use super::{bad, print3d};
 use crate::units::{InsUnitInfo, insunits_info, insunits_name, parse_insunits_choice};
 use crate::{Accept, Input, Interactive, Prompt, Step};
 
@@ -67,11 +67,19 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("query.kernel", "Query Kernel", run_query_kernel).params("{}").noundo(),
         CommandSpec::new("stlout", "Export STL...", run_stlout)
             .menu(&["File", "Export STL..."])
-            .params("{handles?: [string|u64], handle?: string|u64, path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64}")
-            .interactive(|_| Ok(Box::new(StlOutM::new())))
+            .params("{handles?: [string|u64], handle?: string|u64, path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64, quality?: draft|normal|fine, mode?: together|merge|separate, drop_to_bed?: bool (true), dry_run?: bool}")
+            .interactive(|_| Ok(Box::new(StlOutM::new(print3d::Format::Stl))))
             .noundo(),
         CommandSpec::new("export.stl", "Export STL", run_export_stl)
-            .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64, no_overwrite?: bool} — CLI: path required; desktop MCP: use the export_stl tool instead (path is confined to the active default or configured export folder)")
+            .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64, quality?: draft|normal|fine, mode?: together|merge|separate (required when solids touch or overlap), drop_to_bed?: bool (true), dry_run?: bool, no_overwrite?: bool} — CLI: path required; desktop MCP: use the export_stl tool instead (path is confined to the active default or configured export folder)")
+            .noundo(),
+        CommandSpec::new("3mfout", "Export 3MF...", run_3mfout)
+            .menu(&["File", "Export 3MF..."])
+            .params("as stlout; writes a 3MF package (millimetres, one object per solid), the format to prefer for 3D printing")
+            .interactive(|_| Ok(Box::new(StlOutM::new(print3d::Format::ThreeMf))))
+            .noundo(),
+        CommandSpec::new("export.3mf", "Export 3MF", run_export_3mf)
+            .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64, quality?: draft|normal|fine, mode?: together|merge|separate (required when solids touch or overlap), drop_to_bed?: bool (true), dry_run?: bool, no_overwrite?: bool} — CLI: path required; desktop MCP: use the export_3mf tool instead (path is confined to the active default or configured export folder)")
             .noundo(),
     ]
 }
@@ -1356,9 +1364,6 @@ fn run_query_metrics(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(metrics.reply(handle))
 }
 
-const DEFAULT_STL_TOLERANCE_MM: f64 = 0.05;
-const STL_TOPOLOGY_MERGE_TOL_MM: f64 = 1e-5;
-
 #[derive(Clone, Copy, Debug)]
 struct StlUnitChoice {
     info: InsUnitInfo,
@@ -1400,18 +1405,6 @@ fn resolve_stl_unit(doc: &Drawing, p: &Value, cmd: &'static str) -> Result<StlUn
     ))
 }
 
-fn resolve_stl_tolerance(p: &Value, unit: InsUnitInfo, cmd: &'static str) -> Result<f64> {
-    if let Some(v) = p.get("tolerance_mm").filter(|v| !v.is_null()) {
-        let mm = v.as_f64().filter(|x| x.is_finite() && *x > 0.0).ok_or_else(|| bad(cmd, "`tolerance_mm` must be positive and finite"))?;
-        return Ok((mm / unit.mm_per_unit).max(MIN_SAFE_MESH_TOLERANCE));
-    }
-    if let Some(v) = p.get("tolerance").filter(|v| !v.is_null()) {
-        let tol = v.as_f64().filter(|x| x.is_finite() && *x > 0.0).ok_or_else(|| bad(cmd, "`tolerance` must be positive and finite"))?;
-        return Ok(tol.max(MIN_SAFE_MESH_TOLERANCE));
-    }
-    Ok((DEFAULT_STL_TOLERANCE_MM / unit.mm_per_unit).max(MIN_SAFE_MESH_TOLERANCE))
-}
-
 fn collect_stl_handles(s: &Session, p: &Value, cmd: &'static str, allow_all_model_solids: bool) -> Result<(Vec<Handle>, usize)> {
     let doc = s.doc()?;
     let mut explicit = Vec::new();
@@ -1444,7 +1437,7 @@ fn collect_stl_handles(s: &Session, p: &Value, cmd: &'static str, allow_all_mode
         return Ok((explicit, 0));
     }
 
-    if !allow_all_model_solids && cmd == "export.stl" {
+    if !allow_all_model_solids && cmd.starts_with("export.") {
         return Err(bad(cmd, "at least one valid solid `handle` or `handles` array is required"));
     }
 
@@ -1484,61 +1477,6 @@ fn collect_stl_handles(s: &Session, p: &Value, cmd: &'static str, allow_all_mode
     Err(bad(cmd, "select one or more 3D solids to export to STL"))
 }
 
-fn build_validated_stl_bytes(doc: &Drawing, handles: &[Handle], unit: InsUnitInfo, model_tol: f64, cmd: &'static str) -> Result<(Vec<u8>, Value)> {
-    let mut combined_mesh = TriangleMesh::default();
-    let mut solids_count: usize = 0;
-
-    for h in handles {
-        let ent = doc.entity(*h).ok_or_else(|| bad(cmd, format!("entity {h:?} not found")))?;
-        let EntityKind::Solid3d(solid) = &ent.kind else {
-            return Err(bad(cmd, format!("entity {h:?} is not a 3D Solid")));
-        };
-
-        let evaluated = kernel::evaluate(&solid.recipe).map_err(|e| bad(cmd, format!("solid {} evaluation failed: {e}", h.hex())))?;
-        let raw_mesh = evaluated.mesh(model_tol).map_err(|e| bad(cmd, format!("solid {} triangulation failed: {e}", h.hex())))?;
-        let mm_mesh = raw_mesh.scaled(unit.mm_per_unit).map_err(|e| bad(cmd, format!("solid {} scaling failed: {e}", h.hex())))?;
-        mm_mesh.validate_for_stl(STL_TOPOLOGY_MERGE_TOL_MM).map_err(|e| bad(cmd, format!("solid {} STL mesh invalid: {e}", h.hex())))?;
-
-        let base_vertex = combined_mesh.positions.len();
-        combined_mesh.positions.extend(mm_mesh.positions);
-        combined_mesh.normals.extend(mm_mesh.normals);
-        for tri in mm_mesh.triangles {
-            combined_mesh.triangles.push([
-                tri[0].saturating_add(base_vertex),
-                tri[1].saturating_add(base_vertex),
-                tri[2].saturating_add(base_vertex),
-            ]);
-        }
-        solids_count = solids_count.saturating_add(1);
-    }
-
-    let report = combined_mesh.validate_for_stl(STL_TOPOLOGY_MERGE_TOL_MM).map_err(|e| bad(cmd, format!("combined STL mesh invalid: {e}")))?;
-    let bbox_mm = combined_mesh.bounding_box();
-    let bytes = combined_mesh.to_stl_binary_bytes().map_err(|e| bad(cmd, format!("failed serializing binary STL: {e}")))?;
-
-    let meta = json!({
-        "status": "ok",
-        "solids_count": solids_count,
-        "triangles_count": report.triangle_count,
-        "unit": unit.name,
-        "insunits": unit.code,
-        "mm_per_unit": unit.mm_per_unit,
-        "model_tolerance": model_tol,
-        "volume_mm3": report.signed_volume,
-        "bbox_mm": {
-            "min": [bbox_mm.min.x, bbox_mm.min.y, bbox_mm.min.z],
-            "max": [bbox_mm.max.x, bbox_mm.max.y, bbox_mm.max.z]
-        },
-        "topology": {
-            "open_edges": report.open_edges,
-            "non_manifold_edges": report.non_manifold_edges,
-            "degenerate_faces": report.degenerate_faces,
-            "consistent_orientation": report.consistent_orientation
-        }
-    });
-    Ok((bytes, meta))
-}
-
 pub(super) fn persist_stl_unit_if_requested(s: &mut Session, p: &Value) -> Result<()> {
     let unit_choice = resolve_stl_unit(s.doc()?, p, "stl")?;
     if unit_choice.save_in_doc {
@@ -1547,12 +1485,19 @@ pub(super) fn persist_stl_unit_if_requested(s: &mut Session, p: &Value) -> Resul
     Ok(())
 }
 
-pub(super) fn export_stl_for_export(s: &Session, p: &Value) -> Result<(Vec<u8>, Value)> {
+/// The printable file EXPORT writes in `format` ("stl" or "3mf").
+pub(super) fn export_solids_for_export(s: &Session, p: &Value, format: &str) -> Result<(Vec<u8>, Value)> {
+    let format = if format == "3mf" { print3d::Format::ThreeMf } else { print3d::Format::Stl };
     let doc = s.doc()?;
     let unit_choice = resolve_stl_unit(doc, p, "export")?;
-    let model_tol = resolve_stl_tolerance(p, unit_choice.info, "export")?;
+    let options = print3d::options(p, unit_choice.info, "export")?;
+    if options.mode == Some(print3d::Mode::Separate) {
+        return Err(bad("export", "`mode` \"separate\" writes several files: use STLOUT, 3MFOUT, export.stl or export.3mf"));
+    }
     let (handles, skipped) = collect_stl_handles(s, p, "export", true)?;
-    let (bytes, mut meta) = build_validated_stl_bytes(doc, &handles, unit_choice.info, model_tol, "export")?;
+    let job = print3d::job(doc, &handles, &options, "export")?;
+    let bytes = job.files(format, "export")?.pop().map(|(_, bytes)| bytes).ok_or_else(|| bad("export", "no solids to export"))?;
+    let mut meta = job.report(&options);
     if let Some(m) = meta.as_object_mut() {
         m.insert("skipped_non_solids".into(), json!(skipped));
         m.insert("unit_saved".into(), json!(unit_choice.save_in_doc));
@@ -1560,39 +1505,85 @@ pub(super) fn export_stl_for_export(s: &Session, p: &Value) -> Result<(Vec<u8>, 
     Ok((bytes, meta))
 }
 
-fn execute_stl_write(
+/// Names tried for one file of a separate export before giving up.
+const MAX_PIECE_NAMES: u32 = 1000;
+
+/// Write one piece next to `path` as `<name>-<handle>.stl`, never over an existing file.
+fn write_piece(cmd: &'static str, path: &str, extension: &str, handle: Handle, bytes: &[u8]) -> Result<String> {
+    let path = std::path::Path::new(path);
+    let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "part".into());
+    let mut last = bad(cmd, "could not name the file");
+    for n in 1..=MAX_PIECE_NAMES {
+        let again = if n == 1 { String::new() } else { format!("-{n}") };
+        let file = path.with_file_name(format!("{stem}-{}{again}.{extension}", handle.hex())).to_string_lossy().into_owned();
+        match super::exchange::write_file_new(cmd, &file, bytes) {
+            Ok(()) => return Ok(file),
+            Err(e) if e.to_string().contains(crate::FILE_EXISTS) => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_print_write(
     s: &mut Session,
+    format: print3d::Format,
     handles: &[Handle],
     unit_choice: StlUnitChoice,
-    model_tol: f64,
+    options: &print3d::Options,
     path_str: &str,
     cmd: &'static str,
     no_overwrite: bool,
+    dry_run: bool,
 ) -> Result<Value> {
-    let (bytes, mut meta) = build_validated_stl_bytes(s.doc()?, handles, unit_choice.info, model_tol, cmd)?;
-    if no_overwrite {
-        super::exchange::write_file_new(cmd, path_str, &bytes)?;
-    } else {
-        super::exchange::write_file(cmd, path_str, &bytes)?;
-    }
-    if unit_choice.save_in_doc {
-        s.doc_mut()?.header.set_i64("INSUNITS", unit_choice.info.code);
+    let job = print3d::job(s.doc()?, handles, options, cmd)?;
+    let mut meta = job.report(options);
+    let outputs = job.files(format, cmd)?;
+    let total: usize = outputs.iter().map(|(_, bytes)| bytes.len()).sum();
+    let mut files = Vec::new();
+    if !dry_run {
+        if job.mode == print3d::Mode::Separate && outputs.len() > 1 {
+            for (handle, bytes) in &outputs {
+                files.push(write_piece(cmd, path_str, format.extension(), *handle, bytes)?);
+            }
+        } else if let Some((_, bytes)) = outputs.first() {
+            if no_overwrite {
+                super::exchange::write_file_new(cmd, path_str, bytes)?;
+            } else {
+                super::exchange::write_file(cmd, path_str, bytes)?;
+            }
+        }
+        if unit_choice.save_in_doc {
+            s.doc_mut()?.header.set_i64("INSUNITS", unit_choice.info.code);
+        }
     }
     if let Some(m) = meta.as_object_mut() {
-        m.insert("path".into(), json!(path_str));
-        m.insert("bytes".into(), json!(bytes.len()));
-        m.insert("unit_saved".into(), json!(unit_choice.save_in_doc));
+        if files.is_empty() && !dry_run {
+            m.insert("path".into(), json!(path_str));
+        } else if !files.is_empty() {
+            m.insert("files".into(), json!(files));
+        }
+        m.insert("bytes".into(), json!(total));
+        m.insert("dry_run".into(), json!(dry_run));
+        m.insert("unit_saved".into(), json!(unit_choice.save_in_doc && !dry_run));
     }
     Ok(meta)
 }
 
-fn run_stl_command(s: &mut Session, p: &Value, cmd: &'static str, allow_selection: bool) -> Result<Value> {
-    let path_str = p.get("path").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).ok_or_else(|| bad(cmd, "`path` is required"))?;
+fn run_print_command(s: &mut Session, p: &Value, format: print3d::Format, cmd: &'static str, allow_selection: bool) -> Result<Value> {
+    let dry_run = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let path_str = p.get("path").and_then(Value::as_str).filter(|t| !t.trim().is_empty());
+    let path_str = match path_str {
+        Some(path) => path,
+        None if dry_run => "",
+        None => return Err(bad(cmd, "`path` is required")),
+    };
     let (handles, skipped) = collect_stl_handles(s, p, cmd, allow_selection && p.get("all").and_then(Value::as_bool) == Some(true))?;
     let unit_choice = resolve_stl_unit(s.doc()?, p, cmd)?;
-    let model_tol = resolve_stl_tolerance(p, unit_choice.info, cmd)?;
+    let options = print3d::options(p, unit_choice.info, cmd)?;
     let no_overwrite = p.get("no_overwrite").and_then(Value::as_bool).unwrap_or(false);
-    let mut out = execute_stl_write(s, &handles, unit_choice, model_tol, path_str, cmd, no_overwrite)?;
+    let mut out = execute_print_write(s, format, &handles, unit_choice, &options, path_str, cmd, no_overwrite, dry_run)?;
     if let Some(m) = out.as_object_mut() {
         m.insert("skipped_non_solids".into(), json!(skipped));
     }
@@ -1600,11 +1591,19 @@ fn run_stl_command(s: &mut Session, p: &Value, cmd: &'static str, allow_selectio
 }
 
 fn run_stlout(s: &mut Session, p: &Value) -> Result<Value> {
-    run_stl_command(s, p, "stlout", true)
+    run_print_command(s, p, print3d::Format::Stl, "stlout", true)
 }
 
 fn run_export_stl(s: &mut Session, p: &Value) -> Result<Value> {
-    run_stl_command(s, p, "export.stl", false)
+    run_print_command(s, p, print3d::Format::Stl, "export.stl", false)
+}
+
+fn run_3mfout(s: &mut Session, p: &Value) -> Result<Value> {
+    run_print_command(s, p, print3d::Format::ThreeMf, "3mfout", true)
+}
+
+fn run_export_3mf(s: &mut Session, p: &Value) -> Result<Value> {
+    run_print_command(s, p, print3d::Format::ThreeMf, "export.3mf", false)
 }
 
 // ---------------- 3D Boolean Operations ----------------
@@ -2496,6 +2495,7 @@ enum StlStage {
     Select,
     AskUnit,
     AskSaveUnit,
+    AskMode,
     Path,
 }
 
@@ -2505,11 +2505,13 @@ struct StlOutM {
     solids: Vec<Handle>,
     chosen_unit: Option<InsUnitInfo>,
     save_unit: bool,
+    mode: Option<print3d::Mode>,
+    format: print3d::Format,
 }
 
 impl StlOutM {
-    fn new() -> Self {
-        StlOutM { sel: SelectPhase::default(), stage: StlStage::Select, solids: Vec::new(), chosen_unit: None, save_unit: false }
+    fn new(format: print3d::Format) -> Self {
+        StlOutM { format, sel: SelectPhase::default(), stage: StlStage::Select, solids: Vec::new(), chosen_unit: None, save_unit: false, mode: None }
     }
 
     fn accept_solids(&mut self, s: &mut Session, raw: Vec<Handle>) -> Result<()> {
@@ -2540,7 +2542,7 @@ impl StlOutM {
 
         if let Some(info) = insunits_info(insunits) {
             self.chosen_unit = Some(info);
-            self.stage = StlStage::Path;
+            self.ask_mode_or_path(s)?;
         } else {
             s.echo(format!(
                 "Drawing units are unset (INSUNITS={insunits} \"{}\"). Choose the drawing unit before exporting STL.",
@@ -2550,11 +2552,33 @@ impl StlOutM {
         }
         Ok(())
     }
+
+    /// With the unit known: ask what to do if some solids meet, else ask for the file.
+    fn ask_mode_or_path(&mut self, s: &mut Session) -> Result<()> {
+        let unit = self.chosen_unit.ok_or_else(|| crate::EngineError::Other("Drawing units must be resolved before STL export.".into()))?;
+        let parts = print3d::parts(s.doc()?, &self.solids, "stlout")?;
+        let meetings = print3d::meetings(&parts, unit, "stlout")?;
+        if meetings.is_empty() {
+            self.stage = StlStage::Path;
+        } else {
+            let overlaps = meetings.iter().filter(|m| m.overlapping).count();
+            s.echo(format!(
+                "{} pair(s) of solids overlap and {} touch. Merge unites them; Separate writes one file each; Together writes them as they are.",
+                overlaps,
+                meetings.len().saturating_sub(overlaps)
+            ));
+            self.stage = StlStage::AskMode;
+        }
+        Ok(())
+    }
 }
 
 impl Interactive for StlOutM {
     fn name(&self) -> &'static str {
-        "STLOUT"
+        match self.format {
+            print3d::Format::Stl => "STLOUT",
+            print3d::Format::ThreeMf => "3MFOUT",
+        }
     }
 
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
@@ -2582,6 +2606,7 @@ impl Interactive for StlOutM {
                 ])
             }
             StlStage::AskSaveUnit => Prompt::new("Save chosen unit into drawing (INSUNITS)? [Yes/No] <Yes>:", Accept::TEXT).kw(&["Yes", "No"]),
+            StlStage::AskMode => Prompt::new("[Merge/Separate/Together] <Merge>:", Accept::TEXT).kw(&["Merge", "Separate", "Together"]),
             StlStage::Path => {
                 let title = s.state().map(|st| st.title.clone()).unwrap_or_default();
                 let stem = std::path::Path::new(&title)
@@ -2589,8 +2614,13 @@ impl Interactive for StlOutM {
                     .map(|n| n.to_string_lossy().to_string())
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| "Drawing".into());
-                Prompt::new("Enter binary STL output file path (.stl):", Accept::TEXT)
-                    .picker(crate::prompt::Picker::SaveFile { default_name: format!("{stem}.stl"), extension: "stl".into() })
+                let ext = self.format.extension();
+                let text = match self.format {
+                    print3d::Format::Stl => "Enter binary STL output file path (.stl):",
+                    print3d::Format::ThreeMf => "Enter 3MF output file path (.3mf):",
+                };
+                Prompt::new(text, Accept::TEXT)
+                    .picker(crate::prompt::Picker::SaveFile { default_name: format!("{stem}.{ext}"), extension: ext.into() })
             }
         }
     }
@@ -2623,7 +2653,7 @@ impl Interactive for StlOutM {
                 Input::Cancel => Ok(Step::Done),
                 Input::Enter => {
                     self.save_unit = true;
-                    self.stage = StlStage::Path;
+                    self.ask_mode_or_path(s)?;
                     Ok(Step::Continue)
                 }
                 Input::Text(t) | Input::Keyword(t) => {
@@ -2633,11 +2663,24 @@ impl Interactive for StlOutM {
                         "n" | "no" => false,
                         _ => return Err(crate::EngineError::Other("Please answer Yes or No.".into())),
                     };
-                    self.stage = StlStage::Path;
+                    self.ask_mode_or_path(s)?;
                     Ok(Step::Continue)
                 }
                 _ => Ok(Step::Continue),
             },
+            StlStage::AskMode => {
+                let answer = match i {
+                    Input::Cancel => return Ok(Step::Done),
+                    Input::Enter => "merge".to_string(),
+                    Input::Text(t) | Input::Keyword(t) => t,
+                    _ => return Ok(Step::Continue),
+                };
+                let mode = print3d::Mode::parse(if answer.trim().is_empty() { "merge" } else { &answer })
+                    .ok_or_else(|| crate::EngineError::Other("Please answer Merge, Separate or Together.".into()))?;
+                self.mode = Some(mode);
+                self.stage = StlStage::Path;
+                Ok(Step::Continue)
+            }
             StlStage::Path => match i {
                 Input::Cancel => Ok(Step::Done),
                 Input::Text(raw_path) => {
@@ -2647,14 +2690,17 @@ impl Interactive for StlOutM {
                     }
                     let unit =
                         self.chosen_unit.ok_or_else(|| crate::EngineError::Other("Drawing units must be resolved before STL export.".into()))?;
-                    let model_tol = (DEFAULT_STL_TOLERANCE_MM / unit.mm_per_unit).max(MIN_SAFE_MESH_TOLERANCE);
-                    let out = execute_stl_write(
+                    let mut options = print3d::options(&json!({}), unit, "stlout")?;
+                    options.mode = self.mode;
+                    let out = execute_print_write(
                         s,
+                        self.format,
                         &self.solids,
                         StlUnitChoice { info: unit, save_in_doc: self.save_unit },
-                        model_tol,
+                        &options,
                         path_str,
                         "stlout",
+                        false,
                         false,
                     )?;
                     let tris = out["triangles_count"].as_u64().unwrap_or(0);

@@ -144,6 +144,17 @@ pub trait KernelBackend {
     /// Tessellate with the given chordal `deflection`.
     fn mesh(&mut self, handle: KernelHandle, deflection: f64) -> Result<KernelMesh, BrepError>;
 
+    /// Tessellate with a chordal `deflection` and an angular one (radians), which keeps small
+    /// round holes round. A backend without an angular control ignores it.
+    fn mesh_with_angle(&mut self, handle: KernelHandle, deflection: f64, _angle: f64) -> Result<KernelMesh, BrepError> {
+        self.mesh(handle, deflection)
+    }
+
+    /// Shortest distance between two solids, 0 when they touch or overlap.
+    fn distance(&mut self, _a: KernelHandle, _b: KernelHandle) -> Result<f64, BrepError> {
+        Err(BrepError::Backend("this kernel cannot measure the distance between solids".into()))
+    }
+
     /// Binary STL bytes of the tessellated solid.
     fn export_stl(&mut self, handle: KernelHandle, deflection: f64) -> Result<Vec<u8>, BrepError>;
 
@@ -158,6 +169,9 @@ pub trait KernelBackend {
     /// Release a handle (the solid may be freed by the backend).
     fn release(&mut self, handle: KernelHandle) -> Result<(), BrepError>;
 }
+
+/// Angular deflection of a mesh when none is asked for, in radians.
+pub const DEFAULT_MESH_ANGLE: f64 = 0.2;
 
 /// Validate that a point triple is finite (hostile-input guard shared by
 /// backends).

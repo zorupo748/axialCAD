@@ -1,0 +1,186 @@
+//! Exports for 3D printing: STL and 3MF from several solids, on the command path.
+
+use std::io::Read;
+
+use cadcraft_engine::Session;
+use serde_json::{Value, json};
+
+fn cube(s: &mut Session, origin: [f64; 3], size: f64) -> String {
+    let r = s.execute("solid.box", &json!({"origin": origin, "size": [size, size, size]})).unwrap();
+    r["handle"].as_str().unwrap().to_string()
+}
+
+fn session() -> Session {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name": "INSUNITS", "value": 4})).unwrap();
+    s
+}
+
+/// The report of an export that writes nothing.
+fn dry(s: &mut Session, command: &str, handles: &[&str], extra: Value) -> Result<Value, String> {
+    let mut p = json!({"handles": handles, "dry_run": true});
+    p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    s.execute(command, &p).map_err(|e| e.to_string())
+}
+
+fn near(a: &Value, b: f64) -> bool {
+    (a.as_f64().unwrap() - b).abs() <= b.abs() * 1e-6 + 1e-6
+}
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("cadcraft-print3d-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn separate_solids_export_without_asking() {
+    let mut s = session();
+    let (a, b) = (cube(&mut s, [0.0; 3], 10.0), cube(&mut s, [20.0, 0.0, 0.0], 10.0));
+    let r = dry(&mut s, "export.stl", &[&a, &b], json!({})).unwrap();
+    assert_eq!(r["triangles_count"], 24);
+    assert!(near(&r["volume_mm3"], 2000.0), "{r}");
+    assert!(r.get("contacts").is_none(), "{r}");
+}
+
+#[test]
+fn solids_that_share_a_face_ask_and_every_answer_works() {
+    let mut s = session();
+    let (a, b) = (cube(&mut s, [0.0; 3], 10.0), cube(&mut s, [10.0, 0.0, 0.0], 10.0));
+    let err = dry(&mut s, "export.stl", &[&a, &b], json!({})).unwrap_err();
+    assert!(err.contains("touch") && err.contains("merge") && err.contains(&a) && err.contains(&b), "{err}");
+    for mode in ["merge", "together", "separate"] {
+        let r = dry(&mut s, "export.stl", &[&a, &b], json!({"mode": mode})).unwrap();
+        assert!(near(&r["volume_mm3"], 2000.0), "{mode}: {r}");
+        assert_eq!(r["contacts"][0]["kind"], "touch", "{mode}: {r}");
+        assert_eq!(r.get("warning").is_some(), mode == "together", "{mode}: {r}");
+    }
+}
+
+#[test]
+fn solids_that_share_an_edge_export_apart_and_say_why_they_cannot_merge() {
+    let mut s = session();
+    let (a, b) = (cube(&mut s, [0.0; 3], 10.0), cube(&mut s, [10.0, 10.0, 0.0], 10.0));
+    assert!(dry(&mut s, "export.stl", &[&a, &b], json!({})).unwrap_err().contains("touch"));
+    for mode in ["together", "separate"] {
+        let r = dry(&mut s, "export.stl", &[&a, &b], json!({"mode": mode})).unwrap();
+        assert_eq!(r["triangles_count"], 24, "{mode}");
+    }
+    let err = dry(&mut s, "export.stl", &[&a, &b], json!({"mode": "merge"})).unwrap_err();
+    assert!(err.contains("edge") && err.contains("separate"), "{err}");
+}
+
+#[test]
+fn overlapping_solids_are_never_silent_and_count_shared_volume_once() {
+    let mut s = session();
+    let (a, b) = (cube(&mut s, [0.0; 3], 10.0), cube(&mut s, [5.0, 5.0, 5.0], 10.0));
+    assert!(dry(&mut s, "export.stl", &[&a, &b], json!({})).unwrap_err().contains("overlap"));
+    for mode in ["merge", "together"] {
+        let r = dry(&mut s, "export.3mf", &[&a, &b], json!({"mode": mode})).unwrap();
+        assert!(near(&r["volume_mm3"], 1875.0), "{mode}: {r}");
+    }
+}
+
+#[test]
+fn dropping_to_the_bed_moves_the_file_and_not_the_drawing() {
+    let mut s = session();
+    let a = cube(&mut s, [500.0, 500.0, -50.0], 10.0);
+    let before = s.doc().unwrap().clone();
+    let r = dry(&mut s, "export.stl", &[&a], json!({})).unwrap();
+    assert!(near(&r["bbox_mm"]["min"][0], 500.0) && near(&r["bbox_mm"]["min"][2], 0.0), "{r}");
+    assert!(near(&r["raised_mm"], 50.0), "{r}");
+    let r = dry(&mut s, "export.stl", &[&a], json!({"drop_to_bed": false})).unwrap();
+    assert!(near(&r["bbox_mm"]["min"][2], -50.0), "{r}");
+    assert_eq!(s.doc().unwrap(), &before);
+}
+
+/// Vertices and items of a 3MF package, read with code that did not write it.
+fn read_3mf(path: &std::path::Path) -> (String, usize, Vec<[f64; 3]>) {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut xml = String::new();
+    archive.by_name("3D/3dmodel.model").unwrap().read_to_string(&mut xml).unwrap();
+    let objects = xml.matches("<object ").count();
+    let items = xml
+        .split("<item ")
+        .skip(1)
+        .map(|item| {
+            let transform = item.split("transform=\"").nth(1).unwrap().split('"').next().unwrap();
+            let v: Vec<f64> = transform.split(' ').map(|n| n.parse().unwrap()).collect();
+            [v[9], v[10], v[11]]
+        })
+        .collect();
+    (xml, objects, items)
+}
+
+#[test]
+fn equal_parts_are_one_object_placed_several_times() {
+    let mut s = session();
+    let a = cube(&mut s, [0.0; 3], 10.0);
+    let b = cube(&mut s, [20.0, 0.0, 0.0], 10.0);
+    let c = cube(&mut s, [40.0, 0.0, 0.0], 12.0);
+    let dir = temp_dir("copies");
+    let path = dir.join("parts.3mf");
+    s.execute("export.3mf", &json!({"handles": [a, b, c], "path": path.to_str().unwrap()})).unwrap();
+    let (xml, objects, items) = read_3mf(&path);
+    assert_eq!(objects, 2, "{xml}");
+    assert_eq!(items.len(), 3);
+    assert!(items.contains(&[20.0, 0.0, 0.0]) && items.contains(&[40.0, 0.0, 0.0]), "{items:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn inches_and_centimetres_arrive_in_millimetres() {
+    for (insunits, side, mm) in [(1, 2.0, 50.8), (5, 2.0, 20.0)] {
+        let mut s = Session::new();
+        s.execute("setvar", &json!({"name": "INSUNITS", "value": insunits})).unwrap();
+        let a = cube(&mut s, [side, 0.0, 0.0], side);
+        let dir = temp_dir(&format!("units-{insunits}"));
+        let path = dir.join("part.3mf");
+        let r = s.execute("export.3mf", &json!({"handles": [a], "path": path.to_str().unwrap()})).unwrap();
+        for axis in 0..3 {
+            assert!(near(&r["size_mm"][axis], mm), "{r}");
+        }
+        let (xml, _, items) = read_3mf(&path);
+        assert!(xml.contains("unit=\"millimeter\""), "{xml}");
+        assert!((items[0][0] - mm).abs() < 1e-9, "{items:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// A plate with holes of 3, 5 and 8 mm: closed at every quality, and rounder when finer.
+#[test]
+fn a_drilled_plate_is_closed_and_its_small_holes_are_round() {
+    let mut s = session();
+    let mut plate = s.execute("solid.box", &json!({"origin": [0, 0, 0], "size": [40, 20, 5]})).unwrap()["handle"].as_str().unwrap().to_string();
+    for (x, diameter) in [(8.0, 3.0), (18.0, 5.0), (30.0, 8.0)] {
+        let hole = s.execute("solid.cylinder", &json!({"center": [x, 10.0, -1.0], "radius": diameter / 2.0, "height": 7.0})).unwrap();
+        plate = s.execute("subtract", &json!({"from": [plate], "remove": [hole["handle"]]})).unwrap()["handle"].as_str().unwrap().to_string();
+    }
+    let holes: f64 = [1.5_f64, 2.5, 4.0].iter().map(|r| std::f64::consts::PI * r * r * 5.0).sum();
+    let exact = 40.0 * 20.0 * 5.0 - holes;
+    let mut last = 0;
+    for quality in ["draft", "normal", "fine"] {
+        let r = dry(&mut s, "export.stl", &[&plate], json!({"quality": quality})).unwrap();
+        let triangles = r["triangles_count"].as_u64().unwrap();
+        assert!(triangles > last, "{quality}: {triangles} after {last}");
+        last = triangles;
+        let error = (r["volume_mm3"].as_f64().unwrap() - exact).abs() / exact;
+        assert!(error < 0.01, "{quality}: volume error {error}");
+    }
+}
+
+#[test]
+fn separate_writes_one_file_each_and_never_over_another() {
+    let mut s = session();
+    let (a, b) = (cube(&mut s, [0.0; 3], 10.0), cube(&mut s, [10.0, 0.0, 0.0], 10.0));
+    let dir = temp_dir("separate");
+    let taken = dir.join(format!("part-{a}.stl"));
+    std::fs::write(&taken, b"mine").unwrap();
+    let r = s.execute("export.stl", &json!({"handles": [a, b], "path": dir.join("part.stl").to_str().unwrap(), "mode": "separate"})).unwrap();
+    let files: Vec<&str> = r["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert_eq!(files.len(), 2, "{r}");
+    assert!(files[0].ends_with(&format!("part-{a}-2.stl")) && files[1].ends_with(&format!("part-{b}.stl")), "{files:?}");
+    assert_eq!(std::fs::read(taken).unwrap(), b"mine");
+    assert!(!dir.join("part.stl").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

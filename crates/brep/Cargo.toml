@@ -14,6 +14,8 @@ cadcraft-doc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Deflate for the 3MF package (MIT OR Zlib OR Apache-2.0, no unsafe).
+miniz_oxide = "0.9"
 
 # Truck geometry & B-Rep kernel (pinned to audited upstream commit)
 truck-modeling = { git = "https://github.com/ricosjp/truck.git", rev = "78d699b0792b39e27c2bf073b682986701644e91" }
@@ -23,3 +25,6 @@ truck-polymesh = { git = "https://github.com/ricosjp/truck.git", rev = "78d699b0
 truck-stepio = { git = "https://github.com/ricosjp/truck.git", rev = "78d699b0792b39e27c2bf073b682986701644e91" }
 
 [dev-dependencies]
+# Read the 3MF packages this crate writes with code that did not write them.
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+quick-xml = { workspace = true }

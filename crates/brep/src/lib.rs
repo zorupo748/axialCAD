@@ -17,6 +17,7 @@ pub mod recipe;
 pub mod snapshot;
 pub mod solid;
 mod sphere;
+pub mod threemf;
 
 #[cfg(test)]
 mod tests;

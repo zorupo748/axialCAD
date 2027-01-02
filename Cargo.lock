@@ -621,6 +621,8 @@ version = "0.13.0-preview.8"
 dependencies = [
  "cadcraft-doc",
  "cadcraft-geom",
+ "miniz_oxide 0.9.1",
+ "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -629,6 +631,7 @@ dependencies = [
  "truck-polymesh",
  "truck-shapeops",
  "truck-stepio",
+ "zip",
 ]
 
 [[package]]
@@ -706,6 +709,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -744,7 +748,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tiny-skia",
- "zip",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-// OCCT geometric helper process for axialCAD (protocol 3).
+// OCCT geometric helper process for axialCAD (protocol 4).
 // Separate process, JSON-lines protocol over stdin/stdout.
 // Part of the isolated geometric component; OCCT itself is LGPL-2.1 with
 // exception (see LICENSE-OCCT.txt). axialCAD-side code: MIT/Apache-2.0.
@@ -13,6 +13,7 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -288,8 +289,8 @@ std::string stl_bytes(const TopoDS_Shape& s, double deflection, int& tri_count) 
 }
 
 // raw f64le triangle soup: 9 doubles per triangle (x,y,z)*3, no normals
-std::string mesh_bytes(const TopoDS_Shape& s, double deflection, int& tri_count) {
-  BRepMesh_IncrementalMesh mesh(s, deflection, Standard_False, 0.2, Standard_True);
+std::string mesh_bytes(const TopoDS_Shape& s, double deflection, double angle, int& tri_count) {
+  BRepMesh_IncrementalMesh mesh(s, deflection, Standard_False, angle, Standard_True);
   if (!mesh.IsDone()) return "";
   std::string out;
   int count = 0;
@@ -337,7 +338,7 @@ static std::string handle_request(const json::Value& req) {
   };
 
   try {
-    if (op == "ping") return respond + ",\"pong\":true,\"protocol\":3,\"occt\":\"" + OCC_VERSION_COMPLETE + "\"}";
+    if (op == "ping") return respond + ",\"pong\":true,\"protocol\":4,\"occt\":\"" + OCC_VERSION_COMPLETE + "\"}";
     if (op == "reset") { g_shapes.clear(); g_free.clear(); return respond + ",\"ok\":true}"; }
     if (op == "free") {
       int h;
@@ -521,10 +522,23 @@ static std::string handle_request(const json::Value& req) {
       double defl = 0.1;
       const json::Value* d = req.get("deflection");
       if (d && d->type == json::Value::NUM && d->num > 0) defl = d->num;
+      double angle = 0.2;  // radians
+      const json::Value* g = req.get("angle");
+      if (g && g->type == json::Value::NUM && g->num > 0) angle = g->num;
       int n = 0;
-      std::string bytes = mesh_bytes(*get(h), defl, n);
+      std::string bytes = mesh_bytes(*get(h), defl, angle, n);
       if (bytes.empty() && n == 0) return err("mesh failed");
       return respond + ",\"count\":" + std::to_string(n) + ",\"base64\":\"" + json::b64encode(bytes) + "\"}";
+    }
+    if (op == "distance") {
+      int a, b;
+      if (!handle_of("a", a) || !handle_of("b", b)) return err("bad handle");
+      BRepExtrema_DistShapeShape extrema(*get(a), *get(b));
+      if (!extrema.IsDone()) return err("distance failed");
+      std::ostringstream out;
+      out.precision(17);
+      out << extrema.Value();
+      return respond + ",\"value\":" + out.str() + "}";
     }
     if (op == "stl") {
       int h;

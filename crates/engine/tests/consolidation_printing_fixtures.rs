@@ -63,7 +63,9 @@ fn export_stl(
                 "handles": [handle],
                 "unit": "mm",
                 "path": path.to_string_lossy(),
-                "tolerance_mm": tolerance
+                "tolerance_mm": tolerance,
+                // These fixtures check where the solid ends up in the drawing's own frame.
+                "drop_to_bed": false
             }),
         )
         .unwrap_or_else(|error| panic!("{name}: STL export failed: {error}"));

@@ -22,7 +22,7 @@ use super::*;
 use crate::{EngineError, Result, Session};
 
 /// Formats EXPORT writes (the io layer picks the writer from the extension, or STL for 3D solids).
-pub const EXPORT_FORMATS: &[&str] = &["dxf", "dwg", "svg", "png", "pdf", "stl"];
+pub const EXPORT_FORMATS: &[&str] = &["dxf", "dwg", "svg", "png", "pdf", "stl", "3mf"];
 /// Default and largest plot preview width, in pixels.
 const PREVIEW_PX: u64 = 1200;
 const MAX_PREVIEW_PX: u64 = 4096;
@@ -126,10 +126,10 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         None => path.map(extension).unwrap_or_default(),
     };
     if !EXPORT_FORMATS.contains(&format.as_str()) {
-        return Err(bad("export", "`format` must be dxf, dwg, svg, png, pdf or stl (or give a `path` with one of those extensions)"));
+        return Err(bad("export", "`format` must be dxf, dwg, svg, png, pdf, stl or 3mf (or give a `path` with one of those extensions)"));
     }
-    if format == "stl" {
-        let (bytes, meta) = super::solids::export_stl_for_export(s, p)?;
+    if format == "stl" || format == "3mf" {
+        let (bytes, meta) = super::solids::export_solids_for_export(s, p, &format)?;
         return match path {
             Some(path) => {
                 write_file("export", path, &bytes)?;
@@ -137,7 +137,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
                 let mut out = meta;
                 if let Some(m) = out.as_object_mut() {
                     m.insert("path".into(), json!(path));
-                    m.insert("format".into(), json!("stl"));
+                    m.insert("format".into(), json!(format));
                     m.insert("bytes".into(), json!(bytes.len()));
                     m.insert("message".into(), json!(format!("Exported STL in millimeters to {path}")));
                 }
@@ -148,7 +148,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
                 let mut out = meta;
                 if let Some(m) = out.as_object_mut() {
                     m.insert("data".into(), json!(base64_encode(&bytes)));
-                    m.insert("format".into(), json!("stl"));
+                    m.insert("format".into(), json!(format));
                     m.insert("bytes".into(), json!(bytes.len()));
                 }
                 Ok(out)

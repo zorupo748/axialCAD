@@ -33,7 +33,7 @@ const MAX_RESPONSE_BYTES: usize = 512 * 1024 * 1024;
 /// Protocol revision this client speaks (see `geom/occt-helper/PROTOCOL.md`).
 /// A helper built from other sources is rejected at startup instead of
 /// returning data in a layout the client would misread.
-const PROTOCOL_VERSION: u64 = 3;
+const PROTOCOL_VERSION: u64 = 4;
 
 /// Longest a single kernel operation may take before the helper is considered
 /// hung (override in seconds with `AXIALCAD_OCCT_TIMEOUT`).
@@ -492,9 +492,20 @@ impl KernelBackend for OcctProcessBackend {
         self.new_handle_from(&r)
     }
 
+    fn distance(&mut self, a: KernelHandle, b: KernelHandle) -> Result<f64, BrepError> {
+        let (ha, hb) = (self.helper_handle(a)?, self.helper_handle(b)?);
+        let r = self.request("distance", json!({"a": ha, "b": hb}))?;
+        r.get("value").and_then(Value::as_f64).ok_or_else(|| BrepError::Backend("occt: distance response missing value".into()))
+    }
+
     fn mesh(&mut self, handle: KernelHandle, deflection: f64) -> Result<KernelMesh, BrepError> {
+        self.mesh_with_angle(handle, deflection, super::DEFAULT_MESH_ANGLE)
+    }
+
+    fn mesh_with_angle(&mut self, handle: KernelHandle, deflection: f64, angle: f64) -> Result<KernelMesh, BrepError> {
         let deflection = positive_finite(deflection, "mesh deflection")?;
-        let r = self.handle_field("mesh", handle, json!({"deflection": deflection}))?;
+        let angle = positive_finite(angle, "mesh angular deflection")?;
+        let r = self.handle_field("mesh", handle, json!({"deflection": deflection, "angle": angle}))?;
         let b64 = r.get("base64").and_then(Value::as_str).ok_or_else(|| BrepError::Backend("occt: mesh response missing base64".into()))?;
         let bytes = b64_decode(b64)?;
         // Nine little-endian f64 per triangle.
@@ -689,7 +700,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hung_helper_times_out_and_is_stopped() {
-        let path = fake_helper("hang", r#"read l; echo '{"id":1,"pong":true,"protocol":3,"occt":"test"}'; exec sleep 60"#);
+        let path = fake_helper("hang", r#"read l; echo '{"id":1,"pong":true,"protocol":4,"occt":"test"}'; exec sleep 60"#);
         let mut b = OcctProcessBackend::spawn_path(&path, Duration::from_millis(400)).expect("answers ping");
         let started = Instant::now();
         let err = b.make_box([0.0; 3], [1.0; 3]).unwrap_err().to_string();
@@ -705,7 +716,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_that_dies_fails_the_operation_and_is_noticed() {
-        let path = fake_helper("crash", r#"read l; echo '{"id":1,"pong":true,"protocol":3,"occt":"test"}'; read l; kill -SEGV $$"#);
+        let path = fake_helper("crash", r#"read l; echo '{"id":1,"pong":true,"protocol":4,"occt":"test"}'; read l; kill -SEGV $$"#);
         let mut b = OcctProcessBackend::spawn_path(&path, Duration::from_secs(10)).expect("answers ping");
         assert!(!b.is_dead());
         let asked = Instant::now();
@@ -742,7 +753,7 @@ mod tests {
     fn zero_axis_and_zero_direction_are_rejected_before_talking_to_the_helper() {
         let path = fake_helper(
             "validate",
-            r#"read l; echo '{"id":1,"pong":true,"protocol":3,"occt":"test"}'; read l; echo '{"id":2,"handle":1}'; cat >/dev/null"#,
+            r#"read l; echo '{"id":1,"pong":true,"protocol":4,"occt":"test"}'; read l; echo '{"id":2,"handle":1}'; cat >/dev/null"#,
         );
         let mut b = OcctProcessBackend::spawn_path(&path, Duration::from_secs(10)).expect("answers ping");
         let err = b.make_cylinder([0.0; 3], [0.0; 3], 1.0, 1.0).expect_err("zero axis must be rejected");

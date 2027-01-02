@@ -110,6 +110,7 @@ mod plot_styles;
 mod point_modifiers;
 mod point_ray_xline_validation;
 mod post_command_passes;
+mod print3d;
 mod prompt_keywords;
 mod props_bad_lineweight;
 mod props_insert_scale_attribs;

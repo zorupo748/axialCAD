@@ -340,6 +340,21 @@ impl EvaluatedSolid {
         }
     }
 
+    /// [`Self::mesh`] with an angular deflection as well (radians), for printing.
+    pub fn mesh_with(&self, tol: f64, angle: f64) -> Result<TriangleMesh, BrepError> {
+        match &self.repr {
+            Repr::Truck(solid) => solid.triangulate(tol),
+            #[cfg(not(target_arch = "wasm32"))]
+            Repr::Occt(payload) => with_backend(|b| {
+                let h = b.deserialize(payload)?;
+                let result = b.mesh_with_angle(h, tol, angle);
+                let _ = b.release(h);
+                result
+            })
+            .map(|m| kernel_mesh_to_triangle_mesh(&m)),
+        }
+    }
+
     /// Tessellate for display: like [`Self::mesh`], with `tol` loosened on very
     /// large solids. A fixed 0.05 chord on a sphere a kilometre wide would ask
     /// for many millions of triangles that no screen can show.
@@ -565,6 +580,107 @@ fn evaluate_recipe_on(b: &mut dyn KernelBackend, recipe: &Recipe) -> Result<(Ker
             }
             Err(e)
         }
+    }
+}
+
+/// How two solids sit against each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contact {
+    Apart,
+    /// They share a face, an edge or a point, and no volume.
+    Touching,
+    /// They share volume.
+    Overlapping,
+}
+
+/// How `a` and `b` meet; `gap` is the distance under which they count as touching.
+///
+/// Boxes are compared first, so solids far apart cost nothing.
+pub fn contact(a: &EvaluatedSolid, b: &EvaluatedSolid, gap: f64) -> Result<Contact, BrepError> {
+    let (x, y) = (&a.bbox, &b.bbox);
+    let clear = |d: f64| d > gap;
+    if clear(x.min.x - y.max.x)
+        || clear(y.min.x - x.max.x)
+        || clear(x.min.y - y.max.y)
+        || clear(y.min.y - x.max.y)
+        || clear(x.min.z - y.max.z)
+        || clear(y.min.z - x.max.z)
+    {
+        return Ok(Contact::Apart);
+    }
+    match (&a.repr, &b.repr) {
+        (Repr::Truck(p), Repr::Truck(q)) => {
+            // This kernel can't measure distances, so solids whose boxes meet and that share no
+            // volume count as touching: a warning too many rather than one too few.
+            let shared = p.intersect(q).is_ok_and(|s| s.volume().is_ok_and(|v| v > gap * gap * gap));
+            Ok(if shared { Contact::Overlapping } else { Contact::Touching })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        (Repr::Occt(p), Repr::Occt(q)) => with_backend(|k| {
+            let (first, second) = (k.deserialize(p)?, k.deserialize(q)?);
+            let result = (|| {
+                let common = k.boolean(BooleanKind::Intersection, first, second)?;
+                let shared = match k.counts(common) {
+                    Ok(c) if c.solids > 0 => k.volume(common),
+                    Ok(_) => Ok(0.0),
+                    Err(e) => Err(e),
+                };
+                let _ = k.release(common);
+                // A sliver under a billionth of the smaller solid is the kernel's rounding.
+                if shared? > a.volume.min(b.volume) * 1e-9 {
+                    return Ok(Contact::Overlapping);
+                }
+                Ok(if k.distance(first, second)? <= gap { Contact::Touching } else { Contact::Apart })
+            })();
+            let _ = k.release(first);
+            let _ = k.release(second);
+            result
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        _ => Err(BrepError::Backend("the solids were evaluated by different kernels".into())),
+    }
+}
+
+/// The boolean union of `solids`: its mesh at `tol` and `angle`, and its volume.
+pub fn union_mesh(solids: &[&EvaluatedSolid], tol: f64, angle: f64) -> Result<(TriangleMesh, f64), BrepError> {
+    let Some((first, rest)) = solids.split_first() else { return Err(BrepError::InvalidGeometry("nothing to unite".into())) };
+    match &first.repr {
+        Repr::Truck(start) => {
+            let mut all = start.clone();
+            for solid in rest {
+                #[allow(irrefutable_let_patterns)]
+                let Repr::Truck(next) = &solid.repr else {
+                    return Err(BrepError::Backend("the solids were evaluated by different kernels".into()));
+                };
+                all = all.union(next)?;
+            }
+            Ok((all.triangulate(tol)?, all.volume()?))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Repr::Occt(_) => with_backend(|k| {
+            let mut handles = Vec::with_capacity(solids.len());
+            let result = (|| {
+                for solid in solids {
+                    let Repr::Occt(payload) = &solid.repr else {
+                        return Err(BrepError::Backend("the solids were evaluated by different kernels".into()));
+                    };
+                    handles.push(k.deserialize(payload)?);
+                }
+                let Some((&start, tools)) = handles.split_first() else {
+                    return Err(BrepError::InvalidGeometry("nothing to unite".into()));
+                };
+                let all = if tools.is_empty() { start } else { k.boolean_many(BooleanKind::Union, start, tools)? };
+                let result = k.mesh_with_angle(all, tol, angle).and_then(|m| Ok((kernel_mesh_to_triangle_mesh(&m), k.volume(all)?)));
+                if all != start {
+                    let _ = k.release(all);
+                }
+                result
+            })();
+            for h in handles {
+                let _ = k.release(h);
+            }
+            result
+        }),
     }
 }
 

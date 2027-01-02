@@ -1,4 +1,4 @@
-# OCCT helper protocol (version 3)
+# OCCT helper protocol (version 4)
 
 Transport: the helper reads **one JSON object per line** from stdin and
 writes **one JSON object per line** to stdout. Every request has `op`
@@ -15,7 +15,7 @@ exit; a released number can be handed out again. The Rust client maps them to it
 
 | op | request fields | response fields |
 |---|---|---|
-| `ping` | — | `pong: true`, `protocol: 3`, `occt` (version string) |
+| `ping` | — | `pong: true`, `protocol: 4`, `occt` (version string) |
 | `reset` | — | `ok: true` (clears all handles) |
 | `free` | `handle` | `ok: true` |
 | `box` | `origin:[x,y,z]`, `size:[dx,dy,dz]` | `handle` |
@@ -30,7 +30,8 @@ exit; a released number can be handed out again. The Rust client maps them to it
 | `valid` | `handle` | `valid: bool` (BRepCheck_Analyzer) |
 | `counts` | `handle` | `faces`, `shells`, `solids` |
 | `unify` | `handle` | `handle` (ShapeUpgrade_UnifySameDomain) |
-| `mesh` | `handle`, `deflection` | `count`, `base64` (f64le triangle soup, 9 doubles/tri) |
+| `distance` | `a`, `b` (handles) | `value` (shortest distance between the two shapes, 0 when they meet) |
+| `mesh` | `handle`, `deflection`, `angle?` (angular deflection in radians, default 0.2) | `count`, `base64` (f64le triangle soup, 9 doubles/tri) |
 | `stl` | `handle`, `deflection` | `count`, `base64` (binary STL bytes) |
 | `brep` | `handle` | `base64` (OCCT BREP ASCII serialization) |
 | `brep_load` | `base64` | `handle` |
@@ -63,6 +64,6 @@ wound consistently outward).
   be cancelled (`AXIALCAD_OCCT_TIMEOUT` sets both, in seconds).
 - The client rejects a helper whose `protocol` is not its own. Raise the number
   on both sides whenever a field changes meaning. Version 2 widened `mesh`
-  coordinates from f32 to f64; version 3 added `tools`.
+  coordinates from f32 to f64; version 3 added `tools`; version 4 added `angle` and `distance`.
 - No authentication: the helper must only be spawned by the application
   itself (stdin/stdout pipes, never a network socket).
