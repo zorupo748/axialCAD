@@ -67,8 +67,11 @@ impl ShotReply {
     /// gets no passes in which to notice its own deadline. `painted` counts the passes that draw.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn watch(&self, painted: Arc<std::sync::atomic::AtomicU64>) {
-        /// A window that draws nothing for this long is not drawing.
+        /// A window that has hardly drawn for this long is not drawing.
         const NO_PASS: Duration = Duration::from_millis(2500);
+        /// A hidden window can still draw once, woken by the request; a visible one with a
+        /// screenshot queued draws many times.
+        const FEW: u64 = 3;
         /// The most a drawing window may take over the shot.
         const LIMIT: Duration = Duration::from_millis(8000);
         let reply = self.clone();
@@ -76,7 +79,7 @@ impl ShotReply {
         // Without the thread, the UI's own deadline still applies.
         let _ = std::thread::Builder::new().name("screenshot-deadline".into()).spawn(move || {
             std::thread::sleep(NO_PASS);
-            if painted.load(Ordering::Acquire) != before {
+            if painted.load(Ordering::Acquire).saturating_sub(before) >= FEW {
                 std::thread::sleep(LIMIT.saturating_sub(NO_PASS));
             }
             reply.refuse();
@@ -1091,6 +1094,17 @@ mod tests {
         app.drain_control(&egui::Context::default());
         let reply = pending.wait(Duration::from_secs(5));
         assert!(reply["error"].as_str().is_some_and(|e| e.contains("no frame was presented")), "{reply}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn one_stray_pass_does_not_hold_a_screenshot() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let painted = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        ShotReply::new(tx).watch(painted.clone());
+        painted.fetch_add(1, Ordering::AcqRel);
+        let reply = rx.recv_timeout(Duration::from_secs(5)).expect("refused without waiting for the long limit");
+        assert_eq!(reply["ok"], false);
     }
 
     /// `ui.render` of a window shows the solids in it, not their bounding boxes.
