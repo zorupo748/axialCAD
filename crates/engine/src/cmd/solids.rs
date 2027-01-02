@@ -71,7 +71,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(StlOutM::new())))
             .noundo(),
         CommandSpec::new("export.stl", "Export STL", run_export_stl)
-            .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64} — CLI: path required; desktop MCP: use the export_stl tool instead (path is confined to the active default or configured export folder)")
+            .params("{handles: [string], path: string, unit?: string|i64, save_units?: bool, tolerance_mm?: f64, tolerance?: f64, no_overwrite?: bool} — CLI: path required; desktop MCP: use the export_stl tool instead (path is confined to the active default or configured export folder)")
             .noundo(),
     ]
 }
@@ -1567,9 +1567,14 @@ fn execute_stl_write(
     model_tol: f64,
     path_str: &str,
     cmd: &'static str,
+    no_overwrite: bool,
 ) -> Result<Value> {
     let (bytes, mut meta) = build_validated_stl_bytes(s.doc()?, handles, unit_choice.info, model_tol, cmd)?;
-    super::exchange::write_file(cmd, path_str, &bytes)?;
+    if no_overwrite {
+        super::exchange::write_file_new(cmd, path_str, &bytes)?;
+    } else {
+        super::exchange::write_file(cmd, path_str, &bytes)?;
+    }
     if unit_choice.save_in_doc {
         s.doc_mut()?.header.set_i64("INSUNITS", unit_choice.info.code);
     }
@@ -1586,7 +1591,8 @@ fn run_stl_command(s: &mut Session, p: &Value, cmd: &'static str, allow_selectio
     let (handles, skipped) = collect_stl_handles(s, p, cmd, allow_selection && p.get("all").and_then(Value::as_bool) == Some(true))?;
     let unit_choice = resolve_stl_unit(s.doc()?, p, cmd)?;
     let model_tol = resolve_stl_tolerance(p, unit_choice.info, cmd)?;
-    let mut out = execute_stl_write(s, &handles, unit_choice, model_tol, path_str, cmd)?;
+    let no_overwrite = p.get("no_overwrite").and_then(Value::as_bool).unwrap_or(false);
+    let mut out = execute_stl_write(s, &handles, unit_choice, model_tol, path_str, cmd, no_overwrite)?;
     if let Some(m) = out.as_object_mut() {
         m.insert("skipped_non_solids".into(), json!(skipped));
     }
@@ -2642,8 +2648,15 @@ impl Interactive for StlOutM {
                     let unit =
                         self.chosen_unit.ok_or_else(|| crate::EngineError::Other("Drawing units must be resolved before STL export.".into()))?;
                     let model_tol = (DEFAULT_STL_TOLERANCE_MM / unit.mm_per_unit).max(MIN_SAFE_MESH_TOLERANCE);
-                    let out =
-                        execute_stl_write(s, &self.solids, StlUnitChoice { info: unit, save_in_doc: self.save_unit }, model_tol, path_str, "stlout")?;
+                    let out = execute_stl_write(
+                        s,
+                        &self.solids,
+                        StlUnitChoice { info: unit, save_in_doc: self.save_unit },
+                        model_tol,
+                        path_str,
+                        "stlout",
+                        false,
+                    )?;
                     let tris = out["triangles_count"].as_u64().unwrap_or(0);
                     s.echo(format!(
                         "Exported {} solid(s) ({tris} triangles) in millimeters (source: {}) to {path_str}",

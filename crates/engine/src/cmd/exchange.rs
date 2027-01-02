@@ -85,6 +85,20 @@ pub(super) fn write_file(cmd: &str, path: &str, bytes: &[u8]) -> Result<()> {
     }
 }
 
+/// Write a new file without replacing an existing destination. The native implementation uses
+/// the same fresh temporary-file discipline as `write_file`, but publishes with a hard link so an
+/// existing file or symlink is never overwritten.
+pub(super) fn write_file_new(cmd: &str, path: &str, bytes: &[u8]) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::atomic_write::write_new(std::path::Path::new(path), bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        deliver_file(cmd, path, bytes, super::file::deliver())
+    }
+}
+
 /// No file system on the web: hand the bytes to the host's delivery hook (a browser download)
 /// named after `path`, like SAVE and TABLEEXPORT do. EXPORT and PLOT (PUBLISH, EXPORTPDF) use it.
 #[cfg(any(test, target_arch = "wasm32"))]

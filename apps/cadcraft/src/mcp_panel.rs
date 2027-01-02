@@ -18,6 +18,7 @@ use crate::mcp_credentials::{self, Action};
 const SETTINGS: &str = "axialcad-native-mcp";
 const DEFAULT_PORT: u16 = 7978;
 const DEFAULT_EXPORT_FOLDER: &str = "axialCAD-export";
+const MAX_STL_NAME_ATTEMPTS: u64 = 100_000;
 /// Long enough for a stopped OAuth bridge to exit and free its port.
 /// Most writes whose outcome is remembered; as many as operation ids are accepted.
 const MAX_OUTCOMES: usize = 4096;
@@ -267,6 +268,8 @@ impl Panel {
             edit: false,
             destructive: false,
             export_directory: Arc::new(Mutex::new(export_state)),
+            stl_export_lock: Arc::default(),
+            stl_export_lock_held: false,
             permission: Arc::clone(&permission),
             operation: None,
             outcomes: Arc::default(),
@@ -1435,6 +1438,10 @@ struct LocalBackend {
     edit: bool,
     destructive: bool,
     export_directory: Arc<Mutex<ExportDirectory>>,
+    /// Serializes filename selection and export so concurrent MCP calls cannot choose one path.
+    stl_export_lock: Arc<Mutex<()>>,
+    /// Set only on the internal clone while the dispatch already holds `stl_export_lock`.
+    stl_export_lock_held: bool,
     permission: Arc<AtomicBool>,
     /// `operationId` of the write this copy is carrying out.
     operation: Option<String>,
@@ -1480,7 +1487,13 @@ impl LocalBackend {
 }
 
 impl Backend for LocalBackend {
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    fn call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
+        let is_stl_export = method == "engine.execute" && params.get("command").and_then(Value::as_str) == Some("export.stl");
+        let _stl_export_guard = if is_stl_export && !self.stl_export_lock_held {
+            Some(self.stl_export_lock.lock().map_err(|_| "STL export lock unavailable".to_string())?)
+        } else {
+            None
+        };
         if !self.permission.load(Ordering::Acquire) {
             return Err("MCP access revoked".into());
         }
@@ -1491,6 +1504,10 @@ impl Backend for LocalBackend {
                 if command == "export.stl" {
                     if !self.edit {
                         return Err("Drawing edits must be enabled before STL export".into());
+                    }
+                    // MCP always uses create-only publication, even if a client supplies false.
+                    if let Some(object) = params.get_mut("params").and_then(Value::as_object_mut) {
+                        object.insert("no_overwrite".into(), Value::Bool(true));
                     }
                     validate_safe_stl_path(&params["params"], &self.export_directory, self.edit)?;
                 } else if !matches!(command, "entities" | "texts") {
@@ -1778,6 +1795,24 @@ fn open_folder(path: &Path) -> Result<(), String> {
     command.spawn().map(|_| ()).map_err(|error| format!("Cannot open STL export folder {}: {error}", path.display()))
 }
 
+/// Choose the first unused STL name. `symlink_metadata` also treats dangling symlinks,
+/// directories and other existing entries as occupied, so none can be replaced accidentally.
+fn available_stl_path(directory: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || name.len() > 48 || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+        return Err("STL export name must use 1–48 letters, digits, hyphens or underscores".into());
+    }
+    for index in 1..=MAX_STL_NAME_ATTEMPTS {
+        let filename = if index == 1 { format!("{name}.stl") } else { format!("{name}-{index}.stl") };
+        let candidate = directory.join(filename);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Err(error) => return Err(format!("Cannot inspect STL export destination {}: {error}", candidate.display())),
+        }
+    }
+    Err(format!("Cannot allocate an STL filename for {name}: too many existing files"))
+}
+
 fn validate_safe_stl_path(params: &Value, export_directory: &Mutex<ExportDirectory>, create_default: bool) -> Result<(), String> {
     let output = params.get("path").and_then(Value::as_str).ok_or("STL export path is missing")?;
     let output = Path::new(output);
@@ -1860,6 +1895,10 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             if let Err(error) = claim_operation(operations, args.get("operationId").and_then(Value::as_str)) {
                 return invalid(error);
             }
+            let _stl_export_guard = match backend.stl_export_lock.lock() {
+                Ok(guard) => guard,
+                Err(_) => return invalid("STL export lock unavailable"),
+            };
             let state = match backend.export_directory.lock() {
                 Ok(state) => state.clone(),
                 Err(_) => return invalid("STL export folder state unavailable"),
@@ -1868,11 +1907,10 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
                 Ok(directory) => directory,
                 Err(error) => return invalid(error.as_str()),
             };
-            let nonce = match cadcraft_mcp::control_token::random_id() {
-                Ok(nonce) => nonce,
-                Err(_) => return invalid("Secure randomness unavailable for the STL filename"),
+            let output = match available_stl_path(&directory, name) {
+                Ok(output) => output,
+                Err(error) => return invalid(error.as_str()),
             };
-            let output = directory.join(format!("{name}-{nonce}.stl"));
             let output_path = output.to_string_lossy().into_owned();
             let params = json!({
                 "handles":handles,
@@ -1882,6 +1920,7 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
                 "tolerance_mm":tolerance
             });
             let mut call_backend = backend.clone();
+            call_backend.stl_export_lock_held = true;
             call_backend.operation = args.get("operationId").and_then(Value::as_str).map(str::to_owned);
             return Some(match call_backend.call("engine.execute", json!({"command":"export.stl","params":params})) {
                 Ok(mut result) => {
@@ -2006,7 +2045,7 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
         // folder is computed by the desktop; MCP clients cannot choose it.
         tools.push(json!({
             "name":"export_stl",
-            "description":"Export selected solid handles as a validated STL into the default axialCAD-export folder in the system documents folder, or into the folder chosen in axialCAD's MCP panel. The default is created when drawing edits are enabled and recreated if deleted; a missing chosen folder returns an error with its path. The filename is generated, existing files are never overwritten, and the full created path is returned. Requires drawing edits enabled. MCP clients cannot choose or change the folder.",
+            "description":"Export selected solid handles as a validated STL into the default axialCAD-export folder in the system documents folder, or into the folder chosen in axialCAD's MCP panel. The default is created when drawing edits are enabled and recreated if deleted; a missing chosen folder returns an error with its path. The filename is name.stl, then name-2.stl, name-3.stl and so on when those names are occupied; existing files are never overwritten, and the full created path is returned. Requires drawing edits enabled. MCP clients cannot choose or change the folder.",
             "inputSchema":{
                 "type":"object",
                 "properties":{
@@ -2184,6 +2223,8 @@ mod tests {
             edit: false,
             destructive: false,
             export_directory: Arc::default(),
+            stl_export_lock: Arc::default(),
+            stl_export_lock_held: false,
             permission: Arc::new(AtomicBool::new(true)),
             operation: None,
             outcomes: Arc::new(outcomes),
@@ -2229,6 +2270,8 @@ mod tests {
             edit: true,
             destructive: true,
             export_directory: Arc::default(),
+            stl_export_lock: Arc::default(),
+            stl_export_lock_held: false,
             permission: Arc::new(AtomicBool::new(true)),
             operation: None,
             outcomes: Arc::default(),
@@ -2339,6 +2382,8 @@ mod tests {
             edit: false,
             destructive: false,
             export_directory: Arc::default(),
+            stl_export_lock: Arc::default(),
+            stl_export_lock_held: false,
             permission: Arc::new(AtomicBool::new(true)),
             operation: None,
             outcomes: Arc::default(),
@@ -2382,6 +2427,8 @@ mod tests {
             edit,
             destructive: false,
             export_directory: Arc::new(Mutex::new(state)),
+            stl_export_lock: Arc::default(),
+            stl_export_lock_held: false,
             permission: Arc::new(AtomicBool::new(true)),
             operation: None,
             outcomes: Arc::default(),
@@ -2389,28 +2436,35 @@ mod tests {
     }
 
     fn stl_request(operation_id: &str) -> Value {
+        stl_request_named(operation_id, "axialcad")
+    }
+
+    fn stl_request_named(operation_id: &str, name: &str) -> Value {
         json!({
             "jsonrpc":"2.0",
             "id":2,
             "method":"tools/call",
             "params":{
                 "name":"export_stl",
-                "arguments":{"handles":["10"],"operationId":operation_id}
+                "arguments":{"handles":["10"],"name":name,"operationId":operation_id}
             }
         })
     }
 
-    fn export_with_mock_backend(backend: &LocalBackend, rx: mpsc::Receiver<ControlRequest>, operation_id: &str) -> (Value, PathBuf) {
+    fn export_with_mock_backend(backend: &LocalBackend, rx: mpsc::Receiver<ControlRequest>, operation_id: &str, name: &str) -> (Value, PathBuf) {
         let operations = Mutex::new(HashSet::new());
+        let content = operation_id.to_owned();
         let worker = std::thread::spawn(move || {
             let request = rx.recv_timeout(Duration::from_secs(2)).unwrap();
             assert!(request.begin());
             assert_eq!(request.params["command"], "export.stl");
+            assert_eq!(request.params["params"]["no_overwrite"], true);
             let output = PathBuf::from(request.params["params"]["path"].as_str().unwrap());
+            std::fs::write(&output, content.as_bytes()).unwrap();
             request.reply.send(json!({"ok":true,"result":{"status":"ok"}})).unwrap();
             output
         });
-        let response = dispatch(backend, &operations, stl_request(operation_id)).unwrap();
+        let response = dispatch(backend, &operations, stl_request_named(operation_id, name)).unwrap();
         let output = worker.join().unwrap();
         (response, output)
     }
@@ -2442,13 +2496,51 @@ mod tests {
         let listing = dispatch(&backend, &operations, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
         let tool = listing["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "export_stl").unwrap();
         assert!(tool["description"].as_str().unwrap().contains("full created path"));
-        let (response, output) = export_with_mock_backend(&backend, rx, "0123456789abcdef");
+        let (response, output) = export_with_mock_backend(&backend, rx, "0123456789abcdef", "axialcad");
         let selected = selected.canonicalize().unwrap();
         assert_eq!(output.parent(), Some(selected.as_path()));
         assert_eq!(output.extension().and_then(|extension| extension.to_str()), Some("stl"));
+        assert_eq!(output.file_name().and_then(|name| name.to_str()), Some("axialcad.stl"));
         assert_eq!(response["result"]["structuredContent"]["status"], "ok");
         assert_eq!(response["result"]["structuredContent"]["path"], json!(output.to_string_lossy()));
         assert!(!root.join("default").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stl_tool_uses_sequential_short_names_without_overwriting() {
+        let root = export_test_root("sequential-names");
+        let selected = root.join("selected");
+        std::fs::create_dir_all(&selected).unwrap();
+        let state = ExportDirectory { selected: Some(selected.clone()), default: Some(root.join("default")) };
+        let expected = ["part.stl", "part-2.stl", "part-3.stl"];
+        for (index, filename) in expected.iter().enumerate() {
+            let operation_id = format!("sequential-operation-{index}");
+            let (tx, rx) = mpsc::sync_channel(4);
+            let backend = stl_backend(tx, true, state.clone());
+            let (response, output) = export_with_mock_backend(&backend, rx, &operation_id, "part");
+            assert_eq!(output.file_name().and_then(|name| name.to_str()), Some(*filename));
+            assert_eq!(response["result"]["structuredContent"]["path"], json!(output.to_string_lossy()));
+            assert_eq!(std::fs::read(&output).unwrap(), operation_id.as_bytes());
+        }
+        for (index, filename) in expected.iter().enumerate() {
+            assert_eq!(std::fs::read(selected.join(filename)).unwrap(), format!("sequential-operation-{index}").as_bytes());
+        }
+
+        // Directories and symbolic links are occupied entries too, not names to replace.
+        std::fs::create_dir(selected.join("part-4.stl")).unwrap();
+        std::fs::write(root.join("target"), b"target").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("target"), selected.join("part-5.stl")).unwrap();
+        let next = if cfg!(unix) { "part-6.stl" } else { "part-5.stl" };
+        let operation_id = "sequential-operation-occupied";
+        let (tx, rx) = mpsc::sync_channel(4);
+        let backend = stl_backend(tx, true, state);
+        let (_response, output) = export_with_mock_backend(&backend, rx, operation_id, "part");
+        assert_eq!(output.file_name().and_then(|name| name.to_str()), Some(next));
+        assert!(selected.join("part-4.stl").is_dir());
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(selected.join("part-5.stl")).unwrap().file_type().is_symlink());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2469,7 +2561,7 @@ mod tests {
 
         let (tx, rx) = mpsc::sync_channel(4);
         let editable = stl_backend(tx, true, state.clone());
-        let (response, output) = export_with_mock_backend(&editable, rx, "default-operation-0001");
+        let (response, output) = export_with_mock_backend(&editable, rx, "default-operation-0001", "axialcad");
         assert!(default.is_dir());
         let resolved_default = default.canonicalize().unwrap();
         assert_eq!(response["result"]["structuredContent"]["path"], json!(output.to_string_lossy()));
@@ -2478,7 +2570,7 @@ mod tests {
         std::fs::remove_dir_all(&default).unwrap();
         let (tx, rx) = mpsc::sync_channel(4);
         let editable = stl_backend(tx, true, state);
-        let (_response, output) = export_with_mock_backend(&editable, rx, "default-operation-0002");
+        let (_response, output) = export_with_mock_backend(&editable, rx, "default-operation-0002", "axialcad");
         assert!(default.is_dir(), "export must recreate a deleted default folder");
         assert!(output.starts_with(&resolved_default));
         std::fs::remove_dir_all(root).unwrap();
