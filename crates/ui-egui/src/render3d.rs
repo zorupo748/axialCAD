@@ -36,6 +36,8 @@ fn model_solids(doc: &Drawing) -> Vec<SolidInstance<'_>> {
 ///
 /// The light, shading and colour resolution match the ViewCube miniature and
 /// the canvas, so all three renderers agree on appearance.
+///
+/// `framed` is the view to draw instead of one fitted to everything (a `window` request).
 pub(crate) fn render_spatial(
     doc: &Drawing,
     list: &cadcraft_render::DisplayList,
@@ -43,6 +45,7 @@ pub(crate) fn render_spatial(
     mode: Visual3dMode,
     width: u32,
     height: u32,
+    framed: Option<View>,
 ) -> Option<tiny_skia::Pixmap> {
     if width == 0 || height == 0 || width > 16384 || height > 16384 {
         return None;
@@ -70,7 +73,7 @@ pub(crate) fn render_spatial(
     if bounds.is_empty() {
         return None;
     }
-    let view = View::fit(&bounds, width, height, 0.05);
+    let view = framed.unwrap_or_else(|| View::fit(&bounds, width, height, 0.05));
 
     // Z-buffered shaded pass over the cached tessellated faces.
     let light = Vec3::new(0.5, 0.5, 0.707).normalized();
@@ -175,7 +178,7 @@ mod tests {
         let list = cadcraft_render::build(doc, &cadcraft_doc::Space::Model, &cadcraft_render::Options { skip_solids: true, ..Default::default() });
         let mut camera = OrbitCamera::default();
         camera.set_preset(preset);
-        render_spatial(doc, &list, &camera, Visual3dMode::Shaded, w, h).expect("spatial render")
+        render_spatial(doc, &list, &camera, Visual3dMode::Shaded, w, h, None).expect("spatial render")
     }
 
     #[test]
@@ -257,7 +260,7 @@ mod block_solid_tests {
         let list = cadcraft_render::build(doc, &cadcraft_doc::Space::Model, &cadcraft_render::Options { skip_solids: true, ..Default::default() });
         let mut camera = OrbitCamera::default();
         camera.set_preset("swiso");
-        render_spatial(doc, &list, &camera, Visual3dMode::Shaded, 200, 200).expect("spatial render").data().to_vec()
+        render_spatial(doc, &list, &camera, Visual3dMode::Shaded, 200, 200, None).expect("spatial render").data().to_vec()
     }
 
     /// Prisms in a block inside a block, one of them mirrored, draw as the same prisms loose.

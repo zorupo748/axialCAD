@@ -902,10 +902,14 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             // `window`: just that area, at the size given or matching its shape.
             let window = render_window(p);
             let fit = p.get("fit").and_then(Value::as_bool).unwrap_or(true);
-            // Drawings with solids get a camera-oriented 3D render of the real
-            // tessellated geometry (BUG-007); windowed and non-fitted requests
-            // keep the plain 2D pipeline unchanged.
-            let spatial = window.is_none() && fit && crate::render3d::has_solids(&st.doc);
+            // Drawings with solids get a render of the real tessellated geometry (BUG-007):
+            // from the camera when fitted to everything, from above when a window of the
+            // drawing or the current plan view was asked for (their flat pipeline draws only
+            // boxes).
+            let camera = app.session.camera();
+            let framed = window.is_some() || !fit;
+            let spatial = crate::render3d::has_solids(&st.doc)
+                && (!framed || (matches!(st.space, cadcraft_doc::Space::Model) && (window.is_some() || camera.is_plan())));
             let opts = cadcraft_render::Options {
                 view: window,
                 transparency: app.session.settings.transparency_display,
@@ -920,9 +924,9 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             };
             let (w, h) = (view.width, view.height);
             let png = if spatial {
-                let camera = app.session.camera();
+                let camera = if framed { cadcraft_geom::OrbitCamera::plan(cadcraft_geom::Vec3::ZERO, 1.0) } else { camera };
                 let mode = crate::canvas::visual_3d_mode(&app.session.settings.vscurrent);
-                crate::render3d::render_spatial(&st.doc, &list, &camera, mode, w, h).and_then(|pm| pm.encode_png().ok())
+                crate::render3d::render_spatial(&st.doc, &list, &camera, mode, w, h, framed.then_some(view)).and_then(|pm| pm.encode_png().ok())
             } else {
                 cadcraft_render::raster::render_png(&list, &view, &cadcraft_render::raster::RasterOptions::default())
             };
@@ -1087,6 +1091,29 @@ mod tests {
         app.drain_control(&egui::Context::default());
         let reply = pending.wait(Duration::from_secs(5));
         assert!(reply["error"].as_str().is_some_and(|e| e.contains("no frame was presented")), "{reply}");
+    }
+
+    /// `ui.render` of a window shows the solids in it, not their bounding boxes.
+    #[test]
+    fn a_windowed_render_shades_the_solids() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("solid.box", json!({"origin": [0, 0, 0], "size": [40, 40, 5]})).unwrap();
+        let path = std::env::temp_dir().join(format!("axialcad-window-render-{}.png", std::process::id()));
+        for params in [json!({"window": [[0, 0], [40, 40]], "width": 100}), json!({"fit": false, "width": 100, "height": 100})] {
+            let mut params = params;
+            params["path"] = json!(path);
+            if params["fit"] == false {
+                app.run("zoom", json!({"mode": "window", "p1": [0, 0], "p2": [40, 40]})).unwrap();
+            }
+            let (req, _pending) = ControlRequest::new("ui.render", params.clone());
+            let Outcome::Done(reply) = handle(&mut app, &egui::Context::default(), &req) else { panic!("no reply") };
+            assert_eq!(reply["ok"], true, "{reply}");
+            let pixmap = tiny_skia::Pixmap::decode_png(&std::fs::read(&path).unwrap()).unwrap();
+            // Well inside the top face, away from every edge.
+            let p = pixmap.pixel(pixmap.width() / 3, pixmap.height() / 2).unwrap();
+            assert_ne!((p.red(), p.green(), p.blue()), (33, 40, 48), "{params}: background inside the box");
+        }
+        let _ = std::fs::remove_file(path);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
