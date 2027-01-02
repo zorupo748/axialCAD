@@ -1024,3 +1024,5 @@
 	Volume: {volume} cm³	Volume : {volume} cm³
 	File size: {size} KB	Taille du fichier : {size} Ko
 	Exported {path}	{path} exporté
+	Calculating...	Calcul en cours...
+	Some slicers crash on overlapping solids. Merging them is the safe choice.	Certains trancheurs plantent avec des solides qui se chevauchent. Les fusionner est le choix sûr.

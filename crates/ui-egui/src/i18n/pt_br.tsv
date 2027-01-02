@@ -1263,3 +1263,5 @@
 	Volume: {volume} cm³	Volume: {volume} cm³
 	File size: {size} KB	Tamanho do arquivo: {size} KB
 	Exported {path}	{path} exportado
+	Calculating...	Calculando...
+	Some slicers crash on overlapping solids. Merging them is the safe choice.	Alguns fatiadores fecham com sólidos sobrepostos. Uni-los é a opção segura.

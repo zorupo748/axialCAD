@@ -4,11 +4,13 @@
 //! How solids meet is asked of the kernel, and decides what may be written without asking.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cadcraft_brep::kernel::{self, Contact, EvaluatedSolid};
 use cadcraft_brep::threemf;
 use cadcraft_brep::{MIN_SAFE_MESH_TOLERANCE, TriangleMesh};
-use cadcraft_doc::{Drawing, EntityKind, Handle};
+use cadcraft_doc::{Drawing, EntityKind, FeatureOp, Handle, Recipe};
+use cadcraft_geom::Vec3;
 use serde_json::{Value, json};
 
 use super::{Result, bad};
@@ -127,6 +129,8 @@ pub(super) struct Options {
     pub quality: Quality,
     /// `None`: together, unless solids meet — then the caller has to say.
     pub mode: Option<Mode>,
+    /// The mode for solids that turn out to meet when `mode` is `None`; without it, an error.
+    pub mode_if_meeting: Option<Mode>,
     pub drop_to_bed: bool,
 }
 
@@ -160,6 +164,7 @@ pub(super) fn options(p: &Value, unit: InsUnitInfo, cmd: &'static str) -> Result
         angle: quality.angle(),
         quality,
         mode,
+        mode_if_meeting: None,
         drop_to_bed: p.get("drop_to_bed").and_then(Value::as_bool).unwrap_or(true),
     })
 }
@@ -171,6 +176,45 @@ pub(super) struct Part {
     /// Its colour, unless it is the drafting black-or-white that says nothing about the part.
     pub color: Option<[u8; 3]>,
     solid: EvaluatedSolid,
+    /// Its recipe without where it was moved to, and that move, in drawing units.
+    shape: Recipe,
+    at: Vec3,
+}
+
+/// A recipe without the moves that end it and, for a lone primitive, without its position: equal
+/// for a solid and its copies, which differ only in the move returned.
+fn without_moves(recipe: &Recipe) -> (Recipe, Vec3) {
+    let mut features = recipe.features.clone();
+    let mut at = Vec3::ZERO;
+    while let [.., before, last] = features.as_slice()
+        && let FeatureOp::Translation { target_id, delta } = last.op
+        && target_id == before.id
+    {
+        at += delta;
+        features.pop();
+    }
+    if let [only] = features.as_mut_slice() {
+        match &mut only.op {
+            FeatureOp::Box { origin: p, .. } | FeatureOp::Cylinder { center: p, .. } | FeatureOp::Sphere { center: p, .. } => {
+                at += *p;
+                *p = Vec3::ZERO;
+            }
+            FeatureOp::Extrusion { profile, .. } => {
+                if let Some(&first) = profile.first() {
+                    at += first;
+                    for point in profile {
+                        *point -= first;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (Recipe { features }, at)
+}
+
+fn stop_if(cancel: &AtomicBool, cmd: &'static str) -> Result<()> {
+    if cancel.load(Ordering::Acquire) { Err(bad(cmd, "cancelled")) } else { Ok(()) }
 }
 
 /// One mesh to be written: a solid, or the union of all of them. In millimetres.
@@ -207,27 +251,30 @@ pub(super) struct Job {
 }
 
 /// Evaluate the solids `handles` name.
-pub(super) fn parts(doc: &Drawing, handles: &[Handle], cmd: &'static str) -> Result<Vec<Part>> {
+pub(super) fn parts(doc: &Drawing, handles: &[Handle], cancel: &AtomicBool, cmd: &'static str) -> Result<Vec<Part>> {
     handles
         .iter()
         .map(|&h| {
+            stop_if(cancel, cmd)?;
             let ent = doc.entity(h).ok_or_else(|| bad(cmd, format!("entity {} not found", h.hex())))?;
             let EntityKind::Solid3d(solid) = &ent.kind else { return Err(bad(cmd, format!("entity {} is not a 3D Solid", h.hex()))) };
+            let (shape, at) = without_moves(&solid.recipe);
             let solid = kernel::evaluate(&solid.recipe).map_err(|e| bad(cmd, format!("solid {} evaluation failed: {e}", h.hex())))?;
             let layer = doc.layer(&ent.common.layer).map_or(cadcraft_color::Color::WHITE, |l| l.color);
             let rgb = ent.common.color.resolve(layer, cadcraft_color::Color::WHITE);
             let color = (rgb != cadcraft_color::aci_rgb(7)).then_some([rgb.0, rgb.1, rgb.2]);
             let name = if ent.common.layer == "0" { format!("Solid {}", h.hex()) } else { format!("{} {}", ent.common.layer, h.hex()) };
-            Ok(Part { handle: h, name, color, solid })
+            Ok(Part { handle: h, name, color, solid, shape, at })
         })
         .collect()
 }
 
 /// Which parts touch or overlap.
-pub(super) fn meetings(parts: &[Part], unit: InsUnitInfo, cmd: &'static str) -> Result<Vec<Meeting>> {
+pub(super) fn meetings(parts: &[Part], unit: InsUnitInfo, cancel: &AtomicBool, cmd: &'static str) -> Result<Vec<Meeting>> {
     let gap = TOUCH_GAP_MM / unit.mm_per_unit;
     let mut found = Vec::new();
     for (i, a) in parts.iter().enumerate() {
+        stop_if(cancel, cmd)?;
         for b in parts.iter().skip(i.saturating_add(1)) {
             let contact = kernel::contact(&a.solid, &b.solid, gap)
                 .map_err(|e| bad(cmd, format!("could not compare solids {} and {}: {e}", a.handle.hex(), b.handle.hex())))?;
@@ -273,12 +320,13 @@ fn stand_on_bed(pieces: &mut [Piece]) -> f64 {
 }
 
 /// Mesh the solids `handles` name as `o` asks.
-pub(super) fn job(doc: &Drawing, handles: &[Handle], o: &Options, cmd: &'static str) -> Result<Job> {
-    let parts = parts(doc, handles, cmd)?;
-    let meetings = meetings(&parts, o.unit, cmd)?;
+pub(super) fn job(doc: &Drawing, handles: &[Handle], o: &Options, cancel: &AtomicBool, cmd: &'static str) -> Result<Job> {
+    let parts = parts(doc, handles, cancel, cmd)?;
+    let meetings = meetings(&parts, o.unit, cancel, cmd)?;
     let mode = match o.mode {
         Some(mode) => mode,
         None if meetings.is_empty() => Mode::Together,
+        None if o.mode_if_meeting.is_some() => o.mode_if_meeting.unwrap_or(Mode::Merge),
         None => {
             return Err(bad(
                 cmd,
@@ -308,9 +356,23 @@ pub(super) fn job(doc: &Drawing, handles: &[Handle], o: &Options, cmd: &'static 
             pieces.push(Piece { handle: first.handle, name: first.name.clone(), color: first.color, mesh, volume_mm3 });
         }
         Mode::Together | Mode::Separate => {
+            // Copies are meshed once: the mesher doesn't cut a moved surface the same way.
+            let mut shapes: Vec<(&Recipe, TriangleMesh)> = Vec::new();
             for part in &parts {
+                stop_if(cancel, cmd)?;
                 let what = format!("solid {}", part.handle.hex());
-                let mesh = part.solid.mesh_with(o.linear, o.angle).map_err(|e| bad(cmd, format!("{what} triangulation failed: {e}")))?;
+                let failed = |e| bad(cmd, format!("{what} triangulation failed: {e}"));
+                let mut mesh = match shapes.iter().find(|(shape, _)| **shape == part.shape) {
+                    Some((_, mesh)) => mesh.clone(),
+                    None => {
+                        let mesh = kernel::evaluate(&part.shape).and_then(|s| s.mesh_with(o.linear, o.angle)).map_err(failed)?;
+                        shapes.push((&part.shape, mesh.clone()));
+                        mesh
+                    }
+                };
+                for v in &mut mesh.positions {
+                    *v += part.at;
+                }
                 let mesh = checked(&mesh, o.unit, &what, cmd)?;
                 let volume_mm3 = mesh.signed_volume();
                 pieces.push(Piece { handle: part.handle, name: part.name.clone(), color: part.color, mesh, volume_mm3 });
@@ -387,7 +449,12 @@ impl Job {
         {
             m.insert("contacts".into(), json!(meetings));
             if self.mode == Mode::Together {
-                m.insert("warning".into(), json!(format!("written as they are although some solids meet: {}", describe_all(&self.meetings))));
+                let safe = if self.meetings.iter().any(|x| x.overlapping) {
+                    ". Some slicers crash on overlapping solids kept apart: \"merge\" is the safe choice"
+                } else {
+                    ""
+                };
+                m.insert("warning".into(), json!(format!("written as they are although some solids meet: {}{safe}", describe_all(&self.meetings))));
             }
         }
         out
@@ -401,6 +468,34 @@ impl Job {
         }
     }
 
+    /// For each piece, the number of the cluster of touching or overlapping pieces it is in.
+    fn clusters(&self) -> Vec<usize> {
+        let index: HashMap<Handle, usize> = self.pieces.iter().enumerate().map(|(i, p)| (p.handle, i)).collect();
+        let mut parent: Vec<usize> = (0..self.pieces.len()).collect();
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while let Some(&up) = parent.get(i)
+                && up != i
+            {
+                // Halve the path on the way.
+                let above = parent.get(up).copied().unwrap_or(up);
+                if let Some(slot) = parent.get_mut(i) {
+                    *slot = above;
+                }
+                i = above;
+            }
+            i
+        }
+        for meeting in &self.meetings {
+            if let (Some(&a), Some(&b)) = (index.get(&meeting.a), index.get(&meeting.b)) {
+                let (a, b) = (root(&mut parent, a), root(&mut parent, b));
+                if let Some(slot) = parent.get_mut(a.max(b)) {
+                    *slot = a.min(b);
+                }
+            }
+        }
+        (0..self.pieces.len()).map(|i| root(&mut parent, i)).collect()
+    }
+
     fn threemf(&self, cmd: &'static str) -> Result<Vec<(Handle, Vec<u8>)>> {
         let mut objects = Vec::with_capacity(self.pieces.len());
         for piece in &self.pieces {
@@ -411,15 +506,45 @@ impl Job {
             return objects.into_iter().map(|(h, o)| Ok((h, threemf::write(&[o]).map_err(failed)?))).collect();
         }
         let first = self.pieces.first().map(|p| p.handle).ok_or_else(|| bad(cmd, "no solids to export"))?;
-        // Equal parts are one object placed several times, not the same mesh over again.
+        // Equal parts are one object used several times, not the same mesh over again. Parts
+        // that meet are the components of one object, so that a slicer can't pull them apart.
+        let clusters = self.clusters();
+        let mut size: HashMap<usize, usize> = HashMap::new();
+        for &cluster in &clusters {
+            *size.entry(cluster).or_default() += 1;
+        }
         let mut distinct: Vec<threemf::Object> = Vec::new();
-        for (_, copy) in objects {
-            match distinct.iter_mut().find(|o| same_shape(o, &copy)) {
-                Some(original) => original.placements.extend(copy.placements),
-                None => distinct.push(copy),
+        let mut groups: Vec<(usize, threemf::Group)> = Vec::new();
+        for ((handle, mut copy), &cluster) in objects.into_iter().zip(&clusters) {
+            let at = copy.placements.first().copied().unwrap_or_default();
+            let grouped = size.get(&cluster).is_some_and(|&n| n > 1);
+            if grouped {
+                copy.placements.clear();
+            }
+            let object = match distinct.iter().position(|o| same_shape(o, &copy)) {
+                Some(found) => {
+                    if let Some(original) = distinct.get_mut(found) {
+                        original.placements.extend(copy.placements);
+                    }
+                    found
+                }
+                None => {
+                    distinct.push(copy);
+                    distinct.len().saturating_sub(1)
+                }
+            };
+            if grouped {
+                let member = threemf::Member { object, at };
+                match groups.iter_mut().find(|(id, _)| *id == cluster) {
+                    Some((_, group)) => group.members.push(member),
+                    None => {
+                        groups.push((cluster, threemf::Group { name: format!("Assembly {}", handle.hex()), members: vec![member] }));
+                    }
+                }
             }
         }
-        Ok(vec![(first, threemf::write(&distinct).map_err(failed)?)])
+        let groups: Vec<threemf::Group> = groups.into_iter().map(|(_, group)| group).collect();
+        Ok(vec![(first, threemf::write_grouped(&distinct, &groups).map_err(failed)?)])
     }
 
     /// The binary STL files: one in all, or one for each piece when separate.

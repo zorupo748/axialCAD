@@ -7,6 +7,8 @@
 //! - `query.solid`, `query.metrics`
 //! - `stlout`, `export.stl` (validated binary STL in millimeters)
 
+use std::sync::atomic::AtomicBool;
+
 use cadcraft_brep::{TriangleMesh, kernel};
 use cadcraft_doc::{BooleanKind, Bounds3, Drawing, EntityKind, FeatureOp, Handle, Recipe, Solid3d, Solid3dStatus};
 use cadcraft_geom::{Mat4, Polyline, Vec2, Vec3};
@@ -1495,7 +1497,7 @@ pub(super) fn export_solids_for_export(s: &Session, p: &Value, format: &str) -> 
         return Err(bad("export", "`mode` \"separate\" writes several files: use STLOUT, 3MFOUT, export.stl or export.3mf"));
     }
     let (handles, skipped) = collect_stl_handles(s, p, "export", true)?;
-    let job = print3d::job(doc, &handles, &options, "export")?;
+    let job = print3d::job(doc, &handles, &options, &NEVER, "export")?;
     let bytes = job.files(format, "export")?.pop().map(|(_, bytes)| bytes).ok_or_else(|| bad("export", "no solids to export"))?;
     let mut meta = job.report(&options);
     if let Some(m) = meta.as_object_mut() {
@@ -1537,7 +1539,7 @@ fn execute_print_write(
     no_overwrite: bool,
     dry_run: bool,
 ) -> Result<Value> {
-    let job = print3d::job(s.doc()?, handles, options, cmd)?;
+    let job = print3d::job(s.doc()?, handles, options, &NEVER, cmd)?;
     let mut meta = job.report(options);
     let outputs = job.files(format, cmd)?;
     let total: usize = outputs.iter().map(|(_, bytes)| bytes.len()).sum();
@@ -1588,6 +1590,56 @@ fn run_print_command(s: &mut Session, p: &Value, format: print3d::Format, cmd: &
         m.insert("skipped_non_solids".into(), json!(skipped));
     }
     Ok(out)
+}
+
+/// For exports run on the command's own thread, which nothing interrupts.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+/// What an export would write, worked out without touching the session so that a window can do it
+/// on another thread: the report, and the bytes ready to be saved.
+pub struct PrintPreview {
+    /// The reply a dry run of the command gives.
+    pub report: Value,
+    extension: &'static str,
+    separate: bool,
+    files: Vec<(Handle, Vec<u8>)>,
+}
+
+impl PrintPreview {
+    /// Save the files next to (or as) `path`; returns the paths written. Separate pieces never
+    /// replace a file; a single one does, as the save dialog that chose it asked.
+    pub fn write(&self, path: &str) -> Result<Vec<String>> {
+        const CMD: &str = "export for 3D printing";
+        if self.separate && self.files.len() > 1 {
+            return self.files.iter().map(|(handle, bytes)| write_piece(CMD, path, self.extension, *handle, bytes)).collect();
+        }
+        let (_, bytes) = self.files.first().ok_or_else(|| bad(CMD, "nothing to write"))?;
+        super::exchange::write_file(CMD, path, bytes)?;
+        Ok(vec![path.to_string()])
+    }
+}
+
+/// The work of a preview: run it anywhere; setting the flag ends it with an error.
+pub type PrintWork = Box<dyn FnOnce(&AtomicBool) -> Result<PrintPreview> + Send>;
+
+/// Prepare a preview of `3mfout` (or `stlout` with `stl`) with `params`, whose `mode` applies only
+/// if some solids meet.
+pub fn print_work(s: &Session, params: &Value, stl: bool) -> Result<PrintWork> {
+    let (format, cmd) = if stl { (print3d::Format::Stl, "stlout") } else { (print3d::Format::ThreeMf, "3mfout") };
+    let (handles, _) = collect_stl_handles(s, params, cmd, true)?;
+    let unit = resolve_stl_unit(s.doc()?, params, cmd)?.info;
+    let mut options = print3d::options(params, unit, cmd)?;
+    options.mode_if_meeting = options.mode.take();
+    let doc = std::sync::Arc::clone(&s.state()?.doc);
+    Ok(Box::new(move |cancel| {
+        let job = print3d::job(&doc, &handles, &options, cancel, cmd)?;
+        let files = job.files(format, cmd)?;
+        let mut report = job.report(&options);
+        if let Some(m) = report.as_object_mut() {
+            m.insert("bytes".into(), json!(files.iter().map(|(_, b)| b.len()).sum::<usize>()));
+        }
+        Ok(PrintPreview { report, extension: format.extension(), separate: job.mode == print3d::Mode::Separate, files })
+    }))
 }
 
 fn run_stlout(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2556,8 +2608,8 @@ impl StlOutM {
     /// With the unit known: ask what to do if some solids meet, else ask for the file.
     fn ask_mode_or_path(&mut self, s: &mut Session) -> Result<()> {
         let unit = self.chosen_unit.ok_or_else(|| crate::EngineError::Other("Drawing units must be resolved before STL export.".into()))?;
-        let parts = print3d::parts(s.doc()?, &self.solids, "stlout")?;
-        let meetings = print3d::meetings(&parts, unit, "stlout")?;
+        let parts = print3d::parts(s.doc()?, &self.solids, &NEVER, "stlout")?;
+        let meetings = print3d::meetings(&parts, unit, &NEVER, "stlout")?;
         if meetings.is_empty() {
             self.stage = StlStage::Path;
         } else {

@@ -1357,3 +1357,5 @@ menu	View	Nézet
 	Volume: {volume} cm³	Térfogat: {volume} cm³
 	File size: {size} KB	Fájlméret: {size} KB
 	Exported {path}	Exportálva: {path}
+	Calculating...	Számítás...
+	Some slicers crash on overlapping solids. Merging them is the safe choice.	Egyes szeletelők összeomlanak átfedő testeknél. A biztonságos megoldás az egyesítésük.

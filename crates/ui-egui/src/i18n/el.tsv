@@ -1346,3 +1346,5 @@ menu	View	Προβολή
 	Volume: {volume} cm³	Όγκος: {volume} cm³
 	File size: {size} KB	Μέγεθος αρχείου: {size} KB
 	Exported {path}	Εξήχθη: {path}
+	Calculating...	Υπολογισμός...
+	Some slicers crash on overlapping solids. Merging them is the safe choice.	Ορισμένοι slicers καταρρέουν με επικαλυπτόμενα στερεά. Η ένωσή τους είναι η ασφαλής επιλογή.

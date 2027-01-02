@@ -128,6 +128,71 @@ fn equal_parts_are_one_object_placed_several_times() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Twelve copies from a rectangular array are one mesh: the mesher cuts a curved surface
+/// differently depending on where it is, so they are recognised before meshing.
+#[test]
+fn copies_of_a_curved_solid_share_one_mesh() {
+    let mut s = session();
+    let h = s.execute("solid.cylinder", &json!({"center": [1.7, 2.3, 0], "radius": 3, "height": 10})).unwrap()["handle"].clone();
+    let r =
+        s.execute("arrayrect", &json!({"handles": [h], "rows": 3, "cols": 4, "rowSpacing": 12.3, "colSpacing": 11.7, "associative": false})).unwrap();
+    let mut handles = vec![h];
+    handles.extend(r["handles"].as_array().unwrap().iter().cloned());
+    // One more, drawn on its own elsewhere.
+    handles.push(s.execute("solid.cylinder", &json!({"center": [200, 0, 5], "radius": 3, "height": 10})).unwrap()["handle"].clone());
+    let dir = temp_dir("array");
+    let path = dir.join("array.3mf");
+    s.execute("export.3mf", &json!({"handles": handles, "path": path.to_str().unwrap()})).unwrap();
+    let (_, objects, items) = read_3mf(&path);
+    assert_eq!((objects, items.len()), (1, 13));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Kept apart but together in the file, solids that meet are the components of one object, so a
+/// slicer can't pull them apart; the ones that don't are items of their own, as before.
+#[test]
+fn solids_that_meet_are_one_object_of_components() {
+    let mut s = session();
+    let a = cube(&mut s, [0.0; 3], 10.0);
+    let b = cube(&mut s, [10.0, 0.0, 0.0], 10.0);
+    let c = cube(&mut s, [15.0, 5.0, 5.0], 10.0);
+    let alone = cube(&mut s, [100.0, 0.0, 0.0], 10.0);
+    let dir = temp_dir("group");
+    let path = dir.join("group.3mf");
+    let r = s.execute("export.3mf", &json!({"handles": [a, b, c, alone], "path": path.to_str().unwrap(), "mode": "together"})).unwrap();
+    assert!(r["warning"].as_str().unwrap().contains("safe choice"), "{r}");
+    let (xml, objects, items) = read_3mf(&path);
+    assert_eq!(objects, 2, "one cube mesh and one assembly: {xml}");
+    assert_eq!(xml.matches("<component ").count(), 3, "{xml}");
+    assert_eq!(items.len(), 2, "{xml}");
+    assert!(items.contains(&[100.0, 0.0, 0.0]), "{xml}");
+    assert!(xml.contains("transform=\"1 0 0 0 1 0 0 0 1 15 5 5\""), "{xml}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_preview_runs_apart_from_the_session_and_can_be_cancelled() {
+    use std::sync::atomic::AtomicBool;
+
+    use cadcraft_engine::cmd::solids::print_work;
+    let mut s = session();
+    cube(&mut s, [0.0; 3], 10.0);
+    cube(&mut s, [10.0, 0.0, 0.0], 10.0);
+    let params = json!({"all": true, "mode": "merge"});
+    let cancelled = print_work(&s, &params, false).unwrap()(&AtomicBool::new(true));
+    assert!(cancelled.err().unwrap().to_string().contains("cancelled"));
+
+    let work = print_work(&s, &params, false).unwrap();
+    let preview = std::thread::spawn(move || work(&AtomicBool::new(false))).join().unwrap().unwrap();
+    assert_eq!(preview.report["mode"], "merge");
+    assert_eq!(preview.report["solids_count"], 2);
+    let dir = temp_dir("preview");
+    let path = dir.join("merged.3mf");
+    assert_eq!(preview.write(path.to_str().unwrap()).unwrap(), vec![path.to_str().unwrap().to_string()]);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), preview.report["bytes"].as_u64().unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn inches_and_centimetres_arrive_in_millimetres() {
     for (insunits, side, mm) in [(1, 2.0, 50.8), (5, 2.0, 20.0)] {

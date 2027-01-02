@@ -13,6 +13,10 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::text_editor::show(app, ctx);
     crate::quick::quick_properties(app, ctx);
     crate::chrome::trash_confirmation_dialog(app, ctx);
+    // A dialog closed or replaced from elsewhere takes its calculation with it.
+    if app.ui.dialog.as_deref() != Some("print3d") {
+        app.print3d = None;
+    }
     let Some(d) = app.ui.dialog.clone() else { return };
     let mut open = true;
     match d.as_str() {

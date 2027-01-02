@@ -25,8 +25,25 @@ pub struct Object {
     pub placements: Vec<[f64; 3]>,
 }
 
+/// A mesh object used as part of a [`Group`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Member {
+    /// Index into the objects written with the group.
+    pub object: usize,
+    pub at: [f64; 3],
+}
+
+/// One object made of components (3MF Core): a slicer keeps its parts where they are.
+#[derive(Clone, Debug, Default)]
+pub struct Group {
+    pub name: String,
+    pub members: Vec<Member>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ThreeMfError {
+    #[error("group {0} has no members, or one that names no object or is not finite")]
+    BadGroup(usize),
     #[error("at least one object is required")]
     EmptyObjects,
     #[error("too many objects (maximum 10000)")]
@@ -55,8 +72,14 @@ pub enum ThreeMfError {
 
 /// The bytes of a `.3mf` package. The same input always gives the same bytes.
 pub fn write(objects: &[Object]) -> Result<Vec<u8>, ThreeMfError> {
-    let palette = validate(objects)?;
-    let model = model_xml(objects, &palette)?.into_bytes();
+    write_grouped(objects, &[])
+}
+
+/// [`write`], with some objects assembled into groups. An object used by a group needs no
+/// placement of its own.
+pub fn write_grouped(objects: &[Object], groups: &[Group]) -> Result<Vec<u8>, ThreeMfError> {
+    let palette = validate(objects, groups)?;
+    let model = model_xml(objects, groups, &palette)?.into_bytes();
     let parts = vec![
         ("[Content_Types].xml", CONTENT_TYPES.as_bytes().to_vec()),
         ("_rels/.rels", RELATIONSHIPS.as_bytes().to_vec()),
@@ -66,7 +89,24 @@ pub fn write(objects: &[Object]) -> Result<Vec<u8>, ThreeMfError> {
 }
 
 /// Validate all input before generating XML, and collect colors in first-use order.
-fn validate(objects: &[Object]) -> Result<Vec<[u8; 3]>, ThreeMfError> {
+fn validate(objects: &[Object], groups: &[Group]) -> Result<Vec<[u8; 3]>, ThreeMfError> {
+    if groups.len() > MAX_OBJECTS {
+        return Err(ThreeMfError::TooManyObjects);
+    }
+    let mut used = vec![false; objects.len()];
+    let mut members = 0usize;
+    for (index, group) in groups.iter().enumerate() {
+        members = members.saturating_add(group.members.len());
+        if group.members.is_empty() || members > MAX_OBJECTS {
+            return Err(ThreeMfError::BadGroup(index + 1));
+        }
+        for member in &group.members {
+            match used.get_mut(member.object) {
+                Some(used) if member.at.iter().all(|c| c.is_finite()) => *used = true,
+                _ => return Err(ThreeMfError::BadGroup(index + 1)),
+            }
+        }
+    }
     if objects.is_empty() {
         return Err(ThreeMfError::EmptyObjects);
     }
@@ -87,7 +127,7 @@ fn validate(objects: &[Object]) -> Result<Vec<[u8; 3]>, ThreeMfError> {
         if object.triangles.is_empty() {
             return Err(ThreeMfError::NoTriangles(object_number));
         }
-        if object.placements.is_empty() {
+        if object.placements.is_empty() && !used.get(object_index).copied().unwrap_or(false) {
             return Err(ThreeMfError::NoPlacements(object_number));
         }
 
@@ -138,7 +178,7 @@ fn object_id(index: usize, offset: usize) -> Result<u32, ThreeMfError> {
 }
 
 /// Write the core model part. Resources are emitted before the build that references them.
-fn model_xml(objects: &[Object], palette: &[[u8; 3]]) -> Result<String, ThreeMfError> {
+fn model_xml(objects: &[Object], groups: &[Group], palette: &[[u8; 3]]) -> Result<String, ThreeMfError> {
     let palette_id = if palette.is_empty() { None } else { Some(resource_id(0)?) };
     let object_offset = if palette_id.is_some() { 1 } else { 0 };
     let mut xml = Xml::new();
@@ -190,6 +230,20 @@ fn model_xml(objects: &[Object], palette: &[[u8; 3]]) -> Result<String, ThreeMfE
         xml.push("</triangles></mesh></object>")?;
     }
 
+    // Groups come after the objects they are made of, with the ids that follow theirs.
+    for (index, group) in groups.iter().enumerate() {
+        let id = object_id(objects.len().saturating_add(index), object_offset)?;
+        xml.write(format_args!("<object id=\"{id}\" type=\"model\" name=\""))?;
+        xml.push(&xml_name(&group.name)?)?;
+        xml.push("\"><components>")?;
+        for member in &group.members {
+            let part = object_id(member.object, object_offset)?;
+            let [x, y, z] = member.at;
+            xml.write(format_args!("<component objectid=\"{part}\" transform=\"1 0 0 0 1 0 0 0 1 {x} {y} {z}\"/>"))?;
+        }
+        xml.push("</components></object>")?;
+    }
+
     xml.push("</resources><build>")?;
     for (object_index, object) in objects.iter().enumerate() {
         let object_id = object_id(object_index, object_offset)?;
@@ -200,6 +254,10 @@ fn model_xml(objects: &[Object], palette: &[[u8; 3]]) -> Result<String, ThreeMfE
             }
             xml.push("\"/>")?;
         }
+    }
+    for index in 0..groups.len() {
+        let id = object_id(objects.len().saturating_add(index), object_offset)?;
+        xml.write(format_args!("<item objectid=\"{id}\" transform=\"1 0 0 0 1 0 0 0 1 0 0 0\"/>"))?;
     }
     xml.push("</build></model>")?;
     Ok(xml.text)
@@ -688,6 +746,24 @@ mod tests {
         assert!(parsed.palettes.is_empty());
         assert_eq!(parsed.objects[0].pid, None);
         assert_eq!(parsed.objects[0].pindex, None);
+    }
+
+    #[test]
+    fn a_group_is_one_item_made_of_components() {
+        let mut piece = valid_object();
+        piece.placements.clear();
+        let group =
+            Group { name: "Pair".into(), members: vec![Member { object: 0, at: [0.0, 0.0, 0.0] }, Member { object: 0, at: [5.0, 0.0, 1.0] }] };
+        let bytes = write_grouped(std::slice::from_ref(&piece), std::slice::from_ref(&group)).unwrap();
+        let xml = self::part(&bytes, "3D/3dmodel.model");
+        assert!(xml.contains("<object id=\"3\" type=\"model\" name=\"Pair\"><components><component objectid=\"2\""), "{xml}");
+        assert!(xml.contains("transform=\"1 0 0 0 1 0 0 0 1 5 0 1\"/></components>"), "{xml}");
+        assert_eq!(xml.matches("<item ").count(), 1);
+        assert!(xml.contains("<item objectid=\"3\""), "{xml}");
+
+        let lost = Group { name: "x".into(), members: vec![Member { object: 7, at: [0.0; 3] }] };
+        assert!(matches!(write_grouped(&[valid_object()], &[lost]), Err(ThreeMfError::BadGroup(1))));
+        assert!(matches!(write(&[piece]), Err(ThreeMfError::NoPlacements(1))));
     }
 
     #[test]

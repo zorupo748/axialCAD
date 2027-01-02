@@ -1254,3 +1254,5 @@ menu	Modify	수정
 	Volume: {volume} cm³	부피: {volume} cm³
 	File size: {size} KB	파일 크기: {size} KB
 	Exported {path}	{path} 내보냄
+	Calculating...	계산 중...
+	Some slicers crash on overlapping solids. Merging them is the safe choice.	일부 슬라이서는 겹친 솔리드에서 비정상 종료됩니다. 합치는 것이 안전합니다.

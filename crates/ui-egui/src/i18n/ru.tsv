@@ -1025,3 +1025,5 @@
 	Volume: {volume} cm³	Объём: {volume} cm³
 	File size: {size} KB	Размер файла: {size} KB
 	Exported {path}	Экспортировано: {path}
+	Calculating...	Вычисление...
+	Some slicers crash on overlapping solids. Merging them is the safe choice.	Некоторые слайсеры аварийно завершаются на пересекающихся телах. Безопаснее их объединить.

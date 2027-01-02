@@ -1357,3 +1357,5 @@
 	Volume: {volume} cm³	体积：{volume} cm³
 	File size: {size} KB	文件大小：{size} KB
 	Exported {path}	已导出 {path}
+	Calculating...	正在计算...
+	Some slicers crash on overlapping solids. Merging them is the safe choice.	某些切片软件遇到重叠实体会崩溃。合并实体是安全的做法。

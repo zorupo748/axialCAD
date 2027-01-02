@@ -1234,3 +1234,5 @@ menu	Modify	Modifikace
 	Volume: {volume} cm³	Objem: {volume} cm³
 	File size: {size} KB	Velikost souboru: {size} KB
 	Exported {path}	Exportováno: {path}
+	Calculating...	Probíhá výpočet...
+	Some slicers crash on overlapping solids. Merging them is the safe choice.	Některé slicery u překrývajících se těles havarují. Bezpečné je je sloučit.

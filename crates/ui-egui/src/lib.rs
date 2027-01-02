@@ -436,6 +436,8 @@ pub struct CadApp {
     /// The theme last installed into egui (`None` until the first frame).
     shown_theme: Option<egui::Theme>,
     pending_picker: Option<(std::sync::mpsc::Receiver<Option<String>>, Box<dyn FnOnce(&mut CadApp, Option<String>)>)>,
+    /// The Export for 3D Printing dialog, while open.
+    print3d: Option<print3d::State>,
     /// Whether the last applied theme was handed to egui as the System preference.
     shown_follows_system: bool,
     /// Whether egui was last told to animate (`None` until the first frame).
@@ -504,6 +506,7 @@ impl CadApp {
             fonts_language: None,
             shown_theme: None,
             pending_picker: None,
+            print3d: None,
             shown_follows_system: false,
             shown_animations: None,
             shown_interface_scale: None,

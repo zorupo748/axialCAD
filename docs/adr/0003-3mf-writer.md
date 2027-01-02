@@ -37,3 +37,9 @@ objetos, 20 millones de triángulos, 4 GiB) se comprueban antes de escribir.
   ```sh
   xmllint --noout --schema core.xsd 3D/3dmodel.model
   ```
+
+## Ampliación (2027-01-02): piezas que se encuentran
+
+Cuando las piezas que se tocan o se solapan se dejan como están, van como componentes de un
+único objeto (3MF Core, sin extensiones), cada uno con su traslación. Así un laminador no las
+separa al colocarlas solo. Las piezas sueltas siguen siendo elementos de `build` propios.
