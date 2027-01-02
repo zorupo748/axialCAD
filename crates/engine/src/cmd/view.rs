@@ -249,6 +249,17 @@ pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "object" | "o" => {
             let hs = targets(s, p)?;
+            if s.view_is_3d() {
+                let d = s.doc()?;
+                let mut b = cadcraft_doc::Bounds3::EMPTY;
+                for e in hs.iter().filter_map(|h| d.entity(*h)) {
+                    b = b.union(&cadcraft_doc::entity_bounds3(d, e));
+                }
+                if !b.is_empty() {
+                    s.frame_3d(b)?;
+                }
+                return Ok(Value::Null);
+            }
             let d = s.doc()?;
             let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 0)));
             fit(s, b.expand(b.height().max(b.width()) * 0.05))?;

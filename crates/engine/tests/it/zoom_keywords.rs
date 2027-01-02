@@ -58,3 +58,17 @@ fn zoom_center_scale_dynamic_and_paper_space_all() {
     let v = view(&s);
     assert!(v.center.near(sheet.center(), 1e-9) && v.height < 297.0 && v.height >= sheet.height(), "{v:?} vs {sheet:?}");
 }
+
+/// In a 3D view, ZOOM Object frames the objects as the camera sees them, not as seen from above.
+#[test]
+fn zoom_object_frames_solids_in_a_3d_view() {
+    let mut s = cadcraft_engine::Session::new();
+    let small = s.execute("solid.box", &serde_json::json!({"origin": [500, 0, 100], "size": [10, 10, 10]})).unwrap();
+    s.execute("solid.box", &serde_json::json!({"origin": [0, 0, 0], "size": [300, 300, 300]})).unwrap();
+    s.execute("view.swiso", &serde_json::json!({})).unwrap();
+    s.execute("zoom.object", &serde_json::json!({"handles": [small["handle"]]})).unwrap();
+    let camera = s.camera();
+    assert!((camera.target - cadcraft_engine::geom::Vec3::new(505.0, 5.0, 105.0)).len() < 1e-6, "{:?}", camera.target);
+    // A 10 mm cube seen from a corner is less than two of its diagonals tall.
+    assert!(camera.height > 10.0 && camera.height < 35.0, "{}", camera.height);
+}

@@ -2998,42 +2998,46 @@ impl Session {
         Ok(Bounds2::new(lo, hi))
     }
 
+    /// Whether the view being zoomed looks at the model from somewhere other than above.
+    pub(crate) fn view_is_3d(&self) -> bool {
+        self.state().is_ok_and(|st| !st.camera.is_plan() && (!matches!(st.space, Space::Paper(_)) || st.mspace.is_some()))
+    }
+
+    /// Turn the 3D camera to the middle of `bounds` and zoom so that it fills the view.
+    pub(crate) fn frame_3d(&mut self, bounds: cadcraft_doc::Bounds3) -> Result<()> {
+        let (w, h) = self.viewport_px;
+        let center = bounds.center();
+        let st = self.state_mut()?;
+        st.camera.target = center;
+        let aspect = st.zoom_aspect(w / h.max(1.0));
+        let mut u = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut v = u;
+        for corner in bounds.corners() {
+            let q = st.camera.project_point(corner);
+            u = (u.0.min(q.x), u.1.max(q.x));
+            v = (v.0.min(q.y), v.1.max(q.y));
+        }
+        let span_u = (u.1 - u.0).max(1e-6);
+        let span_v = (v.1 - v.0).max(1e-6);
+        let height = span_v.max(span_u / aspect.max(1e-6)) * 1.10;
+        st.camera.height = height;
+        st.set_zoom_frame(View { center: center.xy(), height });
+        st.set_ref_height(height);
+        Ok(())
+    }
+
     pub fn zoom_extents(&mut self) -> Result<()> {
         let space = self.space();
-        let (w, h) = self.viewport_px;
-        let is_3d = self.state().is_ok_and(|st| !st.camera.is_plan() && (!matches!(st.space, Space::Paper(_)) || st.mspace.is_some()));
-
-        if is_3d {
+        if self.view_is_3d() {
             let ext3 = self.doc()?.extents3(&space);
             if !ext3.is_empty() {
-                let center3 = ext3.center();
-                let st = self.state_mut()?;
-                st.camera.target = center3;
-                let aspect = st.zoom_aspect(w / h.max(1.0));
-
-                let mut u_min = f64::INFINITY;
-                let mut u_max = f64::NEG_INFINITY;
-                let mut v_min = f64::INFINITY;
-                let mut v_max = f64::NEG_INFINITY;
-                for corner in ext3.corners() {
-                    let q = st.camera.project_point(corner);
-                    u_min = u_min.min(q.x);
-                    u_max = u_max.max(q.x);
-                    v_min = v_min.min(q.y);
-                    v_max = v_max.max(q.y);
-                }
-                let span_u = (u_max - u_min).max(1e-6);
-                let span_v = (v_max - v_min).max(1e-6);
-                let height = span_v.max(span_u / aspect.max(1e-6)) * 1.10;
-                st.camera.height = height;
-                st.set_zoom_frame(View { center: center3.xy(), height });
-                st.set_ref_height(height);
-                return Ok(());
+                return self.frame_3d(ext3);
             }
         }
 
         let ext = self.doc()?.extents(&space);
         let ext = if ext.is_empty() { self.zoom_limits()? } else { ext };
+        let (w, h) = self.viewport_px;
         let st = self.state_mut()?;
         let aspect = st.zoom_aspect(w / h.max(1.0));
         let height = ext.height().max(ext.width() / aspect.max(1e-6)).max(1e-6) * 1.05;
