@@ -1117,6 +1117,18 @@ fn spatial_lwpolyline_path(pl: &cadcraft_doc::LwPolyline, extrusion: Vec3, pixel
 
 fn screen_entity_polylines(doc: &cadcraft_doc::Drawing, entity: &cadcraft_doc::Entity, xf: &Xf) -> Vec<Vec<Pos2>> {
     let paths = match &entity.kind {
+        // The solids of a block reference or array, where they stand.
+        cadcraft_doc::EntityKind::Insert(_) if cadcraft_doc::Solids::new(doc).any_in(entity) => {
+            let view_dir = xf.camera.as_ref().map_or(Vec3::Z, |camera| camera.view_dir());
+            let mut edges = SolidEdgeCache::default();
+            let mut out = Vec::new();
+            cadcraft_doc::Solids::new(doc).visit(entity, &mut |i| {
+                for &(a, b) in edges.of(i.solid, i.place.local_view(view_dir)) {
+                    out.push(vec![xf.to_screen3(i.place.point(a)), xf.to_screen3(i.place.point(b))]);
+                }
+            });
+            out
+        }
         cadcraft_doc::EntityKind::Line(line) if line.a.z != 0.0 || line.b.z != 0.0 => {
             vec![vec![line.a, line.b].into_iter().map(|point| xf.to_screen3(point)).collect()]
         }
@@ -1239,6 +1251,7 @@ fn screen_entity_near(doc: &cadcraft_doc::Drawing, entity: &cadcraft_doc::Entity
         EntityKind::Face3d(_) | EntityKind::Solid3d(_) => true,
         // POINT is picked through the flattened fallback in `screen_entity_polylines`.
         EntityKind::Point(_) => false,
+        EntityKind::Insert(_) if cadcraft_doc::Solids::new(doc).any_in(entity) => true,
         _ => return true,
     };
     let flatten = |p: Vec3| Vec3::new(p.x, p.y, 0.0);
@@ -1298,9 +1311,18 @@ fn screen_projected_pick_at(app: &CadApp, xf: &Xf, at: Pos2) -> Option<Handle> {
         if !screen_entity_near(&st.doc, entity, xf, at, aperture) {
             continue;
         }
+        let placed: Vec<cadcraft_doc::Face3d>;
         let faces = match &entity.kind {
             cadcraft_doc::EntityKind::Solid3d(solid) if !solid.faces.is_empty() => solid.faces.as_slice(),
             cadcraft_doc::EntityKind::Face3d(face) => std::slice::from_ref(face),
+            cadcraft_doc::EntityKind::Insert(_) if painted => {
+                let mut all = Vec::new();
+                cadcraft_doc::Solids::new(&st.doc).visit(entity, &mut |i| {
+                    all.extend(i.solid.faces.iter().map(|f| cadcraft_doc::Face3d { corners: i.place.face(f.corners), ..f.clone() }));
+                });
+                placed = all;
+                placed.as_slice()
+            }
             _ => &[],
         };
         if painted
@@ -1437,10 +1459,15 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
     let selection_look = Look::selection(&app.session.settings);
     let preview_look = Look::preview(&app.session.settings);
     let point_overlay = xf.camera.as_ref().is_some_and(|camera| spatial_point_overlay_for_camera(camera, &st.doc));
+    let mut solids = cadcraft_doc::Solids::new(&st.doc);
     for e in store.iter() {
         // The 2D display list owns planar entities. Avoid resolving their selection, layer and
         // colour here: on a large 2D drawing this was pure O(N) work before the match fell through.
-        if !st.doc.is_visible(e) || !is_spatial_pass_entity(e, point_overlay) {
+        if !st.doc.is_visible(e) {
+            continue;
+        }
+        let block_solids = matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)) && solids.any_in(e);
+        if !block_solids && !is_spatial_pass_entity(e, point_overlay) {
             continue;
         }
         let is_sel = sel.contains(&e.handle);
@@ -1462,6 +1489,18 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
         };
         let width = look.map(|l| l.width).unwrap_or(1.0);
         let stroke = Stroke::new(width, color);
+
+        if block_solids {
+            let mode = visual_3d_mode(&app.session.settings.vscurrent);
+            let view_dir = app.session.camera().view_dir();
+            solids.visit(e, &mut |i| {
+                let own = if look.is_some() { color } else { Color32::from_rgb(i.rgb.0, i.rgb.1, i.rgb.2) };
+                let clear = if app.session.settings.transparency_display { u32::from(i.transparency) } else { 0 };
+                let alpha = (((100 - clear) * 255) / 100) as u8;
+                draw_solid3d(painter, xf, i.solid, &i.place, stroke, mode, own, alpha, view_dir);
+            });
+            continue;
+        }
 
         match &e.kind {
             cadcraft_doc::EntityKind::Line(l) if l.a.z != 0.0 || l.b.z != 0.0 => {
@@ -1567,7 +1606,7 @@ fn draw_spatial_lines(app: &CadApp, painter: &egui::Painter, xf: &Xf) {
                 };
                 let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
                 let view_dir = app.session.camera().view_dir();
-                draw_solid3d(painter, xf, s, stroke, mode, color, alpha, view_dir);
+                draw_solid3d(painter, xf, s, &cadcraft_doc::Placement::IDENTITY, stroke, mode, color, alpha, view_dir);
             }
             _ => {}
         }
@@ -1805,6 +1844,7 @@ fn draw_solid3d(
     painter: &egui::Painter,
     xf: &Xf,
     s: &cadcraft_doc::Solid3d,
+    place: &cadcraft_doc::Placement,
     stroke: Stroke,
     mode: Visual3dMode,
     color: Color32,
@@ -1821,7 +1861,7 @@ fn draw_solid3d(
     if show_faces {
         let light = Vec3::new(0.5, 0.5, 0.707).normalized();
         for f in &s.faces {
-            let c = &f.corners;
+            let c = place.face(f.corners);
             let is_triangle = c[2] == c[3];
             let v1 = c[1] - c[0];
             let v2 = c[2] - c[0];
@@ -1850,15 +1890,15 @@ fn draw_solid3d(
 
     // Step 2: Render classified edges
     if show_edges {
-        draw_solid3d_edges(painter, xf, s, stroke, view_dir);
+        draw_solid3d_edges(painter, xf, s, place, stroke, view_dir);
     }
 }
 
 /// Draw only the classified edges of a solid (no face fills).
-fn draw_solid3d_edges(painter: &egui::Painter, xf: &Xf, s: &cadcraft_doc::Solid3d, stroke: Stroke, view_dir: Vec3) {
-    for (p1, p2) in classify_solid_edges(s, view_dir) {
-        let s1 = xf.to_screen3(p1);
-        let s2 = xf.to_screen3(p2);
+fn draw_solid3d_edges(painter: &egui::Painter, xf: &Xf, s: &cadcraft_doc::Solid3d, place: &cadcraft_doc::Placement, stroke: Stroke, view_dir: Vec3) {
+    for (p1, p2) in classify_solid_edges(s, place.local_view(view_dir)) {
+        let s1 = xf.to_screen3(place.point(p1));
+        let s2 = xf.to_screen3(place.point(p2));
         if s1.x.is_finite() && s1.y.is_finite() && s2.x.is_finite() && s2.y.is_finite() && s1.distance(s2) >= 0.5 {
             painter.line_segment([s1, s2], stroke);
         }
@@ -1905,6 +1945,65 @@ pub(super) fn shade_rgb(color: [u8; 3], factor: f32, mode: Visual3dMode) -> [u8;
     [((r * factor).clamp(0.0, 255.0)) as u8, ((g * factor).clamp(0.0, 255.0)) as u8, ((b * factor).clamp(0.0, 255.0)) as u8]
 }
 
+/// Silhouette and crease edges of a mesh, worked out once per mesh and view direction: the items
+/// of an array share them.
+#[derive(Default)]
+struct SolidEdgeCache(std::collections::HashMap<(usize, [i64; 3]), Vec<(Vec3, Vec3)>>);
+
+impl SolidEdgeCache {
+    fn of(&mut self, s: &cadcraft_doc::Solid3d, view: Vec3) -> &[(Vec3, Vec3)] {
+        let q = |v: f64| (v * 1000.0).round() as i64;
+        let key = (std::ptr::from_ref(s) as usize, [q(view.x), q(view.y), q(view.z)]);
+        self.0.entry(key).or_insert_with(|| classify_solid_edges(s, view))
+    }
+}
+
+/// How one solid goes into the GPU mesh.
+struct SolidPaint {
+    origin: Vec3,
+    light: Vec3,
+    mode: Visual3dMode,
+    view_dir: Vec3,
+    rgb: [u8; 3],
+    alpha: u8,
+}
+
+impl SolidPaint {
+    fn push(&self, m: &mut crate::gpu::Mesh3dData, s: &cadcraft_doc::Solid3d, place: &cadcraft_doc::Placement, edges: &mut SolidEdgeCache) {
+        let (mode, origin) = (self.mode, self.origin);
+        if s.faces.is_empty() {
+            return;
+        }
+        let show_faces = matches!(mode, Visual3dMode::Conceptual | Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+        let show_edges =
+            matches!(mode, Visual3dMode::Wireframe | Visual3dMode::Conceptual | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
+        let rel = |p: Vec3| [(p.x - origin.x) as f32, (p.y - origin.y) as f32, (p.z - origin.z) as f32];
+        if show_faces {
+            for f in &s.faces {
+                let c = place.face(f.corners);
+                let is_triangle = c[2] == c[3];
+                let n = (c[1] - c[0]).cross(c[2] - c[0]);
+                if n.len() <= 1e-9 {
+                    continue;
+                }
+                let [r, g, b] = shade_rgb(self.rgb, face_shade(self.light, n.normalized(), mode), mode);
+                let fill = crate::gpu::premultiplied_u8([r, g, b], self.alpha);
+                for i in if is_triangle { &[0, 1, 2][..] } else { &[0, 1, 2, 0, 2, 3][..] } {
+                    crate::gpu::push_vertex3d(&mut m.tris, rel(c[*i]), fill);
+                }
+            }
+        }
+        // Classified edges (suppressed for pure Shaded).
+        if show_edges {
+            let edge_col = crate::gpu::premultiplied_u8(self.rgb, self.alpha);
+            for &(a, b) in edges.of(s, place.local_view(self.view_dir)) {
+                crate::gpu::push_vertex3d(&mut m.lines, rel(place.point(a)), edge_col);
+                crate::gpu::push_vertex3d(&mut m.lines, rel(place.point(b)), edge_col);
+            }
+        }
+    }
+}
+
 pub(crate) fn build_3d_mesh(
     session: &cadcraft_engine::Session,
     origin: Vec3,
@@ -1925,8 +2024,15 @@ pub(crate) fn build_3d_mesh(
     let light = Vec3::new(0.5, 0.5, 0.707).normalized();
     let point_overlay = spatial_point_overlay_for_camera(&camera, &st.doc);
 
+    let mut solids = cadcraft_doc::Solids::new(&st.doc);
+    let mut edge_cache = SolidEdgeCache::default();
+
     for e in store.iter() {
-        if !st.doc.is_visible(e) || !is_spatial_pass_entity(e, point_overlay) {
+        if !st.doc.is_visible(e) {
+            continue;
+        }
+        let block_solids = matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)) && solids.any_in(e);
+        if !block_solids && !is_spatial_pass_entity(e, point_overlay) {
             continue;
         }
         let is_sel = sel.contains(&e.handle);
@@ -1957,6 +2063,22 @@ pub(crate) fn build_3d_mesh(
         };
         let alpha = (((100 - transparency as u32) * 255) / 100) as u8;
         let edge_col = crate::gpu::premultiplied_u8([color_r, color_g, color_b], alpha);
+
+        // The solids inside a block reference or array: their own colours, unless the reference
+        // is picked or hovered.
+        if block_solids {
+            solids.visit(e, &mut |i| {
+                let (rgb, alpha) = match look {
+                    Some(_) => ([color_r, color_g, color_b], alpha),
+                    None => {
+                        let clear = if session.settings.transparency_display { u32::from(i.transparency) } else { 0 };
+                        ([i.rgb.0, i.rgb.1, i.rgb.2], (((100 - clear) * 255) / 100) as u8)
+                    }
+                };
+                SolidPaint { origin, light, mode, view_dir, rgb, alpha }.push(&mut m, i.solid, &i.place, &mut edge_cache);
+            });
+            continue;
+        }
 
         match &e.kind {
             cadcraft_doc::EntityKind::Face3d(f) => {
@@ -2012,55 +2134,8 @@ pub(crate) fn build_3d_mesh(
                 }
             }
             cadcraft_doc::EntityKind::Solid3d(s) => {
-                if s.faces.is_empty() {
-                    continue;
-                }
-                let show_faces =
-                    matches!(mode, Visual3dMode::Conceptual | Visual3dMode::Shaded | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
-                let show_edges =
-                    matches!(mode, Visual3dMode::Wireframe | Visual3dMode::Conceptual | Visual3dMode::ShadedWithEdges | Visual3dMode::ShadesOfGray);
-                // 1. Filled faces (Conceptual/Shaded/Shaded with Edges/Shades of Gray)
-                if show_faces {
-                    for f in &s.faces {
-                        let c = &f.corners;
-                        let is_triangle = c[2] == c[3];
-                        let v1 = c[1] - c[0];
-                        let v2 = c[2] - c[0];
-                        let n = v1.cross(v2);
-                        if n.len() <= 1e-9 {
-                            continue;
-                        }
-                        let normal = n.normalized();
-                        let factor = face_shade(light, normal, mode);
-                        let [r, g, b] = shade_rgb([color_r, color_g, color_b], factor, mode);
-                        let fill_col = crate::gpu::premultiplied_u8([r, g, b], alpha);
-
-                        let p0 = [(c[0].x - origin.x) as f32, (c[0].y - origin.y) as f32, (c[0].z - origin.z) as f32];
-                        let p1 = [(c[1].x - origin.x) as f32, (c[1].y - origin.y) as f32, (c[1].z - origin.z) as f32];
-                        let p2 = [(c[2].x - origin.x) as f32, (c[2].y - origin.y) as f32, (c[2].z - origin.z) as f32];
-
-                        crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
-                        crate::gpu::push_vertex3d(&mut m.tris, p1, fill_col);
-                        crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
-
-                        if !is_triangle {
-                            let p3 = [(c[3].x - origin.x) as f32, (c[3].y - origin.y) as f32, (c[3].z - origin.z) as f32];
-                            crate::gpu::push_vertex3d(&mut m.tris, p0, fill_col);
-                            crate::gpu::push_vertex3d(&mut m.tris, p2, fill_col);
-                            crate::gpu::push_vertex3d(&mut m.tris, p3, fill_col);
-                        }
-                    }
-                }
-                // 2. Classified edges (suppressed for pure Shaded)
-                if show_edges {
-                    let edges = classify_solid_edges(s, view_dir);
-                    for (p1, p2) in edges {
-                        let rel1 = [(p1.x - origin.x) as f32, (p1.y - origin.y) as f32, (p1.z - origin.z) as f32];
-                        let rel2 = [(p2.x - origin.x) as f32, (p2.y - origin.y) as f32, (p2.z - origin.z) as f32];
-                        crate::gpu::push_vertex3d(&mut m.lines, rel1, edge_col);
-                        crate::gpu::push_vertex3d(&mut m.lines, rel2, edge_col);
-                    }
-                }
+                let paint = SolidPaint { origin, light, mode, view_dir, rgb: [color_r, color_g, color_b], alpha };
+                paint.push(&mut m, s, &cadcraft_doc::Placement::IDENTITY, &mut edge_cache);
             }
             cadcraft_doc::EntityKind::Line(l) if l.a.z != 0.0 || l.b.z != 0.0 => {
                 let rel1 = [(l.a.x - origin.x) as f32, (l.a.y - origin.y) as f32, (l.a.z - origin.z) as f32];
@@ -2186,8 +2261,9 @@ pub(crate) fn draw_spatial_gpu(c: &mut CanvasState, session: &cadcraft_engine::S
     {
         let bb3 = st.doc.extents3(&space);
         c.spatial3d_extents_center = if bb3.is_empty() { Vec3::ZERO } else { bb3.center() };
+        let mut solids = cadcraft_doc::Solids::new(&st.doc);
         c.spatial3d_bounds = st.doc.space(&space).map_or_else(Vec::new, |store| {
-            let shown = store.iter().filter(|e| st.doc.is_visible(e) && is_spatial_pass_entity(e, true));
+            let shown = store.iter().filter(|e| st.doc.is_visible(e) && (is_spatial_pass_entity(e, true) || solids.any_in(e)));
             shown.map(|e| cadcraft_doc::entity_bounds3(&st.doc, e)).filter(|b| !b.is_empty()).collect()
         });
         c.spatial3d_extents_key = content_key;
@@ -11585,10 +11661,67 @@ mod mega_solid_hover_tests {
         let stroke = Stroke::new(1.0, Color32::LIGHT_BLUE);
         let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
         let mut output = ctx.run_ui(input, |ui| {
-            draw_solid3d(ui.painter(), &xf, &box_solid(), stroke, Visual3dMode::Shaded, Color32::LIGHT_BLUE, 255, Vec3::Z);
+            draw_solid3d(
+                ui.painter(),
+                &xf,
+                &box_solid(),
+                &cadcraft_doc::Placement::IDENTITY,
+                stroke,
+                Visual3dMode::Shaded,
+                Color32::LIGHT_BLUE,
+                255,
+                Vec3::Z,
+            );
         });
         let fills = output.shapes.iter().filter(|s| matches!(s.shape, Shape::Path(_))).count();
         assert!(fills > 0, "normal shaded render must still fill faces");
         output.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
+mod block_solid_tests {
+    use super::*;
+    use cadcraft_engine::Session;
+    use serde_json::json;
+
+    /// A 3 × 3 array of prisms, associative or as separate copies.
+    fn array(associative: bool) -> Session {
+        let mut s = Session::new();
+        let h = s.execute("solid.box", &json!({"origin": [0, 0, 0], "size": [10, 10, 5]})).unwrap()["handle"].clone();
+        s.execute("arrayrect", &json!({"handles": [h], "rows": 3, "cols": 3, "rowSpacing": 30, "colSpacing": 30, "associative": associative}))
+            .unwrap();
+        s
+    }
+
+    fn mesh_size(s: &Session) -> (usize, usize) {
+        let mesh = build_3d_mesh(s, Vec3::ZERO, s.camera().view_dir(), Visual3dMode::ShadedWithEdges, None);
+        (mesh.tris.len(), mesh.lines.len())
+    }
+
+    #[test]
+    fn solids_of_an_associative_array_are_meshed() {
+        let (array_mesh, copies) = (mesh_size(&array(true)), mesh_size(&array(false)));
+        assert!(copies.0 > 0 && copies.1 > 0);
+        assert_eq!(array_mesh, copies, "(triangles, lines) bytes");
+    }
+
+    #[test]
+    fn a_solid_inside_an_array_picks_the_array() {
+        for preset in ["top", "swiso"] {
+            let mut s = array(true);
+            let array_handle = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+            // A second level high above: its footprint on z = 0 is nowhere near it on screen.
+            s.execute("arrayedit", &json!({"handle": array_handle, "levels": 2, "levelSpacing": 100})).unwrap();
+            let handle = s.doc().unwrap().model.iter().next().map(|e| e.handle);
+            let mut camera = cadcraft_geom::OrbitCamera::default();
+            camera.set_preset(preset);
+            let mut app = CadApp::new(s, crate::Services::default());
+            app.session.settings.vscurrent = "shaded".into();
+            let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0)), center: camera.target.xy(), scale: 5.0, camera: Some(camera) };
+            // The middle of the top face of the last prism, well away from any edge.
+            let at = xf.to_screen3(Vec3::new(65.0, 65.0, 105.0));
+            assert_eq!(screen_projected_pick_at(&app, &xf, at), handle, "{preset}");
+        }
     }
 }

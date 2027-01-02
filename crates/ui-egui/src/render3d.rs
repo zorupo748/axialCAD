@@ -7,7 +7,7 @@
 //! points lifted to Z=0), so the whole image stays oriented with the camera.
 //! Drawings without solids keep the plain 2D pipeline untouched.
 
-use cadcraft_doc::{Drawing, EntityKind};
+use cadcraft_doc::{Drawing, SolidInstance, Solids};
 use cadcraft_geom::{Bounds2, OrbitCamera, Vec2, Vec3};
 use cadcraft_render::raster::View;
 
@@ -16,7 +16,18 @@ use crate::viewcube_model::{PreviewRaster, WireSegment, solid_edges};
 
 /// Whether the model space contains at least one visible 3D solid.
 pub(crate) fn has_solids(doc: &Drawing) -> bool {
-    doc.model.iter().any(|e| matches!(e.kind, EntityKind::Solid3d(_)) && doc.is_visible(e))
+    let mut solids = Solids::new(doc);
+    doc.model.iter().any(|e| doc.is_visible(e) && solids.any_in(e))
+}
+
+/// Every visible solid of model space, those inside block references and arrays included.
+fn model_solids(doc: &Drawing) -> Vec<SolidInstance<'_>> {
+    let mut solids = Solids::new(doc);
+    let mut out = Vec::new();
+    for entity in doc.model.iter().filter(|e| doc.is_visible(e)) {
+        solids.visit(entity, &mut |i| out.push(i));
+    }
+    out
 }
 
 /// Render `doc` with its solids as real camera-oriented shaded geometry and
@@ -45,12 +56,11 @@ pub(crate) fn render_spatial(
 
     // Fit the view to everything projected into the camera plane.
     let mut bounds = Bounds2::EMPTY;
-    for entity in doc.model.iter().filter(|e| doc.is_visible(e)) {
-        if let EntityKind::Solid3d(solid) = &entity.kind {
-            for face in &solid.faces {
-                for corner in &face.corners {
-                    bounds.add(to_plane(*corner));
-                }
+    let solids = model_solids(doc);
+    for instance in &solids {
+        for face in &instance.solid.faces {
+            for corner in &face.corners {
+                bounds.add(to_plane(instance.place.point(*corner)));
             }
         }
     }
@@ -68,12 +78,11 @@ pub(crate) fn render_spatial(
     // Bound the per-triangle bounding-box work with a generous per-pixel
     // allowance: dense tessellations scan many overlapping bounding boxes.
     let mut remaining_tests = (width as usize).saturating_mul(height as usize).saturating_mul(64);
-    'solids: for entity in doc.model.iter().filter(|e| doc.is_visible(e)) {
-        let EntityKind::Solid3d(solid) = &entity.kind else { continue };
-        let layer = doc.layer(&entity.common.layer).map_or(cadcraft_color::Color::WHITE, |l| l.color);
-        let cadcraft_color::Rgb(r, g, b) = entity.common.color.resolve(layer, cadcraft_color::Color::WHITE);
-        for face in &solid.faces {
-            let c = &face.corners;
+    'solids: for instance in &solids {
+        let cadcraft_color::Rgb(r, g, b) = instance.rgb;
+        for face in &instance.solid.faces {
+            let corners = instance.place.face(face.corners);
+            let c = &corners;
             let normal = (c[1] - c[0]).cross(c[2] - c[0]);
             if normal.len() < 1e-12 {
                 continue;
@@ -87,7 +96,7 @@ pub(crate) fn render_spatial(
             }
             let [r, g, b] = shade_rgb([r, g, b], face_shade(light, normal, mode), mode);
             let color = egui::Color32::from_rgb(r, g, b);
-            let [p0, p1, p2, p3] = face.corners.map(|corner| {
+            let [p0, p1, p2, p3] = corners.map(|corner| {
                 let (sx, sy) = view.to_screen(to_plane(corner));
                 Vec3::new(f64::from(sx), f64::from(sy), corner.dot(front))
             });
@@ -102,16 +111,20 @@ pub(crate) fn render_spatial(
     // Real crease/boundary edges over the shaded faces, projected through the
     // same camera, so orthographic views keep the part's true outlines.
     let edge_color = egui::Color32::from_rgb(0x38, 0x82, 0xd8);
-    for entity in doc.model.iter().filter(|e| doc.is_visible(e)) {
-        let EntityKind::Solid3d(solid) = &entity.kind else { continue };
-        let mut edges: Vec<WireSegment> = Vec::new();
-        solid_edges(solid, &mut edges);
-        for seg in edges {
+    // The items of an array share their mesh, so its edges are found once.
+    let mut known: std::collections::HashMap<usize, Vec<WireSegment>> = std::collections::HashMap::new();
+    for instance in &solids {
+        let edges = known.entry(std::ptr::from_ref(instance.solid) as usize).or_insert_with(|| {
+            let mut edges = Vec::new();
+            solid_edges(instance.solid, &mut edges);
+            edges
+        });
+        for seg in edges.iter() {
             let project = |corner: &Vec3| {
                 let (sx, sy) = view.to_screen(to_plane(*corner));
                 Vec3::new(f64::from(sx), f64::from(sy), corner.dot(front))
             };
-            raster.line(project(&seg.a), project(&seg.b), edge_color);
+            raster.line(project(&instance.place.point(seg.a)), project(&instance.place.point(seg.b)), edge_color);
         }
     }
 
@@ -229,5 +242,60 @@ mod tests {
         assert!(!has_solids(session.doc().unwrap()));
         session.execute("solid.sphere", &json!({"center":[0,0,0],"radius":5})).unwrap();
         assert!(has_solids(session.doc().unwrap()));
+    }
+}
+
+#[cfg(test)]
+mod block_solid_tests {
+    use super::*;
+    use cadcraft_engine::Session;
+    use cadcraft_geom::OrbitCamera;
+    use serde_json::json;
+
+    fn render(s: &Session) -> Vec<u8> {
+        let doc = s.doc().unwrap();
+        let list = cadcraft_render::build(doc, &cadcraft_doc::Space::Model, &cadcraft_render::Options { skip_solids: true, ..Default::default() });
+        let mut camera = OrbitCamera::default();
+        camera.set_preset("swiso");
+        render_spatial(doc, &list, &camera, Visual3dMode::Shaded, 200, 200).expect("spatial render").data().to_vec()
+    }
+
+    /// Prisms in a block inside a block, one of them mirrored, draw as the same prisms loose.
+    #[test]
+    fn solids_in_nested_and_mirrored_blocks_render_like_loose_ones() {
+        let prisms = |s: &mut Session| {
+            let a = s.execute("solid.box", &json!({"origin": [0, 0, 0], "size": [10, 10, 5]})).unwrap()["handle"].clone();
+            let b = s.execute("solid.box", &json!({"origin": [15, 0, 0], "size": [4, 20, 9]})).unwrap()["handle"].clone();
+            vec![a, b]
+        };
+        let mut loose = Session::new();
+        prisms(&mut loose);
+        let mut nested = Session::new();
+        let hs = prisms(&mut nested);
+        nested.execute("block", &json!({"name": "INNER", "base": [0, 0], "handles": hs, "keep": "delete"})).unwrap();
+        let inner = nested.execute("insert", &json!({"name": "INNER", "at": [0, 0]})).unwrap()["handle"].clone();
+        nested.execute("block", &json!({"name": "OUTER", "base": [0, 0], "handles": [inner], "keep": "delete"})).unwrap();
+        nested.execute("insert", &json!({"name": "OUTER", "at": [0, 0]})).unwrap();
+        assert!(has_solids(nested.doc().unwrap()));
+        assert_eq!(render(&nested), render(&loose));
+
+        let mut mirrored = Session::new();
+        let hs = prisms(&mut mirrored);
+        mirrored.execute("block", &json!({"name": "INNER", "base": [0, 0], "handles": hs, "keep": "delete"})).unwrap();
+        mirrored.execute("insert", &json!({"name": "INNER", "at": [0, 0], "scale": [-1, 1]})).unwrap();
+        let mut loose = Session::new();
+        loose.execute("solid.box", &json!({"origin": [-10, 0, 0], "size": [10, 10, 5]})).unwrap();
+        loose.execute("solid.box", &json!({"origin": [-19, 0, 0], "size": [4, 20, 9]})).unwrap();
+        assert_eq!(render(&mirrored), render(&loose));
+    }
+
+    #[test]
+    fn a_solid_array_counts_in_3d_extents_with_its_levels() {
+        let mut s = Session::new();
+        let h = s.execute("solid.box", &json!({"origin": [0, 0, 0], "size": [10, 10, 5]})).unwrap()["handle"].clone();
+        s.execute("arrayrect", &json!({"handles": [h], "rows": 2, "cols": 2, "rowSpacing": 30, "colSpacing": 30, "levels": 3, "levelSpacing": 20}))
+            .unwrap();
+        let b = s.doc().unwrap().extents3(&cadcraft_doc::Space::Model);
+        assert_eq!((b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z), (0.0, 0.0, 0.0, 40.0, 40.0, 45.0));
     }
 }

@@ -449,6 +449,24 @@ pub fn entity_bounds3(d: &Drawing, e: &Entity) -> crate::Bounds3 {
         EntityKind::Spline(s) => spline_bounds3(s, e.common.extrusion),
         EntityKind::LwPolyline(p) => lwpolyline_bounds3(p, e.common.extrusion),
         EntityKind::Solid3d(s) => s.bbox,
+        // Block references with solids: the height they stand at comes from the solids.
+        EntityKind::Insert(_) if crate::Solids::new(d).any_in(e) => {
+            let mut b = crate::Bounds3::EMPTY;
+            crate::Solids::new(d).visit(e, &mut |i| {
+                let of = i.place.bounds(i.solid);
+                if !of.is_empty() {
+                    b.add_point(of.min);
+                    b.add_point(of.max);
+                }
+            });
+            let flat = entity_bounds(d, e, 0);
+            if !b.is_empty() && !flat.is_empty() {
+                let (lo, hi) = (b.min.z, b.max.z);
+                b.add_point(cadcraft_geom::Vec3::new(flat.min.x, flat.min.y, lo));
+                b.add_point(cadcraft_geom::Vec3::new(flat.max.x, flat.max.y, hi));
+            }
+            b
+        }
         EntityKind::Face3d(f) => {
             let mut b = crate::Bounds3::EMPTY;
             for c in &f.corners {

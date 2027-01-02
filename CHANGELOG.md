@@ -27,6 +27,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
+- Los sólidos dentro de bloques y matrices asociativas (también anidados) se dibujan, se renderizan, se pueden señalar y cuentan en la extensión 3D.
 - `INSERT` con escala X negativa ya no pone boca abajo los objetos 3D del bloque.
 - Los niveles, la separación entre niveles y la elevación por fila de `ARRAYRECT` y `ARRAYPOLAR` apilan en Z también en las matrices no asociativas, y `EXPLODE` de una matriz asociativa o de un bloque conserva su altura.
 - Una resta, unión o intersección con muchos sólidos ya no bloquea la ventana: se calcula en segundo plano, en una sola operación, con indicador y botón para cancelar (200 taladros pasan de minutos a unos 3 s).
