@@ -32,6 +32,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
+- Un dibujo de más de 512 MiB (unos 6.000 cilindros) se guardaba y luego no se podía abrir. El tope de apertura depende ahora de la memoria del equipo (1 de cada 16 bytes, entre 512 MiB y 2 GiB) y guardar avisa si el archivo no se va a poder reabrir. El formato de guardado no cambia.
 - Con miles de sólidos la gráfica dibuja bastante menos: lo que se ve pequeño va con menos triángulos y aristas (con un error menor de medio píxel) y lo que queda fuera de la vista no se dibuja. De cerca no cambia nada.
 - Girar, desplazar y hacer zoom ya no cuentan como cambios del dibujo, así que no recalculan la escena 3D, la extensión ni la lista 2D en cada fotograma, y mover la vista no descarta un cálculo de sólidos en curso.
 - 3MF: las piezas que se tocan o se solapan y se dejan como están forman una sola malla, así que el laminador no las separa; las copias de una pieza curva comparten una sola malla; y el diálogo calcula en segundo plano, con Cancelar.

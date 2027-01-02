@@ -19,11 +19,45 @@ pub use pgp::{MAX_ALIASES, alias_name, command_id};
 pub(crate) use pgp::{specs as alias_specs, user_alias};
 pub use template::{qnew_template, set_qnew_template};
 
-/// Largest drawing accepted from a local path, matching the per-file xref limit. A path naming an
-/// endless device must be rejected before it exhausts memory (CWE-400), so native opens read
-/// through [`crate::capped_read`] rather than buffering to EOF.
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_DRAWING_BYTES: usize = 512 << 20;
+/// Largest drawing accepted from a local path on a computer with `memory` bytes of RAM. Opening
+/// takes about twelve times the file in memory, so a sixteenth of the RAM; never less than the
+/// 512 MiB an external reference may have, nor more than 2 GiB. A path naming an endless device
+/// must be rejected before it exhausts memory (CWE-400), so native opens read through
+/// [`crate::capped_read`] rather than buffering to EOF.
+fn drawing_limit(memory: Option<u64>) -> usize {
+    const FLOOR: u64 = 512 << 20;
+    const CEILING: u64 = 2 << 30;
+    let limit = memory.map_or(1 << 30, |m| (m / 16).clamp(FLOOR, CEILING));
+    usize::try_from(limit).unwrap_or(FLOOR as usize)
+}
+
+/// [`drawing_limit`] of this computer.
+fn max_drawing_bytes() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        // Linux says how much there is; elsewhere the middle limit applies.
+        let memory = cfg!(target_os = "linux").then(|| std::fs::read_to_string("/proc/meminfo").ok()).flatten();
+        let kib = memory.and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok()));
+        drawing_limit(kib.map(|k| k.saturating_mul(1024)))
+    })
+}
+
+/// Why the drawing just written as `bytes` to `name` may not open again, if it may not: it is
+/// larger than OPEN reads, or an ASCII DXF with more group codes than it reads.
+fn reopen_warning(name: &str, bytes: &[u8], max_bytes: usize, max_tags: usize) -> Option<String> {
+    let ascii_dxf = is_dxf(name) && !cadcraft_dxf::is_binary(bytes);
+    // A group code and its value are a line each.
+    let too_many = ascii_dxf && bytes.iter().filter(|&&b| b == b'\n').count() / 2 > max_tags;
+    (bytes.len() > max_bytes || too_many).then(|| {
+        format!(
+            "Warning: {} is {} MB, and axialCAD may not be able to open it again on this computer (it opens up to {} MB and {} million DXF group codes). Keep this drawing open and save it in smaller parts.",
+            file_name(name),
+            bytes.len() >> 20,
+            max_bytes >> 20,
+            max_tags / 1_000_000
+        )
+    })
+}
 /// Largest `.scr` script accepted from a local path.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_SCRIPT_BYTES: usize = 64 << 20;
@@ -392,7 +426,7 @@ pub fn read_file(path: &str) -> std::result::Result<ReadFile, String> {
     {
         let r = std::panic::catch_unwind(|| {
             let bytes =
-                crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
+                crate::capped_read::read_capped(std::path::Path::new(path), max_drawing_bytes()).map_err(|e| bad("open", format!("{path}: {e}")))?;
             read_bytes(&bytes, path, Some(path.to_string()))
         });
         match r {
@@ -461,7 +495,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let bytes =
-                crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
+                crate::capped_read::read_capped(std::path::Path::new(path), max_drawing_bytes()).map_err(|e| bad("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
             super::blocks::xref::after_open(s, i);
             return Ok(opened(s, i, true));
@@ -506,14 +540,9 @@ fn run_closeall(s: &mut Session, _p: &Value) -> Result<Value> {
     ok()
 }
 
-pub(crate) fn save_to(s: &mut Session, path: &str) -> Result<usize> {
-    let opts = SaveAs { version: None, binary: s.state()?.binary_dxf && is_dxf(path) };
-    save_as(s, "save", path, &opts)
-}
-
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
 /// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again.
-fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<usize> {
+fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(usize, Option<String>)> {
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
@@ -532,6 +561,11 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<usiz
     }
     let bytes = write_bytes(s, cmd, path, opts)?;
     let n = commit_save(s, path, &bytes, store)?;
+    // Saved all the same: not saving would lose the work for certain.
+    let warning = is_drawing_file(path).then(|| reopen_warning(path, &bytes, max_drawing_bytes(), cadcraft_dxf::MAX_TAGS)).flatten();
+    if let Some(warning) = &warning {
+        s.echo(warning.clone());
+    }
     if is_drawing_file(path) {
         let st = s.state_mut()?;
         st.binary_dxf = opts.binary;
@@ -542,7 +576,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<usiz
             st.saved = st.drawing().clone();
         }
     }
-    Ok(n)
+    Ok((n, warning))
 }
 
 /// Put saved bytes where the user gets them: natively the file at `path` (written atomically); on
@@ -596,15 +630,23 @@ fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
     };
-    let n = save_to(s, &path)?;
-    Ok(saved(&path, n))
+    let opts = SaveAs { version: None, binary: s.state()?.binary_dxf && is_dxf(&path) };
+    let (n, warning) = save_as(s, "save", &path, &opts)?;
+    let mut r = saved(&path, n);
+    if let Some(warning) = warning {
+        r["warning"] = json!(warning);
+    }
+    Ok(r)
 }
 
 fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("saveas", "`path` is required"))?.to_string();
     let opts = save_options("saveas", p)?;
-    let n = save_as(s, "saveas", &path, &opts)?;
+    let (n, warning) = save_as(s, "saveas", &path, &opts)?;
     let mut r = saved(&path, n);
+    if let Some(warning) = warning {
+        r["warning"] = json!(warning);
+    }
     if is_drawing_file(&path) {
         r["version"] = json!(opts.version.unwrap_or_else(|| drawing_version(s, &path)).year());
         r["binary"] = json!(opts.binary);
@@ -815,6 +857,26 @@ mod tests {
 
     fn active_title(s: &Session) -> String {
         s.state().unwrap().title.clone()
+    }
+
+    use super::{drawing_limit, reopen_warning};
+
+    /// A drawing of 7,100 solids is about 600 MiB of DXF: it was saved and then refused by OPEN.
+    #[test]
+    fn a_large_drawing_opens_on_a_computer_with_the_memory_for_it() {
+        assert!(drawing_limit(Some(16 << 30)) > 630 << 20);
+        assert_eq!(drawing_limit(Some(4 << 30)), 512 << 20);
+        assert_eq!(drawing_limit(Some(128 << 30)), 2 << 30);
+        assert_eq!(drawing_limit(None), 1 << 30);
+    }
+
+    #[test]
+    fn saving_a_drawing_too_large_to_open_again_says_so() {
+        let dxf = b"0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n";
+        assert_eq!(reopen_warning("a.dxf", dxf, 1000, 100), None);
+        assert!(reopen_warning("a.dxf", dxf, 10, 100).unwrap().contains("open it again"));
+        assert!(reopen_warning("a.dxf", dxf, 1000, 3).is_some(), "too many group codes");
+        assert_eq!(reopen_warning("a.dwg", dxf, 1000, 3), None, "group codes are counted in DXF text only");
     }
 
     fn temp_script(name: &str, text: &str) -> String {
