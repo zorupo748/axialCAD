@@ -32,6 +32,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
+- Girar, desplazar y hacer zoom ya no cuentan como cambios del dibujo, así que no recalculan la escena 3D, la extensión ni la lista 2D en cada fotograma, y mover la vista no descarta un cálculo de sólidos en curso.
 - 3MF: las piezas que se tocan o se solapan y se dejan como están forman una sola malla, así que el laminador no las separa; las copias de una pieza curva comparten una sola malla; y el diálogo calcula en segundo plano, con Cancelar.
 - Dos piezas que se tocan ya no se rechazan al exportar STL, y dos que se solapan ya no se exportan en silencio ni suman dos veces el volumen compartido: la exportación pregunta si unir, separar o dejar como están.
 - La exportación STL sin sobrescribir funciona en memorias USB y tarjetas SD (FAT32, exFAT) y en carpetas sin enlaces duros; por MCP, si el nombre elegido aparece antes de escribir, se usa el siguiente.

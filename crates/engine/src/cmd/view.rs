@@ -647,8 +647,16 @@ impl Session {
         let st = self.state_mut()?;
         let v = st.view();
         st.set_view_quiet(View { center: v.center, height: (v.height / f).clamp(1e-9, 1e12) });
-        self.touch();
+        self.view_dragged();
         Ok(())
+    }
+    /// A view drag moved. The camera is not part of the drawing, so the revision stays and
+    /// nothing keyed on it is recalculated. Through a layout viewport the view is stored in
+    /// the drawing, which then did change.
+    fn view_dragged(&mut self) {
+        if self.state().is_ok_and(|st| st.mspace.is_some()) {
+            self.touch();
+        }
     }
     /// True while 3DORBIT command is active.
     pub fn orbit_active(&self) -> bool {
@@ -692,7 +700,6 @@ impl Session {
         // Inverted axes with adaptive zoom sensitivity: dragging right turns view left, dragging down tilts view up
         cam.orbit(-dx * m, -dy * m, (w, h));
         self.set_camera(cam);
-        self.touch();
         Ok(())
     }
     /// One step of ViewCube drag of (dx, dy) pixels (uninverted, nominal 1:1 sensitivity).
@@ -704,7 +711,6 @@ impl Session {
         let mut cam = self.camera();
         cam.orbit(dx, dy, (w, h));
         self.set_camera(cam);
-        self.touch();
         Ok(())
     }
     /// One step of 2D/3D pan drag of (dx, dy) pixels.
@@ -715,7 +721,7 @@ impl Session {
         let mut cam = self.camera();
         cam.pan(dx, dy, scale);
         self.set_camera(cam);
-        self.touch();
+        self.view_dragged();
         Ok(())
     }
     /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR scales it

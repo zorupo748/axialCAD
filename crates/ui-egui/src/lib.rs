@@ -1351,8 +1351,7 @@ impl CadApp {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.painted.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.perf.frame(&self.canvas.gpu_stats, self.frame_ms);
-        if let Some(camera) = self.perf.next_camera(self.canvas.mesh3d_rebuilds) {
-            self.session.set_camera(camera);
+        if self.perf.advance(&mut self.session, self.canvas.mesh3d_rebuilds) {
             ui.ctx().request_repaint();
         }
         i18n::with_language(self.language(), || self.draw(ui));

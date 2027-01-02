@@ -683,19 +683,24 @@ mod tests {
         let followers = v.app.canvas.spatial3d_scene.as_ref().unwrap().view_items.len();
         assert_eq!(followers, 2, "the point and the raised polyline follow the view");
         let chunks: Vec<_> = v.app.canvas.spatial3d_scene.as_ref().unwrap().chunks.iter().map(Arc::as_ptr).collect();
-        let start = v.app.session.camera();
-        for step in 0..=72u32 {
-            for motion in [crate::perf::Motion::Orbit, crate::perf::Motion::Pan, crate::perf::Motion::Zoom] {
-                // 360° of orbit, across the view and back, in by ×16 and back.
-                let mut camera = motion.camera(start, step, 72);
-                if motion == crate::perf::Motion::Orbit {
-                    camera.azimuth = start.azimuth + f64::from(step * 5).to_radians();
-                }
-                v.app.session.set_camera(camera);
-                v.frame();
-                assert!(!v.app.canvas.building(), "{motion:?} {step}");
+        let revision = v.app.session.state().unwrap().revision;
+        let doc = Arc::as_ptr(&v.app.session.state().unwrap().doc);
+        // The gestures the mouse and the touchpad make, not a camera set from outside.
+        v.app.session.begin_orbit();
+        for step in 0..120u32 {
+            let back = if step % 40 < 20 { 1.0 } else { -1.0 };
+            let session = &mut v.app.session;
+            match step % 4 {
+                0 => session.orbit_step(17.0, 3.0 * back).unwrap(),
+                1 => session.viewcube_orbit_step(11.0, 2.0 * back).unwrap(),
+                2 => session.pan_step(30.0 * back, 10.0 * back, 8.0).unwrap(),
+                _ => session.zoom_about_camera(1.25f64.powf(back), Vec2::new(3.0, 2.0)).unwrap(),
             }
+            v.frame();
+            assert!(!v.app.canvas.building(), "{step}");
         }
+        assert_eq!(v.app.session.state().unwrap().revision, revision, "moving the camera is not an edit");
+        assert_eq!(Arc::as_ptr(&v.app.session.state().unwrap().doc), doc);
         assert_eq!(v.built(), built);
         let after: Vec<_> = v.app.canvas.spatial3d_scene.as_ref().unwrap().chunks.iter().map(Arc::as_ptr).collect();
         assert_eq!(after, chunks);

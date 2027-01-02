@@ -65,6 +65,9 @@ SVG and plot preview reuse the same display list through the CPU rasteriser or v
 
 **Moving the camera only changes uniforms. No orbit, zoom or pan walks the solids, or rebuilds or
 uploads their geometry.** `canvas::mesh3d::tests::moving_the_camera_builds_no_geometry` holds it.
+The camera is not part of the drawing: a view gesture leaves the document's revision alone, since
+every cache is keyed on it. The test and the benchmark move the view with the gesture calls
+themselves.
 
 - **Scene** (`canvas/mesh3d.rs`): faces, sharp edges and silhouette candidates of every spatial
   object, in one immutable GPU chunk per 256 handles. A chunk is rebuilt when something in it

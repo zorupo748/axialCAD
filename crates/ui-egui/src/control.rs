@@ -748,8 +748,7 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         "ui.cameraBench" => {
             let Some(motion) = s("motion").and_then(crate::perf::Motion::parse) else { return err("motion must be orbit, pan or zoom") };
             let frames = f("frames").unwrap_or(360.0).clamp(2.0, 3600.0) as u32;
-            let camera = app.session.camera();
-            app.perf.start(motion, frames, camera, app.canvas.mesh3d_rebuilds);
+            app.perf.start(motion, frames, &app.session, app.canvas.mesh3d_rebuilds);
             ctx.request_repaint();
             ok(Value::Null)
         }

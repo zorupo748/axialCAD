@@ -4,7 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cadcraft_geom::OrbitCamera;
+use cadcraft_engine::Session;
+use cadcraft_geom::{OrbitCamera, Vec2};
 use serde_json::{Value, json};
 
 use crate::now_ms;
@@ -88,18 +89,30 @@ impl Motion {
         }
     }
 
-    /// The camera at step `i` of `n`, from the camera the run started with.
-    pub fn camera(self, start: OrbitCamera, i: u32, n: u32) -> OrbitCamera {
-        let mut c = start;
-        let t = f64::from(i) / f64::from(n.max(1));
-        // 0 → 1 → 0.
-        let there_and_back = 1.0 - (2.0 * t - 1.0).abs();
-        match self {
-            Self::Orbit => c.azimuth += f64::from(i).to_radians(),
-            Self::Pan => c.target += start.right_dir() * (start.height * there_and_back),
-            Self::Zoom => c.height = start.height / 16f64.powf(there_and_back),
+    /// Step `i` of `n` (from 1), made with the same calls as the mouse and the touchpad.
+    pub fn step(self, session: &mut Session, i: u32, n: u32) {
+        let n = n.max(2);
+        // There for the first half, back for the second.
+        let way = if i <= n / 2 { 1.0 } else { -1.0 };
+        let height_px = session.viewport_px.1.max(1.0);
+        let moved = match self {
+            Self::Orbit => {
+                if i == 1 {
+                    session.begin_orbit();
+                }
+                session.orbit_step(3.0, 0.0)
+            }
+            // A view's height across and back.
+            Self::Pan => {
+                let scale = height_px / session.camera().height.max(1e-12);
+                session.pan_step(way * 2.0 * height_px / f64::from(n), 0.0, scale)
+            }
+            // In by ×16 and back out.
+            Self::Zoom => session.zoom_about_camera(16f64.powf(way * 2.0 / f64::from(n)), Vec2::ZERO),
+        };
+        if let Err(e) = moved {
+            log::warn!("camera benchmark: {e}");
         }
-        c
     }
 }
 
@@ -110,6 +123,7 @@ struct Run {
     step: u32,
     frames: u32,
     rebuilds_before: u64,
+    revision_before: u64,
 }
 
 /// Frame timing kept by the app.
@@ -158,9 +172,16 @@ impl Perf {
         self.continuous = continuous;
     }
 
-    /// Start a camera run from `camera`.
-    pub fn start(&mut self, motion: Motion, frames: u32, camera: OrbitCamera, rebuilds: u64) {
-        self.run = Some(Run { motion, start: camera, step: 0, frames: frames.clamp(2, MAX_BENCH_FRAMES), rebuilds_before: rebuilds });
+    /// Start a camera run from the view now shown.
+    pub fn start(&mut self, motion: Motion, frames: u32, session: &Session, rebuilds: u64) {
+        self.run = Some(Run {
+            motion,
+            start: session.camera(),
+            step: 0,
+            frames: frames.clamp(2, MAX_BENCH_FRAMES),
+            rebuilds_before: rebuilds,
+            revision_before: session.state().map_or(0, |st| st.revision),
+        });
         self.run_frames.clear();
         self.report = None;
     }
@@ -169,15 +190,17 @@ impl Perf {
         self.run.is_some()
     }
 
-    /// The camera for this frame of the run, ending the run after its last one.
-    pub fn next_camera(&mut self, rebuilds: u64) -> Option<OrbitCamera> {
-        let run = self.run.as_mut()?;
-        if run.step <= run.frames {
-            let camera = run.motion.camera(run.start, run.step, run.frames);
+    /// Move the camera for this frame of the run, ending the run after its last one, which
+    /// puts the view back. True while it moved something.
+    pub fn advance(&mut self, session: &mut Session, rebuilds: u64) -> bool {
+        let Some(run) = self.run.as_mut() else { return false };
+        if run.step < run.frames {
             run.step += 1;
-            return Some(camera);
+            run.motion.step(session, run.step, run.frames);
+            return true;
         }
-        let camera = run.start;
+        session.set_camera(run.start);
+        let revisions = session.state().map_or(0, |st| st.revision).saturating_sub(run.revision_before);
         let frames = &self.run_frames;
         self.report = Some(json!({
             "motion": format!("{:?}", run.motion).to_lowercase(),
@@ -188,9 +211,10 @@ impl Perf {
             "uploadMs": percentiles(frames.iter().map(|f| f.upload).collect()),
             "gpuMs": percentiles(frames.iter().filter_map(|f| f.gpu).collect()),
             "meshRebuilds": rebuilds.saturating_sub(run.rebuilds_before),
+            "revisionChanges": revisions,
         }));
         self.run = None;
-        Some(camera)
+        true
     }
 
     /// The figures for `ui_inspect`.
@@ -218,28 +242,37 @@ mod tests {
 
     #[test]
     fn a_zoom_run_goes_in_sixteen_times_and_comes_back() {
-        let start = OrbitCamera { height: 160.0, ..OrbitCamera::default() };
-        assert_eq!(Motion::Zoom.camera(start, 0, 100).height, 160.0);
-        assert!((Motion::Zoom.camera(start, 50, 100).height - 10.0).abs() < 1e-9);
-        assert!((Motion::Zoom.camera(start, 100, 100).height - 160.0).abs() < 1e-9);
+        let mut session = Session::new();
+        session.set_camera(OrbitCamera { height: 160.0, ..OrbitCamera::default() });
+        let heights: Vec<f64> = (1..=100)
+            .map(|i| {
+                Motion::Zoom.step(&mut session, i, 100);
+                session.camera().height
+            })
+            .collect();
+        assert!((heights[49] - 10.0).abs() < 1e-9, "{}", heights[49]);
+        assert!((heights[99] - 160.0).abs() < 1e-9, "{}", heights[99]);
     }
 
     #[test]
     fn a_run_ends_with_its_report_and_the_starting_camera() {
         let mut perf = Perf::default();
         let stats = GpuStats::default();
-        let start = OrbitCamera::default();
-        perf.start(Motion::Orbit, 3, start, 5);
+        let mut session = Session::new();
+        let start = session.camera();
+        perf.start(Motion::Orbit, 3, &session, 5);
         perf.set_continuous(true);
         let mut seen = 0;
         while perf.running() {
             perf.frame(&stats, 1.0);
-            assert!(perf.next_camera(7).is_some());
+            assert!(perf.advance(&mut session, 7));
             seen += 1;
             assert!(seen < 20, "the run does not end");
         }
+        assert_eq!(session.camera(), start);
         let report = perf.inspect();
         assert_eq!(report["cameraBench"]["motion"], "orbit");
         assert_eq!(report["cameraBench"]["meshRebuilds"], 2);
+        assert_eq!(report["cameraBench"]["revisionChanges"], 0);
     }
 }

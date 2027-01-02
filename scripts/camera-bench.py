@@ -96,7 +96,7 @@ def bench(app, solids):
     first = app.perf()
     print(f"\n{solids:,} solids: {first['triangles']:,} triangles, {first['lines']:,} lines, created in {built:.0f} s; "
           f"{first['adapter']} ({first['backend']})")
-    print(f"{'motion':7} {'frame ms p50':>13} {'p95':>6} {'max':>6} {'cpu p95':>8} {'gpu p50':>8} {'prepare max':>12} {'upload max':>11} {'rebuilds':>9}")
+    print(f"{'motion':7} {'frame ms p50':>13} {'p95':>6} {'max':>6} {'cpu p95':>8} {'gpu p50':>8} {'prepare max':>12} {'upload max':>11} {'rebuilds':>9} {'revisions':>9}")
     for motion in ["orbit", "pan", "zoom"]:
         measure(app, motion, motion)
     # One solid edited, then selected, while the view turns: the max is the worst stall.
@@ -117,7 +117,7 @@ def measure(app, label, motion, meanwhile=None):
             break
     interval, gpu, cpu = report["intervalMs"], report["gpuMs"] or {}, report["cpuMs"]
     print(f"{label:7} {show(interval['p50']):>13} {show(interval['p95'])} {show(interval['max'])} {show(cpu['p95']):>8} {show(gpu.get('p50')):>8} "
-          f"{show(report['prepareMs']['max']):>12} {show(report['uploadMs']['max']):>11} {report['meshRebuilds']:>9}", flush=True)
+          f"{show(report['prepareMs']['max']):>12} {show(report['uploadMs']['max']):>11} {report['meshRebuilds']:>9} {report['revisionChanges']:>9}", flush=True)
     app.settle()
 
 
