@@ -1,0 +1,147 @@
+{
+ "machine": {
+  "processor": "Intel(R) Core(TM) 5 210H",
+  "threads": 12,
+  "memory_mib": 15562,
+  "system": "Linux 7.3.11-1-omarchy",
+  "adapter": "Intel(R) Graphics (RPL-P)",
+  "backend": "Vulkan"
+ },
+ "steps": [
+  {
+   "solids": 1000,
+   "draw_s": 7.5,
+   "scene_s": 0.56,
+   "build": {
+    "commit": null,
+    "version": "0.13.0-preview.8"
+   },
+   "window": [
+    1920.0,
+    1080.0
+   ],
+   "orbit": {
+    "gpu_p95_ms": 1.52,
+    "interval_p95_ms": 18.65,
+    "cpu_p95_ms": 5.01
+   },
+   "pan": {
+    "gpu_p95_ms": 1.78,
+    "interval_p95_ms": 18.45,
+    "cpu_p95_ms": 2.83
+   },
+   "zoom": {
+    "gpu_p95_ms": 4.64,
+    "interval_p95_ms": 19.49,
+    "cpu_p95_ms": 2.85
+   },
+   "memory_mib": 206,
+   "save_s": 1.56,
+   "file_mib": 84.6,
+   "open_s": 1.9,
+   "over": []
+  },
+  {
+   "solids": 2000,
+   "draw_s": 14.16,
+   "scene_s": 0.56,
+   "build": {
+    "commit": null,
+    "version": "0.13.0-preview.8"
+   },
+   "window": [
+    1920.0,
+    1080.0
+   ],
+   "orbit": {
+    "gpu_p95_ms": 2.94,
+    "interval_p95_ms": 20.98,
+    "cpu_p95_ms": 5.31
+   },
+   "pan": {
+    "gpu_p95_ms": 2.97,
+    "interval_p95_ms": 18.84,
+    "cpu_p95_ms": 2.94
+   },
+   "zoom": {
+    "gpu_p95_ms": 7.9,
+    "interval_p95_ms": 23.21,
+    "cpu_p95_ms": 3.16
+   },
+   "memory_mib": 255,
+   "save_s": 3.13,
+   "file_mib": 168.6,
+   "open_s": 3.25,
+   "over": []
+  },
+  {
+   "solids": 5000,
+   "draw_s": 32.15,
+   "scene_s": 1.06,
+   "build": {
+    "commit": null,
+    "version": "0.13.0-preview.8"
+   },
+   "window": [
+    1920.0,
+    1080.0
+   ],
+   "orbit": {
+    "gpu_p95_ms": 8.57,
+    "interval_p95_ms": 29.56,
+    "cpu_p95_ms": 5.09
+   },
+   "pan": {
+    "gpu_p95_ms": 5.5,
+    "interval_p95_ms": 19.77,
+    "cpu_p95_ms": 2.87
+   },
+   "zoom": {
+    "gpu_p95_ms": 15.12,
+    "interval_p95_ms": 32.85,
+    "cpu_p95_ms": 4.32
+   },
+   "memory_mib": 412,
+   "save_s": 7.66,
+   "file_mib": 422.4,
+   "open_s": 11.16,
+   "over": []
+  },
+  {
+   "solids": 10000,
+   "draw_s": 60.65,
+   "scene_s": 1.57,
+   "build": {
+    "commit": null,
+    "version": "0.13.0-preview.8"
+   },
+   "window": [
+    1920.0,
+    1080.0
+   ],
+   "orbit": {
+    "gpu_p95_ms": 6.68,
+    "interval_p95_ms": 19.94,
+    "cpu_p95_ms": 5.04
+   },
+   "pan": {
+    "gpu_p95_ms": 8.77,
+    "interval_p95_ms": 25.37,
+    "cpu_p95_ms": 3.72
+   },
+   "zoom": {
+    "gpu_p95_ms": 9.68,
+    "interval_p95_ms": 22.06,
+    "cpu_p95_ms": 3.03
+   },
+   "memory_mib": 654,
+   "save_s": 15.26,
+   "file_mib": 844.0,
+   "open_s": null,
+   "open_failed": "engine.execute {'command': 'open', 'params': {'path': '/tmp/axialcad-limits-44wpob76/10000.dxf'}}: invalid parameters for `open`: drawing too large: 52161591 DXF group codes, more than the 50000000 axialCAD reads",
+   "over": [
+    "the saved drawing does not open again"
+   ]
+  }
+ ]
+}
