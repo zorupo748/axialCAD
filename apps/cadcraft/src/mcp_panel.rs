@@ -1882,7 +1882,7 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
         }
         if let Some(extension @ ("stl" | "3mf")) = tool.strip_prefix("export_") {
             let Some(values) = args.as_object() else { return invalid("Export arguments must be an object") };
-            const OPTIONS: [&str; 5] = ["tolerance_mm", "quality", "mode", "drop_to_bed", "dry_run"];
+            const OPTIONS: [&str; 6] = ["tolerance_mm", "quality", "mode", "drop_to_bed", "dry_run", "unit"];
             if values.keys().any(|key| !matches!(key.as_str(), "handles" | "name" | "operationId") && !OPTIONS.contains(&key.as_str())) {
                 return invalid("Parameters outside the export tool contract");
             }
@@ -1907,6 +1907,9 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             let one_of = |key: &str, allowed: [&str; 3]| args.get(key).is_none_or(|v| v.as_str().is_some_and(|v| allowed.contains(&v)));
             if !one_of("quality", ["draft", "normal", "fine"]) || !one_of("mode", ["together", "merge", "separate"]) {
                 return invalid("`quality` must be draft, normal or fine; `mode` together, merge or separate");
+            }
+            if args.get("unit").is_some_and(|v| !v.as_str().is_some_and(|v| ["mm", "cm", "m", "in", "ft"].contains(&v))) {
+                return invalid("`unit` must be mm, cm, m, in or ft");
             }
             if ["drop_to_bed", "dry_run"].iter().any(|key| args.get(key).is_some_and(|v| !v.is_boolean())) {
                 return invalid("`drop_to_bed` and `dry_run` must be true or false");
@@ -1938,7 +1941,7 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
                     Err(error) => return invalid(error.as_str()),
                 };
                 let output_path = output.to_string_lossy().into_owned();
-                // The drawing's own units apply; the file is always in millimetres.
+                // The drawing's own units apply unless `unit` says otherwise; the file is in millimetres.
                 let mut params = json!({"handles":handles, "path":output_path.clone(), "save_units":false});
                 if let Some(object) = params.as_object_mut() {
                     for key in OPTIONS {
@@ -2081,6 +2084,7 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             "mode":{"type":"string","enum":["together","merge","separate"]},
             "drop_to_bed":{"type":"boolean"},
             "dry_run":{"type":"boolean"},
+            "unit":{"type":"string","enum":["mm","cm","m","in","ft"],"description":"The drawing's unit, only needed when the drawing has none."},
             "tolerance_mm":{"type":"number","minimum":0.01,"maximum":1},
             "operationId":{"type":"string","minLength":16,"maxLength":64}
         });
@@ -2628,10 +2632,11 @@ mod tests {
         let mut call = stl_request_named("threemf-operation-1", "part");
         call["params"]["name"] = json!("export_3mf");
         call["params"]["arguments"]["mode"] = json!("merge");
+        call["params"]["arguments"]["unit"] = json!("in");
         let response = dispatch(&backend, &Mutex::new(HashSet::new()), call.clone()).unwrap();
         let params = worker.join().unwrap();
         assert_eq!(params["path"], json!(selected.join("part-2.3mf").to_string_lossy()));
-        assert_eq!((&params["mode"], &params["no_overwrite"]), (&json!("merge"), &json!(true)));
+        assert_eq!((&params["mode"], &params["unit"], &params["no_overwrite"]), (&json!("merge"), &json!("in"), &json!(true)));
         assert_eq!(response["result"]["structuredContent"]["path"], params["path"]);
 
         call["params"]["arguments"]["operationId"] = json!("threemf-operation-2");
