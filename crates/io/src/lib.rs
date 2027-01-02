@@ -19,6 +19,7 @@ mod dxf_xref;
 pub mod pdf;
 pub mod plotter;
 pub mod svg;
+pub mod threemf;
 mod svg_read;
 
 /// Multilines and their styles (MLINE, MLINESTYLE).
