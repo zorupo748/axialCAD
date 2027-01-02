@@ -8,14 +8,14 @@ pub use matchprop::MatchProps;
 use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Lineweight, Transparency};
 use cadcraft_geom::Vec3;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
+        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?, offset?, limit? (500), includeMesh?: bool (a solid's mesh and recipe; default false)} → properties of the selection, paged by size").noundo(),
         CommandSpec::new("properties.set", "Set Properties", run_set).params("{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, name? (object name for the 3D model browser; empty clears it), <geometry fields: radius, center, start, end, text, height, rotation…>; dimensions: textOverride, dimStyle, textHeight, arrowSize, dimScale, precision (per-dimension overrides); mleaders: arrowSize (per-entity arrowhead size)}"),
         CommandSpec::new("matchprop", "Match Properties", matchprop::run_matchprop)
             .menu(&["Modify", "Match Properties"])
@@ -74,6 +74,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) -> Value {
+    entity_props_with(d, e, true)
+}
+
+fn entity_props_with(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity, include_mesh: bool) -> Value {
     let mut v = json!({
         "handle": e.handle.hex(),
         "type": e.kind.type_name(),
@@ -94,7 +98,7 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
         o.insert("annotative".into(), json!(cadcraft_doc::is_annotative(e)));
         o.insert("annotativeScales".into(), json!(e.common.anno_scales.iter().map(|s| s.name.clone()).collect::<Vec<_>>()));
     }
-    let geo = entity_geometry(d, e);
+    let geo = reply_geometry(d, e, include_mesh);
     if let (Some(o), Some(g)) = (v.as_object_mut(), geo.as_object()) {
         o.insert("geometry".into(), Value::Object(g.clone()));
         let b = cadcraft_doc::entity_bounds(d, e, 0);
@@ -167,8 +171,29 @@ fn run_get(s: &mut Session, p: &Value) -> Result<Value> {
             "textHeight": h.f64("TEXTSIZE", 0.2),
         }));
     }
-    let ents: Vec<Value> = hs.iter().filter_map(|h| d.entity(*h).map(|e| entity_props(d, e))).collect();
-    Ok(json!({ "count": ents.len(), "objects": ents }))
+    let include_mesh = bool_or(p, "includeMesh", false);
+    let (offset, limit) = reply::page_of(p, 500);
+    let found: Vec<_> = hs.iter().filter_map(|h| d.entity(*h)).collect();
+    let page = reply::fill(found.iter().skip(offset).map(|e| entity_props_with(d, e, include_mesh)), limit, &["geometry"]);
+    let mut out = Map::new();
+    out.insert("count".into(), json!(found.len()));
+    reply::insert_page(&mut out, "objects", page, offset, found.len());
+    Ok(Value::Object(out))
+}
+
+/// [`entity_geometry`] as replies send it: a solid's mesh and recipe only with `include_mesh`
+/// (they run to megabytes), else their sizes.
+pub(super) fn reply_geometry(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity, include_mesh: bool) -> Value {
+    match &e.kind {
+        EntityKind::Solid3d(s) if !include_mesh => json!({
+            "type": "solid3d",
+            "bbox": s.bbox,
+            "status": s.status,
+            "features": s.recipe.features.len(),
+            "faces": s.faces.len(),
+        }),
+        _ => entity_geometry(d, e),
+    }
 }
 
 pub(super) fn entity_geometry(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) -> Value {

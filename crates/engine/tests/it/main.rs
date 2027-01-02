@@ -118,6 +118,7 @@ mod qdim;
 mod qdim_modes;
 mod query_entities;
 mod quickcalc;
+mod read_sizes;
 mod recent_commands;
 mod rectang_elevation;
 mod rectang_ortho;

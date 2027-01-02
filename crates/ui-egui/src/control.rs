@@ -479,7 +479,11 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("cmdline.state", "", "Current prompt, keywords, accepted input kinds and history tail."),
     ("engine.execute", "{command, params}", "Run any command with JSON parameters. Never opens a dialog."),
     ("engine.commands", "", "Every command: id, label, menu path, shortcut, aliases, params doc, enabled."),
-    ("drawing.inspect", "{entities?, limit?}", "Drawing summary and entities with handles and geometry."),
+    (
+        "drawing.inspect",
+        "{entities?, offset?, limit?, geometry?, includeMesh?}",
+        "Drawing summary and objects (handle, type, layer, color, bbox), paged.",
+    ),
     ("ui.inspect", "", "UI state, canvas rect, view, cursor and snap, performance, keyboard focus."),
     ("ui.elements", "{label?, role?, focused?}", "Observed visible controls with their egui id, rectangle, state and focus."),
     ("ui.menu.list", "", "The menu tree."),

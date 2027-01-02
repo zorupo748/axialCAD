@@ -5,7 +5,7 @@ use cadcraft_engine::Session;
 use serde_json::{Value, json};
 
 fn circles(s: &mut Session) -> Vec<Value> {
-    s.execute("entities", &json!({ "type": "Circle" })).unwrap()["entities"].as_array().cloned().unwrap_or_default()
+    s.execute("entities", &json!({ "type": "Circle", "geometry": true })).unwrap()["entities"].as_array().cloned().unwrap_or_default()
 }
 
 #[test]

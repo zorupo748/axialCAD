@@ -27,6 +27,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
+- Las lecturas (`entities`, `drawing.inspect`, `properties`, `texts`, `list`) ya no envían mallas ni respuestas de megabytes: por defecto `entities` y `drawing.inspect` dan handle, tipo, capa, color y `bbox`; la geometría se pide con `geometry: true` y la malla de un sólido con `includeMesh: true`. Cada respuesta se limita a 64 KB y continúa con `offset` = `nextOffset`.
 - Los sólidos dentro de bloques y matrices asociativas (también anidados) se dibujan, se renderizan, se pueden señalar y cuentan en la extensión 3D.
 - `INSERT` con escala X negativa ya no pone boca abajo los objetos 3D del bloque.
 - Los niveles, la separación entre niveles y la elevación por fila de `ARRAYRECT` y `ARRAYPOLAR` apilan en Z también en las matrices no asociativas, y `EXPLODE` de una matriz asociativa o de un bloque conserva su altura.

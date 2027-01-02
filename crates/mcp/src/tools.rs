@@ -46,13 +46,13 @@ pub fn tool_definitions(has_ui: bool, read_only: bool) -> Value {
         json!({"name": "list_commands", "description": "List commands with ids, labels, menu paths, aliases and parameter docs. Optional filter: a substring of the command id, label or an alias.",
             "inputSchema": {"type": "object", "properties": {"filter": {"type": "string"}}},
             "annotations": readonly_annotations.clone()}),
-        json!({"name": "inspect_drawing", "description": "Summary of the active drawing: entity counts, extents, layers, styles, blocks, layouts, selection, undo history and (optionally) entities with handles and geometry.",
-            "inputSchema": {"type": "object", "properties": {"entities": {"type": "boolean"}, "limit": {"type": "integer"}}},
+        json!({"name": "inspect_drawing", "description": "Summary of the active drawing: entity counts, extents, layers, styles, blocks, layouts, selection, undo history and (unless entities:false) objects with handle, type, layer, color and bbox. Geometry only with geometry:true; solid meshes only with includeMesh:true. Replies are bounded: follow nextOffset.",
+            "inputSchema": {"type": "object", "properties": {"entities": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 0}, "offset": {"type": "integer", "minimum": 0}, "geometry": {"type": "boolean"}, "includeMesh": {"type": "boolean"}}},
             "annotations": readonly_annotations.clone()}),
-        json!({"name": "query_entities", "description": "Entities filtered by type (Line, Circle, Polyline…), layer, current selection (selected:true; active space only) and/or a window [[x0,y0],[x1,y1]] (objects whose geometry is inside or crosses it; crossing:false = entirely inside). Returns count (all matches), returned (this page) and entities; page with offset and limit (default 500).",
+        json!({"name": "query_entities", "description": "Entities filtered by type (Line, Circle, Polyline…), layer, current selection (selected:true; active space only) and/or a window [[x0,y0],[x1,y1]] (objects whose geometry is inside or crosses it; crossing:false = entirely inside). Returns count (all matches), returned (this page) and entities: handle, type, layer, color, bbox. Geometry only with geometry:true; solid meshes only with includeMesh:true. Page with offset and limit (default 500); replies are also bounded by size: follow nextOffset.",
             "inputSchema": {"type": "object", "properties": {"type": {"type": "string"}, "layer": {"type": "string"}, "selected": {"type": "boolean"},
                 "window": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 2},
-                "crossing": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 0}, "offset": {"type": "integer", "minimum": 0}}},
+                "crossing": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 0}, "offset": {"type": "integer", "minimum": 0}, "geometry": {"type": "boolean"}, "includeMesh": {"type": "boolean"}}},
             "annotations": readonly_annotations.clone()}),
         json!({"name": "render", "description": "Render the active drawing to a PNG and return it as an image: fitted to the extents by default, or just the area `window` [[x0,y0],[x1,y1]] (drawing units), e.g. one sheet or one room of a large drawing. With a window and no size the image is 1600 px wide with the window's shape.",
             "inputSchema": render_schema}),
@@ -90,9 +90,10 @@ pub fn tool_definitions(has_ui: bool, read_only: bool) -> Value {
     json!({ "tools": tools })
 }
 
-/// Wrap a JSON value as a successful MCP result containing pretty-printed text.
+/// Wrap a JSON value as a successful MCP result containing compact text (indented JSON nearly
+/// doubles what an agent has to receive).
 fn text(v: &Value) -> Value {
-    json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(v).unwrap_or_default()}]})
+    json!({"content": [{"type": "text", "text": v.to_string()}]})
 }
 
 /// Wrap an error message as an MCP tool error result (`isError`), not a protocol error.

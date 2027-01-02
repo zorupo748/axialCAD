@@ -145,7 +145,7 @@ fn query_entities_selection_filter_is_discoverable_and_forwarded() {
     assert_eq!(tool(&mut s, "query_entities", json!({"selected": true}))["count"], 0);
     tool(&mut s, "execute", json!({"command": "select", "params": {"window": [[-3, -3], [3, 3]]}}));
     let before = tool(&mut s, "inspect_drawing", json!({}));
-    let selected = tool(&mut s, "query_entities", json!({"selected": true, "type": "Circle"}));
+    let selected = tool(&mut s, "query_entities", json!({"selected": true, "type": "Circle", "geometry": true}));
     assert_eq!(selected["count"], 1);
     assert_eq!(selected["entities"][0]["geometry"]["center"]["x"], 0.0);
     assert_eq!(tool(&mut s, "query_entities", json!({"selected": false}))["count"], 2);
@@ -161,7 +161,7 @@ fn query_entities_pages_and_windows_by_geometry() {
     }
     // An arc whose bounding box covers the window but whose curve stays outside it.
     tool(&mut s, "execute", json!({"command": "arc", "params": {"p1": [40, 0], "p2": [50, 10], "p3": [60, 0]}}));
-    let r = tool(&mut s, "query_entities", json!({"type": "Circle", "limit": 1, "offset": 1}));
+    let r = tool(&mut s, "query_entities", json!({"type": "Circle", "limit": 1, "offset": 1, "geometry": true}));
     assert_eq!((r["count"].clone(), r["returned"].clone()), (json!(3), json!(1)), "{r}");
     assert_eq!(r["entities"][0]["geometry"]["center"]["x"], 100.0, "{r}");
     let r = tool(&mut s, "query_entities", json!({"window": [[45, 1], [55, 5]]}));

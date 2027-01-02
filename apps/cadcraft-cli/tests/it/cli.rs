@@ -179,7 +179,7 @@ fn cli_dwt_template_edits_cajetin_title_and_scale_and_preserves_on_reload() {
             "--cmd",
             "layout.set {\"name\":\"Formato A4 vertical\"}",
             "--cmd",
-            "drawing.inspect {\"entities\":true}",
+            "drawing.inspect {\"geometry\":true}",
         ])
         .output()
         .unwrap();

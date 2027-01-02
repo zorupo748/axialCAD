@@ -32,7 +32,7 @@ fn renamed_layer_state_can_be_restored_and_deleted_case_insensitively() {
 fn measurement_and_precision_are_available_through_properties() {
     let mut session = Session::new();
     session.execute("dimlinear", &json!({"p1":[5, 5], "p2":[15, 5], "at":[5, 8]})).unwrap();
-    let result = session.execute("drawing.inspect", &json!({})).unwrap();
+    let result = session.execute("drawing.inspect", &json!({"geometry": true})).unwrap();
     let dim = &result["entities"][0];
     assert_eq!(dim["geometry"]["measurement"], 10.0, "{dim}");
     let handles = json!([dim["handle"]]);
@@ -47,7 +47,7 @@ fn numeric_aci_gradient_and_annotation_visibility_are_reported() {
     let mut session = Session::new();
     session.execute("rectang", &json!({"p1":[0,0], "p2":[20,20]})).unwrap();
     session.execute("gradient", &json!({"points":[[5,5]],"color1":1,"color2":5})).unwrap();
-    let inspected = session.execute("drawing.inspect", &json!({})).unwrap();
+    let inspected = session.execute("drawing.inspect", &json!({"geometry": true})).unwrap();
     let hatch = &inspected["entities"]
         .as_array()
         .unwrap()
@@ -64,7 +64,7 @@ fn numeric_aci_gradient_and_annotation_visibility_are_reported() {
 fn chained_mocoro_uses_absolute_destinations_with_a_distant_base() {
     let mut session = Session::new();
     session.execute("line", &json!({"points":[[300,150],[310,150]]})).unwrap();
-    let drawing = session.execute("drawing.inspect", &json!({})).unwrap();
+    let drawing = session.execute("drawing.inspect", &json!({"geometry": true})).unwrap();
     session
         .execute(
             "mocoro",
@@ -75,7 +75,7 @@ fn chained_mocoro_uses_absolute_destinations_with_a_distant_base() {
             }),
         )
         .unwrap();
-    let drawing = session.execute("drawing.inspect", &json!({})).unwrap();
+    let drawing = session.execute("drawing.inspect", &json!({"geometry": true})).unwrap();
     let lines = drawing["entities"].as_array().unwrap();
     for (line, x) in lines.iter().zip([300.0, 320.0]) {
         for (key, y) in [("a", 160.0), ("b", 180.0)] {
@@ -94,7 +94,7 @@ fn tangent_circle_uses_picks_and_rejects_an_invalid_radius() {
     let y = session.execute("line", &json!({"points":[[0,-10],[0,10]]})).unwrap();
     let mut p = json!({"h1":x["handles"][0], "p1":[5,0], "h2":y["handles"][0], "p2":[0,5],"radius":2});
     session.execute("circle.ttr", &p).unwrap();
-    let result = session.execute("drawing.inspect", &json!({})).unwrap();
+    let result = session.execute("drawing.inspect", &json!({"geometry": true})).unwrap();
     let circle = &result["entities"][2]["geometry"];
     assert_eq!(circle["center"]["x"], 2.0, "{circle}");
     assert_eq!(circle["center"]["y"], 2.0, "{circle}");

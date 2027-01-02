@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cadcraft_doc::{Entity, EntityKind, Handle};
 use cadcraft_geom::{Polyline, Vec2, Vec3};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::units::{format_angle, format_distance};
@@ -47,9 +47,9 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(AreaM::default()))),
         CommandSpec::new("time", "Time", run_time).menu(&["Tools", "Inquiry", "Time"]).noundo(),
         CommandSpec::new("status", "Status", run_status).menu(&["Tools", "Inquiry", "Status"]).noundo(),
-        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool, limit?: n}").noundo(),
+        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool, offset?, limit? (200), geometry?: bool, includeMesh?: bool} → summary and objects (handle, type, layer, color, bbox), paged by size").noundo(),
         CommandSpec::new("entities", "Query Entities", run_entities)
-            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), limit?, offset?} → {count (all matches), returned, offset, entities}")
+            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), limit?, offset?, geometry?: bool, includeMesh?: bool (solids: mesh and recipe)} → {count (all matches), returned, offset, nextOffset?, entities: handle, type, layer, color, bbox}")
             .noundo(),
         CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
@@ -391,8 +391,19 @@ fn list_text(s: &Session, h: Handle) -> String {
 
 fn run_list(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let texts: Vec<String> = hs.iter().map(|h| list_text(s, *h)).collect();
-    Ok(json!({ "message": texts.join("\n\n") }))
+    let mut message = String::new();
+    for (i, h) in hs.iter().enumerate() {
+        let one = list_text(s, *h);
+        if !message.is_empty() && message.len() + one.len() > reply::MAX_REPLY_BYTES {
+            message.push_str(&format!("\n\n… {} more objects: list them in smaller groups.", hs.len() - i));
+            break;
+        }
+        if !message.is_empty() {
+            message.push_str("\n\n");
+        }
+        message.push_str(&one);
+    }
+    Ok(json!({ "message": message }))
 }
 
 pub(super) fn area_of(pts: &[Vec2]) -> (f64, f64) {
@@ -482,14 +493,30 @@ fn run_status(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({ "message": msg }))
 }
 
-fn entity_summary(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) -> Value {
-    json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "transparency": super::props::transparency_value(e.common.transparency), "geometry": super::props::entity_geometry(d, e) })
+/// One object of a listing: what it is and where, and its geometry only when asked (a solid's
+/// mesh only with `includeMesh`).
+fn entity_summary(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity, p: &Value) -> Value {
+    let b = cadcraft_doc::entity_bounds3(d, e);
+    let bbox = if b.is_empty() { Value::Null } else { json!([[b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]]) };
+    let mut v =
+        json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "bbox": bbox });
+    let include_mesh = bool_or(p, "includeMesh", false);
+    if (include_mesh || bool_or(p, "geometry", false))
+        && let Some(o) = v.as_object_mut()
+    {
+        o.insert("transparency".into(), super::props::transparency_value(e.common.transparency));
+        o.insert("geometry".into(), super::props::reply_geometry(d, e, include_mesh));
+    }
+    v
 }
+
+/// Names listed in a drawing summary; more than this are only counted.
+const MAX_NAMES: usize = 500;
 
 fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.state()?;
     let d = &st.doc;
-    let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+    let (offset, limit) = reply::page_of(p, 200);
     let space = st.space.clone();
     let ext = d.extents(&space);
     let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
@@ -507,14 +534,15 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
         "entityCount": d.entity_count(),
         "counts": counts,
         "extents": if ext.is_empty() { Value::Null } else { json!([[ext.min.x, ext.min.y], [ext.max.x, ext.max.y]]) },
-        "layers": d.layers.iter().map(|l| json!({"name": l.name, "on": l.on, "frozen": l.frozen, "locked": l.locked, "color": l.color.name(), "linetype": l.linetype})).collect::<Vec<_>>(),
+        "layers": d.layers.iter().take(MAX_NAMES).map(|l| json!({"name": l.name, "on": l.on, "frozen": l.frozen, "locked": l.locked, "color": l.color.name(), "linetype": l.linetype})).collect::<Vec<_>>(),
         "currentLayer": d.header.str("CLAYER", "0"),
-        "linetypes": d.linetypes.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "textStyles": d.text_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "dimStyles": d.dim_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "blocks": d.blocks.keys().filter(|k| !k.starts_with('*')).cloned().collect::<Vec<_>>(),
-        "layouts": d.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "selection": st.selection.iter().map(|h| h.hex()).collect::<Vec<_>>(),
+        "linetypes": d.linetypes.iter().take(MAX_NAMES).map(|l| l.name.clone()).collect::<Vec<_>>(),
+        "textStyles": d.text_styles.iter().take(MAX_NAMES).map(|l| l.name.clone()).collect::<Vec<_>>(),
+        "dimStyles": d.dim_styles.iter().take(MAX_NAMES).map(|l| l.name.clone()).collect::<Vec<_>>(),
+        "blocks": d.blocks.keys().filter(|k| !k.starts_with('*')).take(MAX_NAMES).cloned().collect::<Vec<_>>(),
+        "layouts": d.layouts.iter().take(MAX_NAMES).map(|l| l.name.clone()).collect::<Vec<_>>(),
+        "selection": st.selection.iter().take(MAX_NAMES).map(|h| h.hex()).collect::<Vec<_>>(),
+        "selectionCount": st.selection.len(),
         "undo": st.undo.iter().rev().take(20).map(|u| u.label.clone()).collect::<Vec<_>>(),
         "view": { "center": [st.view().center.x, st.view().center.y], "height": st.view().height },
         "kernel": cadcraft_brep::kernel::backend_status(),
@@ -524,7 +552,8 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "entities", true)
         && let (Some(o), Some(store)) = (out.as_object_mut(), d.space(&space))
     {
-        o.insert("entities".into(), Value::Array(store.iter().take(limit).map(|e| entity_summary(d, e)).collect()));
+        let page = reply::fill(store.iter().skip(offset).map(|e| entity_summary(d, e, p)), limit, &["geometry"]);
+        reply::insert_page(o, "entities", page, offset, store.iter().count());
     }
     Ok(out)
 }
@@ -567,9 +596,13 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|e| layer.as_ref().is_none_or(|l| e.common.layer.to_ascii_lowercase() == *l))
         .filter(|e| window.as_ref().is_none_or(|w| crate::select::in_window(d, e, None, w, crossing, tol)))
         .collect();
-    let page: Vec<Value> = matches.iter().skip(offset).take(limit).map(|e| entity_summary(d, e)).collect();
-    // `count` is every match; `returned` is this page of them (`offset`, `limit`).
-    Ok(json!({ "count": matches.len(), "returned": page.len(), "offset": offset, "entities": page }))
+    let page = reply::fill(matches.iter().skip(offset).map(|e| entity_summary(d, e, p)), limit, &["geometry"]);
+    // `count` is every match; `returned` is this page of them (`offset`, `limit`, and size).
+    let mut out = Map::new();
+    out.insert("count".into(), json!(matches.len()));
+    out.insert("offset".into(), json!(offset));
+    reply::insert_page(&mut out, "entities", page, offset, matches.len());
+    Ok(Value::Object(out))
 }
 
 /// TEXTS: the readable text of the space's texts, multiline texts, block attributes and
@@ -640,8 +673,12 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let n = found.len();
-    let page: Vec<Value> = found.into_iter().skip(offset).take(limit).collect();
-    Ok(json!({ "count": n, "returned": page.len(), "offset": offset, "texts": page }))
+    let page = reply::fill(found.into_iter().skip(offset), limit, &["text"]);
+    let mut out = Map::new();
+    out.insert("count".into(), json!(n));
+    out.insert("offset".into(), json!(offset));
+    reply::insert_page(&mut out, "texts", page, offset, n);
+    Ok(Value::Object(out))
 }
 
 mod count;

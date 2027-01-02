@@ -2436,7 +2436,10 @@
     "command": "properties",
     "pack": "inspect",
     "params": [
-      "handles"
+      "handles",
+      "offset",
+      "limit",
+      "includeMesh"
     ],
     "required": [
       [
@@ -5110,7 +5113,10 @@
     "pack": "inspect",
     "params": [
       "entities",
-      "limit"
+      "limit",
+      "offset",
+      "geometry",
+      "includeMesh"
     ],
     "required": [],
     "access": "read"
@@ -5125,7 +5131,9 @@
       "window",
       "crossing",
       "limit",
-      "offset"
+      "offset",
+      "geometry",
+      "includeMesh"
     ],
     "required": [],
     "access": "read"

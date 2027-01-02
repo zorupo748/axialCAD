@@ -520,7 +520,7 @@ fn properties_set_transparency() {
     let p = s.execute("properties", &json!({"handles": [h]})).unwrap();
     assert_eq!(p["objects"][0]["transparency"], json!(90));
     s.execute("properties.set", &json!({"handles": [h], "transparency": "ByBlock"})).unwrap();
-    let i = s.execute("drawing.inspect", &json!({"entities": true})).unwrap();
+    let i = s.execute("drawing.inspect", &json!({"geometry": true})).unwrap();
     assert_eq!(i["entities"][0]["transparency"], json!("ByBlock"));
 }
 
