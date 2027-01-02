@@ -1347,4 +1347,4 @@ menu	View	Προβολή
 	File size: {size} KB	Μέγεθος αρχείου: {size} KB
 	Exported {path}	Εξήχθη: {path}
 	Calculating...	Υπολογισμός...
-	Some slicers crash on overlapping solids. Merging them is the safe choice.	Ορισμένοι slicers καταρρέουν με επικαλυπτόμενα στερεά. Η ένωσή τους είναι η ασφαλής επιλογή.
+	Some solids overlap. Merging them is the safe choice.	Ορισμένα στερεά επικαλύπτονται. Η ένωσή τους είναι η ασφαλής επιλογή.

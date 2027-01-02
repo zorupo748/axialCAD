@@ -1250,4 +1250,4 @@ menu	View	عرض
 	File size: {size} KB	حجم الملف: {size} KB
 	Exported {path}	تم تصدير {path}
 	Calculating...	جارٍ الحساب...
-	Some slicers crash on overlapping solids. Merging them is the safe choice.	تتعطل بعض برامج التقطيع مع المجسمات المتداخلة. دمجها هو الخيار الآمن.
+	Some solids overlap. Merging them is the safe choice.	بعض المجسمات متداخلة. دمجها هو الخيار الآمن.

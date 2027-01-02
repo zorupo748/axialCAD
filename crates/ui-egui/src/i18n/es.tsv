@@ -1699,4 +1699,4 @@
 	File size: {size} KB	Tamaño del archivo: {size} KB
 	Exported {path}	Exportado {path}
 	Calculating...	Calculando...
-	Some slicers crash on overlapping solids. Merging them is the safe choice.	Algunos laminadores se cierran con sólidos solapados. Unirlos es la opción segura.
+	Some solids overlap. Merging them is the safe choice.	Algunos sólidos se solapan. Unirlos es la opción segura.

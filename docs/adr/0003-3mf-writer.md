@@ -38,8 +38,15 @@ objetos, 20 millones de triángulos, 4 GiB) se comprueban antes de escribir.
   xmllint --noout --schema core.xsd 3D/3dmodel.model
   ```
 
-## Ampliación (2027-01-02): piezas que se encuentran
+## Piezas que se encuentran (2027-01-02)
 
-Cuando las piezas que se tocan o se solapan se dejan como están, van como componentes de un
-único objeto (3MF Core, sin extensiones), cada uno con su traslación. Así un laminador no las
-separa al colocarlas solo. Las piezas sueltas siguen siendo elementos de `build` propios.
+Cuando las piezas que se tocan o se solapan se dejan como están, cada grupo se escribe como un
+solo `<object>` con una sola `<mesh>`: los triángulos de todas, sin compartir vértices entre
+sólidos. El objeto solo lleva color si todos sus sólidos tienen el mismo. Las piezas sueltas y
+las copias siguen compartiendo objetos.
+
+Antes se usaban componentes de 3MF Core. Eran válidos (lib3mf, modo estricto), pero
+PrusaSlicer 2.7.2 los abre como objetos sueltos y los separa al colocarlos solo: dos cubos de
+10 mm que se tocan ocupaban 26 mm en vez de 20. Slic3r 1.3 sí los agrupaba. Con una sola malla,
+PrusaSlicer 2.7.2 conserva la posición con y sin colocación automática, y los solapados ya no lo
+cierran con `--dont-arrange` (probado por el arquitecto con archivos hechos a mano).

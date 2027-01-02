@@ -32,7 +32,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Corregido
 
-- 3MF: las piezas que se tocan o se solapan y se dejan como están forman un solo objeto con componentes, así que el laminador no las separa; las copias de una pieza curva comparten una sola malla; y el diálogo calcula en segundo plano, con Cancelar.
+- 3MF: las piezas que se tocan o se solapan y se dejan como están forman una sola malla, así que el laminador no las separa; las copias de una pieza curva comparten una sola malla; y el diálogo calcula en segundo plano, con Cancelar.
 - Dos piezas que se tocan ya no se rechazan al exportar STL, y dos que se solapan ya no se exportan en silencio ni suman dos veces el volumen compartido: la exportación pregunta si unir, separar o dejar como están.
 - La exportación STL sin sobrescribir funciona en memorias USB y tarjetas SD (FAT32, exFAT) y en carpetas sin enlaces duros; por MCP, si el nombre elegido aparece antes de escribir, se usa el siguiente.
 - Los comandos rechazan handles inexistentes indicando cuáles faltan, y las matrices no asociativas devuelven los handles de las copias creadas (con rango o lista truncada cuando procede).

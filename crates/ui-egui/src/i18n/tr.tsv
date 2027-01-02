@@ -1361,4 +1361,4 @@ menu	View	Görünüm
 	File size: {size} KB	Dosya boyutu: {size} KB
 	Exported {path}	{path} dışa aktarıldı
 	Calculating...	Hesaplanıyor...
-	Some slicers crash on overlapping solids. Merging them is the safe choice.	Bazı dilimleyiciler çakışan katılarda çöker. Güvenli seçim bunları birleştirmektir.
+	Some solids overlap. Merging them is the safe choice.	Bazı katılar çakışıyor. Güvenli seçim bunları birleştirmektir.

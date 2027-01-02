@@ -1052,4 +1052,4 @@
 	File size: {size} KB	Dateigröße: {size} KB
 	Exported {path}	{path} exportiert
 	Calculating...	Wird berechnet...
-	Some slicers crash on overlapping solids. Merging them is the safe choice.	Manche Slicer stürzen bei überlappenden Volumenkörpern ab. Sie zu vereinen ist die sichere Wahl.
+	Some solids overlap. Merging them is the safe choice.	Einige Volumenkörper überlappen sich. Sie zu vereinen ist die sichere Wahl.

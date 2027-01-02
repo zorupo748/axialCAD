@@ -1382,4 +1382,4 @@
 	File size: {size} KB	Розмір файлу: {size} KB
 	Exported {path}	Експортовано: {path}
 	Calculating...	Обчислення...
-	Some slicers crash on overlapping solids. Merging them is the safe choice.	Деякі слайсери аварійно завершуються на тілах, що перетинаються. Безпечніше їх об’єднати.
+	Some solids overlap. Merging them is the safe choice.	Деякі тіла перетинаються. Безпечніше їх об’єднати.

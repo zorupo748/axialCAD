@@ -1235,4 +1235,4 @@ menu	Modify	Modifikace
 	File size: {size} KB	Velikost souboru: {size} KB
 	Exported {path}	Exportováno: {path}
 	Calculating...	Probíhá výpočet...
-	Some slicers crash on overlapping solids. Merging them is the safe choice.	Některé slicery u překrývajících se těles havarují. Bezpečné je je sloučit.
+	Some solids overlap. Merging them is the safe choice.	Některá tělesa se překrývají. Bezpečné je je sloučit.

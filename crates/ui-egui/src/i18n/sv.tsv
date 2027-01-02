@@ -1411,4 +1411,4 @@ menu	Modify	Ändra
 	File size: {size} KB	Filstorlek: {size} KB
 	Exported {path}	Exporterade {path}
 	Calculating...	Beräknar...
-	Some slicers crash on overlapping solids. Merging them is the safe choice.	Vissa slicers kraschar på överlappande solider. Att slå ihop dem är det säkra valet.
+	Some solids overlap. Merging them is the safe choice.	Vissa solider överlappar. Att slå ihop dem är det säkra valet.

@@ -148,25 +148,45 @@ fn copies_of_a_curved_solid_share_one_mesh() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Kept apart but together in the file, solids that meet are the components of one object, so a
-/// slicer can't pull them apart; the ones that don't are items of their own, as before.
+/// Kept apart but together in the file, solids that meet are one mesh: PrusaSlicer 2.7.2 opens
+/// 3MF components as loose objects and moves them apart.
 #[test]
-fn solids_that_meet_are_one_object_of_components() {
+fn two_touching_cubes_are_one_mesh_and_one_item() {
     let mut s = session();
     let a = cube(&mut s, [0.0; 3], 10.0);
     let b = cube(&mut s, [10.0, 0.0, 0.0], 10.0);
-    let c = cube(&mut s, [15.0, 5.0, 5.0], 10.0);
-    let alone = cube(&mut s, [100.0, 0.0, 0.0], 10.0);
-    let dir = temp_dir("group");
-    let path = dir.join("group.3mf");
-    let r = s.execute("export.3mf", &json!({"handles": [a, b, c, alone], "path": path.to_str().unwrap(), "mode": "together"})).unwrap();
-    assert!(r["warning"].as_str().unwrap().contains("safe choice"), "{r}");
+    let dir = temp_dir("touching");
+    let path = dir.join("touching.3mf");
+    s.execute("export.3mf", &json!({"handles": [a, b], "path": path.to_str().unwrap(), "mode": "together"})).unwrap();
     let (xml, objects, items) = read_3mf(&path);
-    assert_eq!(objects, 2, "one cube mesh and one assembly: {xml}");
-    assert_eq!(xml.matches("<component ").count(), 3, "{xml}");
-    assert_eq!(items.len(), 2, "{xml}");
-    assert!(items.contains(&[100.0, 0.0, 0.0]), "{xml}");
-    assert!(xml.contains("transform=\"1 0 0 0 1 0 0 0 1 15 5 5\""), "{xml}");
+    assert_eq!((objects, items.len()), (1, 1), "{xml}");
+    assert_eq!(xml.matches("<triangle ").count(), 24, "{xml}");
+    assert_eq!(xml.matches("<vertex ").count(), 16, "the solids share no vertex: {xml}");
+    assert!(!xml.contains("<component"), "{xml}");
+    assert!(xml.contains("name=\"Assembly "), "{xml}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A group has a color only when all its solids have that one.
+#[test]
+fn a_group_of_solids_has_a_color_only_when_they_agree() {
+    let dir = temp_dir("colors");
+    for (second, colored) in [("1", true), ("3", false)] {
+        let mut s = session();
+        s.execute("setvar", &json!({"name": "CECOLOR", "value": "1"})).unwrap();
+        let a = cube(&mut s, [0.0; 3], 10.0);
+        s.execute("setvar", &json!({"name": "CECOLOR", "value": second})).unwrap();
+        let b = cube(&mut s, [5.0, 5.0, 5.0], 10.0);
+        let alone = cube(&mut s, [100.0, 0.0, 0.0], 10.0);
+        let path = dir.join(format!("colors{second}.3mf"));
+        let r = s.execute("export.3mf", &json!({"handles": [a, b, alone], "path": path.to_str().unwrap(), "mode": "together"})).unwrap();
+        let warning = r["warning"].as_str().unwrap();
+        assert!(warning.contains("safe choice") && !warning.contains("crash"), "{r}");
+        let (xml, objects, items) = read_3mf(&path);
+        assert_eq!((objects, items.len()), (2, 2), "{xml}");
+        let group = xml.split("<object ").find(|o| o.contains("name=\"Assembly ")).unwrap();
+        assert_eq!(group.split('>').next().unwrap().contains("pid="), colored, "{xml}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

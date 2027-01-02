@@ -450,7 +450,7 @@ impl Job {
             m.insert("contacts".into(), json!(meetings));
             if self.mode == Mode::Together {
                 let safe = if self.meetings.iter().any(|x| x.overlapping) {
-                    ". Some slicers crash on overlapping solids kept apart: \"merge\" is the safe choice"
+                    ". Solids kept as they are still overlap: \"merge\" is the safe choice"
                 } else {
                     ""
                 };
@@ -507,44 +507,32 @@ impl Job {
         }
         let first = self.pieces.first().map(|p| p.handle).ok_or_else(|| bad(cmd, "no solids to export"))?;
         // Equal parts are one object used several times, not the same mesh over again. Parts
-        // that meet are the components of one object, so that a slicer can't pull them apart.
+        // that meet are one mesh, so that a slicer can't pull them apart.
         let clusters = self.clusters();
         let mut size: HashMap<usize, usize> = HashMap::new();
         for &cluster in &clusters {
             *size.entry(cluster).or_default() += 1;
         }
         let mut distinct: Vec<threemf::Object> = Vec::new();
-        let mut groups: Vec<(usize, threemf::Group)> = Vec::new();
-        for ((handle, mut copy), &cluster) in objects.into_iter().zip(&clusters) {
-            let at = copy.placements.first().copied().unwrap_or_default();
-            let grouped = size.get(&cluster).is_some_and(|&n| n > 1);
-            if grouped {
-                copy.placements.clear();
+        let mut groups: Vec<(usize, Handle, Vec<threemf::Object>)> = Vec::new();
+        for ((handle, copy), &cluster) in objects.into_iter().zip(&clusters) {
+            if size.get(&cluster).is_some_and(|&n| n > 1) {
+                match groups.iter_mut().find(|g| g.0 == cluster) {
+                    Some((_, _, members)) => members.push(copy),
+                    None => groups.push((cluster, handle, vec![copy])),
+                }
+                continue;
             }
-            let object = match distinct.iter().position(|o| same_shape(o, &copy)) {
-                Some(found) => {
-                    if let Some(original) = distinct.get_mut(found) {
-                        original.placements.extend(copy.placements);
-                    }
-                    found
-                }
-                None => {
-                    distinct.push(copy);
-                    distinct.len().saturating_sub(1)
-                }
-            };
-            if grouped {
-                let member = threemf::Member { object, at };
-                match groups.iter_mut().find(|(id, _)| *id == cluster) {
-                    Some((_, group)) => group.members.push(member),
-                    None => {
-                        groups.push((cluster, threemf::Group { name: format!("Assembly {}", handle.hex()), members: vec![member] }));
-                    }
-                }
+            match distinct.iter_mut().find(|o| same_shape(o, &copy)) {
+                Some(original) => original.placements.extend(copy.placements),
+                None => distinct.push(copy),
             }
         }
-        let groups: Vec<threemf::Group> = groups.into_iter().map(|(_, group)| group).collect();
-        Ok(vec![(first, threemf::write_grouped(&distinct, &groups).map_err(failed)?)])
+        for (_, handle, members) in groups {
+            let joined = joined(format!("Assembly {}", handle.hex()), &members);
+            distinct.push(joined.ok_or_else(|| bad(cmd, "too many vertices for one 3MF object"))?);
+        }
+        Ok(vec![(first, threemf::write(&distinct).map_err(failed)?)])
     }
 
     /// The binary STL files: one in all, or one for each piece when separate.
@@ -563,6 +551,24 @@ impl Job {
         let first = self.pieces.first().map(|p| p.handle).ok_or_else(|| bad(cmd, "no solids to export"))?;
         Ok(vec![(first, all.to_stl_binary_bytes().map_err(failed)?)])
     }
+}
+
+/// Several placed objects as one mesh, each keeping its own vertices. It has a color only when
+/// all of them have that one.
+fn joined(name: String, members: &[threemf::Object]) -> Option<threemf::Object> {
+    let at = |o: &threemf::Object| o.placements.first().copied().unwrap_or_default();
+    let low = members.iter().map(at).fold([f64::INFINITY; 3], |m, p| [m[0].min(p[0]), m[1].min(p[1]), m[2].min(p[2])]);
+    let color = members.first().and_then(|o| o.color).filter(|c| members.iter().all(|o| o.color == Some(*c)));
+    let mut out = threemf::Object { name, color, placements: vec![low], ..Default::default() };
+    for member in members {
+        let base = u32::try_from(out.vertices.len()).ok()?;
+        let p = at(member);
+        out.vertices.extend(member.vertices.iter().map(|v| [v[0] + p[0] - low[0], v[1] + p[1] - low[1], v[2] + p[2] - low[2]]));
+        for t in &member.triangles {
+            out.triangles.push([t[0].checked_add(base)?, t[1].checked_add(base)?, t[2].checked_add(base)?]);
+        }
+    }
+    Some(out)
 }
 
 fn same_shape(a: &threemf::Object, b: &threemf::Object) -> bool {

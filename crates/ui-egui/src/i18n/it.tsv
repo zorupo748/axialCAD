@@ -1376,4 +1376,4 @@ menu	Modify	Edita
 	File size: {size} KB	Dimensione del file: {size} KB
 	Exported {path}	Esportato {path}
 	Calculating...	Calcolo in corso...
-	Some slicers crash on overlapping solids. Merging them is the safe choice.	Alcuni slicer si chiudono con solidi sovrapposti. Unirli è la scelta sicura.
+	Some solids overlap. Merging them is the safe choice.	Alcuni solidi si sovrappongono. Unirli è la scelta sicura.

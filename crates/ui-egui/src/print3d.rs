@@ -192,10 +192,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.label(tl!("Some solids touch or overlap."));
                     modes(ui);
                     if preview.report["mode"] == "together" && contacts.iter().any(|c| c["kind"] == "overlap") {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            tl!("Some slicers crash on overlapping solids. Merging them is the safe choice."),
-                        );
+                        ui.colored_label(ui.visuals().warn_fg_color, tl!("Some solids overlap. Merging them is the safe choice."));
                     }
                     ui.separator();
                 }
