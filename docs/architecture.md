@@ -61,6 +61,24 @@ batches (`gpu.rs`). Tessellation tolerance follows the view. The R-tree (`spatia
 per changed store chunk after an edit, so picking stays near 0.001 ms at 200k entities. PNG, PDF,
 SVG and plot preview reuse the same display list through the CPU rasteriser or vector writers.
 
+## 3D camera
+
+**Moving the camera only changes uniforms. No orbit, zoom or pan walks the solids, or rebuilds or
+uploads their geometry.** `canvas::mesh3d::tests::moving_the_camera_builds_no_geometry` holds it.
+
+- **Scene** (`canvas/mesh3d.rs`): faces, sharp edges and silhouette candidates of every spatial
+  object, in one immutable GPU chunk per 256 handles. A chunk is rebuilt when something in it
+  changes; each solid's edges are classified once. Large builds and their uploads run on a thread,
+  and the previous scene stays on screen meanwhile.
+- **Silhouettes** are instances carrying both face normals; `vs_smooth` drops those whose faces
+  don't face opposite ways (the projection is parallel).
+- **Follows the view**, in a small mesh of its own: POINT markers (camera and pixel size) and
+  splines and lightweight polylines (tolerance, in powers of two).
+- **Highlights** are separate meshes drawn over the scene: the selection (and the MSPACE hover),
+  and the hovered solid's outline.
+- `ui_inspect.perf` reports real frame intervals, `prepare`, upload and GPU times, sizes and
+  rebuilds; `scripts/camera-bench.py` measures orbit, pan, zoom, edits and selection.
+
 ## Files
 
 DXF is the native path: `dxf` parses tags, `io::dxf_read` maps them to the document, and
@@ -91,4 +109,5 @@ allocations are capped (DXF tag counts, DWG size limits, hatch segment and islan
 
 | Date | Change | Summary |
 |---|---|---|
+| 2027-01-02 | minor | "3D camera": the 3D pass no longer depends on the camera |
 | 2026-10-10 | major | First committed architecture doc, measured from the code (crate sizes, entity kinds, command counts) |

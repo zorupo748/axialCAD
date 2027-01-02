@@ -15,6 +15,7 @@
 //! Infinite lines (xline/ray) and all overlays stay egui shapes (see `canvas.rs`), and the
 //! canvas falls back to the CPU path when no wgpu render state was handed to the app.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use crate::now_ms;
@@ -54,36 +55,87 @@ pub fn premultiplied_u8(c: [u8; 3], a: u8) -> [u8; 4] {
     [k(c[0]), k(c[1]), k(c[2]), a]
 }
 
-pub type Mesh3dSlot = Arc<Mutex<Option<Mesh3dData>>>;
+/// Silhouette edge instance: a, b (3 × f32 each), colour (4 × u8), the two face normals (3 × f32).
+pub const SMOOTH_SIZE: usize = 52;
 
-/// CPU-side vertex data for 3D faces and lines, waiting to be uploaded.
+const ATTRS_SMOOTH: [wgpu::VertexAttribute; 5] = [
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 24, shader_location: 2 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 28, shader_location: 3 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 40, shader_location: 4 },
+];
+
+fn smooth_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout { array_stride: SMOOTH_SIZE as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ATTRS_SMOOTH }
+}
+
+pub fn push_smooth_edge(out: &mut Vec<u8>, a: [f32; 3], b: [f32; 3], c: [u8; 4], n1: [f32; 3], n2: [f32; 3]) {
+    out.extend(a.iter().chain(&b).flat_map(|v| v.to_le_bytes()));
+    out.extend_from_slice(&c);
+    out.extend(n1.iter().chain(&n2).flat_map(|v| v.to_le_bytes()));
+}
+
+/// CPU-side vertex data of 3D faces and edges.
 #[derive(Default)]
 pub struct Mesh3dData {
     pub tris: Vec<u8>,
     pub lines: Vec<u8>,
+    /// Edges the vertex shader shows only as silhouettes ([`SMOOTH_SIZE`] bytes each).
+    pub smooth: Vec<u8>,
     pub solids: u32,
-    uploaded: Option<Uploaded3d>,
-}
-
-struct Uploaded3d {
-    tris: Vec<Batch>,
-    lines: Vec<Batch>,
 }
 
 impl Mesh3dData {
     /// Triangles, line segments and solids.
     pub fn counts(&self) -> (u64, u64, u64) {
-        ((self.tris.len() / (3 * VERTEX3D_SIZE)) as u64, (self.lines.len() / (2 * VERTEX3D_SIZE)) as u64, u64::from(self.solids))
+        let lines = self.lines.len() / (2 * VERTEX3D_SIZE) + self.smooth.len() / SMOOTH_SIZE;
+        ((self.tris.len() / (3 * VERTEX3D_SIZE)) as u64, lines as u64, u64::from(self.solids))
+    }
+}
+
+struct Buffers3d {
+    tris: Vec<Batch>,
+    lines: Vec<Batch>,
+    smooth: Vec<Batch>,
+}
+
+/// A piece of 3D geometry that never changes: built on any thread and uploaded once.
+pub struct Chunk3d {
+    data: Mutex<Option<Mesh3dData>>,
+    buffers: OnceLock<Buffers3d>,
+    counts: (u64, u64, u64),
+}
+
+impl Chunk3d {
+    pub fn new(data: Mesh3dData) -> Self {
+        Self { counts: data.counts(), data: Mutex::new(Some(data)), buffers: OnceLock::new() }
     }
 
-    pub fn upload_now(&mut self, device: &wgpu::Device) {
+    pub fn counts(&self) -> (u64, u64, u64) {
+        self.counts
+    }
+
+    /// Create the GPU buffers (freeing the CPU copy); false when they already exist.
+    pub fn upload(&self, device: &wgpu::Device) -> bool {
+        if self.buffers.get().is_some() {
+            return false;
+        }
+        let Some(data) = self.data.lock().ok().and_then(|mut d| d.take()) else { return false };
         let usage = wgpu::BufferUsages::VERTEX;
-        self.uploaded = Some(Uploaded3d {
-            tris: upload(device, "cad_3d_tris", &self.tris, VERTEX3D_SIZE, usage),
-            lines: upload(device, "cad_3d_lines", &self.lines, VERTEX3D_SIZE, usage),
-        });
-        self.tris = Vec::new();
-        self.lines = Vec::new();
+        self.buffers
+            .set(Buffers3d {
+                tris: upload(device, "cad_3d_tris", &data.tris, VERTEX3D_SIZE, usage),
+                lines: upload(device, "cad_3d_lines", &data.lines, VERTEX3D_SIZE, usage),
+                smooth: upload(device, "cad_3d_silhouettes", &data.smooth, SMOOTH_SIZE, usage),
+            })
+            .is_ok()
+    }
+
+    /// The vertex data not uploaded yet, for tests.
+    #[cfg(test)]
+    pub fn with_data<R>(&self, f: impl FnOnce(&Mesh3dData) -> R) -> Option<R> {
+        self.data.lock().ok()?.as_ref().map(f)
     }
 }
 
@@ -452,13 +504,9 @@ struct Resources {
     layers: Vec<Layer>,
     tri3d_pipeline: Option<wgpu::RenderPipeline>,
     line3d_pipeline: Option<wgpu::RenderPipeline>,
+    smooth3d_pipeline: Option<wgpu::RenderPipeline>,
     uniform3d: Option<wgpu::Buffer>,
     bind_group3d: Option<wgpu::BindGroup>,
-    mesh3d_key: Option<u64>,
-    mesh3d_tris: Vec<Batch>,
-    mesh3d_lines: Vec<Batch>,
-    hover3d_key: Option<u64>,
-    hover3d_lines: Vec<Batch>,
     timer: Option<GpuTimer>,
 }
 
@@ -498,8 +546,7 @@ fn out_color_3d(c: vec4<f32>, linear: bool) -> vec4<f32> {
     return c;
 }
 
-@vertex
-fn vs_3d(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>, @builtin(instance_index) copy: u32) -> V3DOut {
+fn project_3d(pos: vec3<f32>, color: vec4<f32>, copy: u32) -> V3DOut {
     var o: V3DOut;
     let d = pos + view3d.offset.xyz;
 
@@ -532,6 +579,38 @@ fn vs_3d(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>, @builtin(in
 
     o.pos = vec4<f32>(clip_x, clip_y, clip_z, 1.0);
     o.color = out_color_3d(color, view3d.offset.w > 0.5);
+    return o;
+}
+
+@vertex
+fn vs_3d(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>, @builtin(instance_index) copy: u32) -> V3DOut {
+    return project_3d(pos, color, copy);
+}
+
+// One edge per instance, shown while its two faces face opposite ways (the projection is
+// parallel, so the view direction is the same everywhere). Vertices 0 and 1 are its ends; 2 and 3
+// the same again one pixel aside, and so on.
+@vertex
+fn vs_smooth(
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) n1: vec3<f32>,
+    @location(4) n2: vec3<f32>,
+    @builtin(vertex_index) vertex: u32,
+) -> V3DOut {
+    var end = a;
+    if ((vertex & 1u) == 1u) {
+        end = b;
+    }
+    var o = project_3d(end, color, vertex >> 1u);
+    let d1 = dot(n1, view3d.view_dir.xyz);
+    let d2 = dot(n2, view3d.view_dir.xyz);
+    let silhouette = (d1 > 0.00001 && d2 < -0.00001) || (d1 < -0.00001 && d2 > 0.00001);
+    if (!silhouette) {
+        // Both ends leave the clip volume, and the line with them.
+        o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
     return o;
 }
 
@@ -817,6 +896,40 @@ impl Resources {
             })
         });
 
+        let smooth3d_pipeline = target.stencil.filter(|f| f.has_depth_aspect()).map(|format| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("cad_3d_silhouettes"),
+                layout: Some(&layout_3d),
+                vertex: wgpu::VertexState {
+                    module: &module_3d,
+                    entry_point: Some("vs_smooth"),
+                    buffers: &[Some(smooth_layout())],
+                    compilation_options: Default::default(),
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module_3d,
+                    entry_point: Some("fs_3d"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target.format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+
         Resources {
             line_pipeline: pipeline("cad_lines", "vs_line", LineList, vertex_layout(), Stencil::Off),
             tri_pipeline: pipeline("cad_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Off),
@@ -831,13 +944,9 @@ impl Resources {
             layers: (0..=LAYER_MASK).map(|_| layer()).collect(),
             tri3d_pipeline,
             line3d_pipeline,
+            smooth3d_pipeline,
             uniform3d: Some(uniform3d),
             bind_group3d: Some(bind_group3d),
-            mesh3d_key: None,
-            mesh3d_tris: Vec::new(),
-            mesh3d_lines: Vec::new(),
-            hover3d_key: None,
-            hover3d_lines: Vec::new(),
             timer: GpuTimer::new(device),
         }
     }
@@ -1032,15 +1141,6 @@ fn line_copies(px: f32) -> u32 {
     }
 }
 
-/// The outline of the hovered solid, drawn over the mesh with its depth.
-pub struct Hover3d {
-    pub key: u64,
-    /// Lines measured from the same origin as the mesh.
-    pub slot: Mesh3dSlot,
-    /// Line width in points.
-    pub width: f32,
-}
-
 /// GPU time of the 3D pass: a timestamp before and after its draws, read back one or more frames
 /// later. Only on adapters that can write timestamps inside a render pass.
 struct GpuTimer {
@@ -1124,8 +1224,6 @@ impl GpuTimer {
 }
 
 pub struct Spatial3dCallback {
-    pub key: u64,
-    pub slot: Mesh3dSlot,
     pub right: [f32; 3],
     pub up: [f32; 3],
     pub view_dir: [f32; 3],
@@ -1135,10 +1233,23 @@ pub struct Spatial3dCallback {
     pub offset: [f32; 3],
     /// Half the visible depth, in drawing units.
     pub depth_range: f32,
-    pub hover: Option<Hover3d>,
+    /// The drawing's geometry, in draw order.
+    pub scene: Vec<Arc<Chunk3d>>,
+    /// What follows the camera (point markers, curves tessellated to the zoom).
+    pub view: Option<Arc<Chunk3d>>,
+    /// The selected objects again, in their highlight colour.
+    pub overlay: Option<Arc<Chunk3d>>,
+    /// The outline of the hovered solid and its width in points.
+    pub hover: Option<(Arc<Chunk3d>, f32)>,
     pub stats: Arc<GpuStats>,
     /// The frame this is drawn in.
     pub frame: u64,
+}
+
+impl Spatial3dCallback {
+    fn chunks(&self) -> impl Iterator<Item = &Arc<Chunk3d>> {
+        self.scene.iter().chain(&self.view).chain(&self.overlay).chain(self.hover.as_ref().map(|(chunk, _)| chunk))
+    }
 }
 
 impl egui_wgpu::CallbackTrait for Spatial3dCallback {
@@ -1155,28 +1266,11 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
         if let Some(timer) = &mut res.timer {
             timer.poll(self.frame, queue, encoder, &self.stats);
         }
-        if res.mesh3d_key != Some(self.key) {
-            let pending = self.slot.lock().ok().and_then(|mut s| s.take());
-            if let Some(mut m) = pending {
-                if m.uploaded.is_none() {
-                    let upload = now_ms();
-                    m.upload_now(device);
-                    self.stats.add_upload(now_ms() - upload);
-                }
-                if let Some(u) = m.uploaded {
-                    res.mesh3d_tris = u.tris;
-                    res.mesh3d_lines = u.lines;
-                }
-                res.mesh3d_key = Some(self.key);
-            }
-        }
-        if let Some(hover) = &self.hover
-            && res.hover3d_key != Some(hover.key)
-            && let Some(mut m) = hover.slot.lock().ok().and_then(|mut s| s.take())
-        {
-            m.upload_now(device);
-            res.hover3d_lines = m.uploaded.map_or_else(Vec::new, |u| u.lines);
-            res.hover3d_key = Some(hover.key);
+        // Chunks built on the UI thread (or where there are no threads) are uploaded here.
+        let upload = now_ms();
+        // Every chunk, not only up to the first that needed it.
+        if self.chunks().map(|chunk| chunk.upload(device)).filter(|uploaded| *uploaded).count() > 0 {
+            self.stats.add_upload(now_ms() - upload);
         }
         if let Some(uniform) = &res.uniform3d {
             let ppp = screen.pixels_per_point;
@@ -1199,54 +1293,49 @@ impl egui_wgpu::CallbackTrait for Spatial3dCallback {
 
     fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
         let Some(shared) = resources.get::<Resources>() else { return };
-        if shared.mesh3d_key != Some(self.key) {
-            return;
-        }
         let [sw, sh] = info.screen_size_px;
         if sw == 0 || sh == 0 {
             return;
         }
         let Some(bg3d) = &shared.bind_group3d else { return };
+        let (Some(tri), Some(line), Some(smooth)) = (&shared.tri3d_pipeline, &shared.line3d_pipeline, &shared.smooth3d_pipeline) else { return };
         pass.set_viewport(0.0, 0.0, sw as f32, sh as f32, 0.0, 1.0);
         pass.set_bind_group(0, bg3d, &[]);
         let timed = shared.timer.as_ref().filter(|timer| timer.mark(self.frame, pass));
 
-        // 1. Draw 3D filled faces with depth bias and depth write
-        if let Some(tri_pipe) = &shared.tri3d_pipeline
-            && !shared.mesh3d_tris.is_empty()
-        {
-            pass.set_pipeline(tri_pipe);
-            for b in &shared.mesh3d_tris {
-                if b.count > 0 {
-                    pass.set_vertex_buffer(0, b.buffer.slice(..));
-                    pass.draw(0..b.count, 0..1);
-                }
-            }
+        let scene = || self.scene.iter().filter_map(|c| c.buffers.get());
+        let view = self.view.as_ref().and_then(|c| c.buffers.get());
+        let overlay = self.overlay.as_ref().and_then(|c| c.buffers.get());
+        // Faces first, then the edges over them; the highlight colours over the scene's own.
+        pass.set_pipeline(tri);
+        for b in scene().chain(overlay).flat_map(|c| &c.tris) {
+            pass.set_vertex_buffer(0, b.buffer.slice(..));
+            pass.draw(0..b.count, 0..1);
         }
-
-        // 2. Draw 3D edges with depth write and test LessEqual
-        if let Some(line_pipe) = &shared.line3d_pipeline
-            && !shared.mesh3d_lines.is_empty()
-        {
-            pass.set_pipeline(line_pipe);
-            for b in &shared.mesh3d_lines {
-                if b.count > 0 {
-                    pass.set_vertex_buffer(0, b.buffer.slice(..));
-                    pass.draw(0..b.count, 0..1);
-                }
-            }
+        pass.set_pipeline(line);
+        for b in scene().chain(view).chain(overlay).flat_map(|c| &c.lines) {
+            pass.set_vertex_buffer(0, b.buffer.slice(..));
+            pass.draw(0..b.count, 0..1);
         }
-
-        // 3. The hovered solid's outline, over its own edges but behind the faces in front
-        if let (Some(line_pipe), Some(hover)) = (&shared.line3d_pipeline, &self.hover)
-            && shared.hover3d_key == Some(hover.key)
+        pass.set_pipeline(smooth);
+        for b in scene().chain(overlay).flat_map(|c| &c.smooth) {
+            pass.set_vertex_buffer(0, b.buffer.slice(..));
+            pass.draw(0..2, 0..b.count);
+        }
+        // The hovered solid's outline, over its own edges but behind the faces in front.
+        if let Some((chunk, width)) = &self.hover
+            && let Some(c) = chunk.buffers.get()
         {
-            pass.set_pipeline(line_pipe);
-            for b in &shared.hover3d_lines {
-                if b.count > 0 {
-                    pass.set_vertex_buffer(0, b.buffer.slice(..));
-                    pass.draw(0..b.count, 0..line_copies(hover.width * info.pixels_per_point));
-                }
+            let copies = line_copies(width * info.pixels_per_point);
+            pass.set_pipeline(line);
+            for b in &c.lines {
+                pass.set_vertex_buffer(0, b.buffer.slice(..));
+                pass.draw(0..b.count, 0..copies);
+            }
+            pass.set_pipeline(smooth);
+            for b in &c.smooth {
+                pass.set_vertex_buffer(0, b.buffer.slice(..));
+                pass.draw(0..2 * copies, 0..b.count);
             }
         }
         if let Some(timer) = timed {
@@ -1427,6 +1516,22 @@ mod tests {
         let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap();
         for (stage, entry) in
             [(naga::ShaderStage::Vertex, "vs_line"), (naga::ShaderStage::Vertex, "vs_quad"), (naga::ShaderStage::Fragment, "fs_main")]
+        {
+            let options = naga::back::glsl::Options { version: naga::back::glsl::Version::new_gles(300), ..Default::default() };
+            let pipeline = naga::back::glsl::PipelineOptions { shader_stage: stage, entry_point: entry.into(), multiview: None };
+            let mut out = String::new();
+            let mut w =
+                naga::back::glsl::Writer::new(&mut out, &module, &info, &options, &pipeline, naga::proc::BoundsCheckPolicies::default()).unwrap();
+            w.write().unwrap();
+            assert!(out.contains("#version 300 es"), "{entry}");
+        }
+    }
+
+    #[test]
+    fn the_3d_shader_is_valid_for_webgpu_and_webgl2() {
+        let module = naga::front::wgsl::parse_str(SHADER_3D).unwrap();
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap();
+        for (stage, entry) in [(naga::ShaderStage::Vertex, "vs_3d"), (naga::ShaderStage::Vertex, "vs_smooth"), (naga::ShaderStage::Fragment, "fs_3d")]
         {
             let options = naga::back::glsl::Options { version: naga::back::glsl::Version::new_gles(300), ..Default::default() };
             let pipeline = naga::back::glsl::PipelineOptions { shader_stage: stage, entry_point: entry.into(), multiview: None };

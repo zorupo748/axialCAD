@@ -21,6 +21,7 @@ Todo lo desarrollado desde `v0.12.0-preview.2`, incluido lo publicado en Drawing
 
 ### Cambiado
 
+- Cámara 3D: girar, desplazar y hacer zoom ya no reconstruye ni vuelve a subir los sólidos; las siluetas se calculan en la GPU, editar un sólido rehace solo su grupo y seleccionar no rehace nada. `ui_inspect` informa del tiempo real entre fotogramas y de GPU, y hay un banco repetible (`scripts/camera-bench.py`).
 - La escala uniforme 3D se aplica en X, Y y Z respecto al punto base, también durante la vista previa interactiva.
 - Las herramientas de modelado se acceden desde la cinta del workspace sin depender del panel heredado; se retira «Conjuntos de herramientas».
 - Diálogos nativos de archivos/carpetas asíncronos, fuera del hilo de UI (BUG-001).
