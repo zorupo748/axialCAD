@@ -113,3 +113,16 @@ fn an_exploded_block_keeps_its_height() {
     s.execute("explode", &json!({"handles": [r["handle"]]})).unwrap();
     assert!(bottoms(&s).contains(&40.0), "{:?}", bottoms(&s));
 }
+
+/// A negative X scale mirrors in plan; it does not turn the block upside down.
+#[test]
+fn a_mirrored_insert_stays_upright() {
+    let mut s = Session::new();
+    let h = prism(&mut s);
+    s.execute("block", &json!({"name": "P", "base": [0, 0], "handles": [h]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "P", "at": [50, 0], "scale": [-2, 2]})).unwrap();
+    let d = s.doc().unwrap();
+    let handle = cadcraft_engine::doc::Handle(u64::from_str_radix(r["handle"].as_str().unwrap(), 16).unwrap());
+    let Some(EntityKind::Insert(i)) = d.entity(handle).map(|e| &e.kind) else { panic!("no insert") };
+    assert_eq!((i.scale.x, i.scale.y, i.scale.z), (-2.0, 2.0, 2.0));
+}

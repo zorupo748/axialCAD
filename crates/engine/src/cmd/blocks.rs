@@ -195,7 +195,8 @@ fn insert_entity(blk: &Block, at: Vec2, scale: Vec2, rotation: f64, base: Option
     let mut ins = Insert {
         block: blk.name.clone(),
         insert: v3(at),
-        scale: Vec3::new(scale.x, scale.y, scale.x),
+        // Z takes the size of X, not its sign: mirroring in plan must not turn 3D objects over.
+        scale: Vec3::new(scale.x, scale.y, scale.x.abs()),
         rotation,
         attribs: Vec::new(),
         cols: 1,
