@@ -116,7 +116,7 @@ on read with a note, so such files no longer exceed the DXF limit (#1482). **DWG
 | PNG / JPEG / BMP / TIFF export | PNGOUT, JPGOUT, BMPOUT, TIFOUT | PNG; SVG too (AutoCAD doesn't export SVG) | 1–2 |
 | DWF/DWFx export, DWF underlay | yes | no | 10–15 |
 | DGN import/export/underlay | yes | no (needs a public spec; owner decision) | 25–40 |
-| STL export (STLOUT) | export | yes, binary STL with dialog, neutral header and automatic `.stl`; simple extruded solids validated in slicers; fine-tolerance (0.05 mm) meshing of perforated solids fails manifold validation, coarse 0.15/0.25 mm exports with visible facetting | 0 |
+| STL and 3MF export (STLOUT, 3MFOUT, Export for 3D Printing) | export | yes: binary STL and 3MF Core in millimetres, draft/normal/fine with angular deflection, each solid validated on its own, touching or overlapping solids detected (merge, separate, together), drop to Z=0; drilled plates validate at 0.05 mm with OCCT (2027-01-02); not yet verified in three slicer families | 0 |
 | WMF, EPS, ACIS SAT, FBX, IGES/STEP (Windows), 3DS | various | no; most are 3D and wait for M11 | 20–40 |
 | SHX fonts (`.shx`, big fonts) | read | **not parsed**: our stroke font or FONTALT stands in, so text metrics differ from AutoCAD | 8–12 |
 | Linetype (`.lin`) and hatch pattern (`.pat`) files | load user files | user files load (#552); linetype shape (SHX) elements are skipped | 1–2 |

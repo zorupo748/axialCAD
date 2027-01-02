@@ -29,6 +29,7 @@ pub mod hatchdlg;
 pub mod history_bar;
 pub mod history_chips;
 mod mtext_editor;
+mod print3d;
 pub mod spacemouse;
 pub mod start_catalog;
 mod text_editor;

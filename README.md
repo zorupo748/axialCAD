@@ -238,7 +238,7 @@ either framing. To frame a selection set, `zoom {"mode":"object"}` after selecti
 
 MCP tools include reviewed `execute` commands, the eight command packs backed by 416 explicit
 command policies, `inspect_drawing`, `query_entities`, `render`, `screenshot`, `ui_inspect` and
-`export_stl` (after selecting an export folder and enabling edits). The desktop app's JSON control channel is documented in
+`export_3mf` and `export_stl` (after selecting an export folder and enabling edits). The desktop app's JSON control channel is documented in
 [docs/control-protocol.md](docs/control-protocol.md).
 
 To run LISP routines, scripts and alias files, or to drive axialCAD from your own programs, see

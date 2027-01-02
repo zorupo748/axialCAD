@@ -36,6 +36,7 @@ const TOOLS: &[&str] = &[
     "ui_inspect",
     "pack_catalog",
     "export_stl",
+    "export_3mf",
 ];
 
 type CredentialResult = Result<Option<String>, String>;
@@ -1490,7 +1491,7 @@ impl LocalBackend {
 
 impl Backend for LocalBackend {
     fn call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
-        let is_stl_export = method == "engine.execute" && params.get("command").and_then(Value::as_str) == Some("export.stl");
+        let is_stl_export = method == "engine.execute" && params.get("command").and_then(Value::as_str).and_then(print_format).is_some();
         let _stl_export_guard = if is_stl_export && !self.stl_export_lock_held {
             Some(self.stl_export_lock.lock().map_err(|_| "STL export lock unavailable".to_string())?)
         } else {
@@ -1503,15 +1504,15 @@ impl Backend for LocalBackend {
             "drawing.inspect" | "engine.commands" | "ui.inspect" | "ui.render" | "ui.screenshot" => {}
             "engine.execute" => {
                 let command = params.get("command").and_then(Value::as_str).ok_or("Missing command")?;
-                if command == "export.stl" {
+                if let Some(extension) = print_format(command) {
                     if !self.edit {
-                        return Err("Drawing edits must be enabled before STL export".into());
+                        return Err("Drawing edits must be enabled before exporting a file".into());
                     }
                     // MCP always uses create-only publication, even if a client supplies false.
                     if let Some(object) = params.get_mut("params").and_then(Value::as_object_mut) {
                         object.insert("no_overwrite".into(), Value::Bool(true));
                     }
-                    validate_safe_stl_path(&params["params"], &self.export_directory, self.edit)?;
+                    validate_safe_export_path(&params["params"], extension, &self.export_directory, self.edit)?;
                 } else if !matches!(command, "entities" | "texts") {
                     local_policy::validate_with(self.edit, self.destructive, command, &params["params"])?;
                 }
@@ -1797,14 +1798,23 @@ fn open_folder(path: &Path) -> Result<(), String> {
     command.spawn().map(|_| ()).map_err(|error| format!("Cannot open STL export folder {}: {error}", path.display()))
 }
 
-/// Choose the first unused STL name. `symlink_metadata` also treats dangling symlinks,
+/// The file extension of an export command that writes a file for 3D printing.
+fn print_format(command: &str) -> Option<&'static str> {
+    match command {
+        "export.stl" => Some("stl"),
+        "export.3mf" => Some("3mf"),
+        _ => None,
+    }
+}
+
+/// Choose the first unused export name. `symlink_metadata` also treats dangling symlinks,
 /// directories and other existing entries as occupied, so none can be replaced accidentally.
-fn available_stl_path(directory: &Path, name: &str) -> Result<PathBuf, String> {
+fn available_export_path(directory: &Path, name: &str, extension: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.len() > 48 || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
         return Err("STL export name must use 1–48 letters, digits, hyphens or underscores".into());
     }
     for index in 1..=MAX_STL_NAME_ATTEMPTS {
-        let filename = if index == 1 { format!("{name}.stl") } else { format!("{name}-{index}.stl") };
+        let filename = if index == 1 { format!("{name}.{extension}") } else { format!("{name}-{index}.{extension}") };
         let candidate = directory.join(filename);
         match std::fs::symlink_metadata(&candidate) {
             Ok(_) => {}
@@ -1815,7 +1825,7 @@ fn available_stl_path(directory: &Path, name: &str) -> Result<PathBuf, String> {
     Err(format!("Cannot allocate an STL filename for {name}: too many existing files"))
 }
 
-fn validate_safe_stl_path(params: &Value, export_directory: &Mutex<ExportDirectory>, create_default: bool) -> Result<(), String> {
+fn validate_safe_export_path(params: &Value, extension: &str, export_directory: &Mutex<ExportDirectory>, create_default: bool) -> Result<(), String> {
     let output = params.get("path").and_then(Value::as_str).ok_or("STL export path is missing")?;
     let output = Path::new(output);
     if !output.is_absolute() {
@@ -1828,8 +1838,8 @@ fn validate_safe_stl_path(params: &Value, export_directory: &Mutex<ExportDirecto
         return Err("STL exports are restricted to the active export folder".into());
     }
     let filename = output.file_name().and_then(|name| name.to_str()).ok_or("STL export filename is invalid")?;
-    let Some(stem) = filename.strip_suffix(".stl") else {
-        return Err("STL export filename must end in .stl".into());
+    let Some(stem) = filename.strip_suffix(extension).and_then(|rest| rest.strip_suffix('.')) else {
+        return Err(format!("Export filename must end in .{extension}"));
     };
     if stem.is_empty() || !stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
         return Err("STL export filename is invalid".into());
@@ -1870,10 +1880,11 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             }
             return Some(tool_reply(message["id"].clone(), catalog, false));
         }
-        if tool == "export_stl" {
+        if let Some(extension @ ("stl" | "3mf")) = tool.strip_prefix("export_") {
             let Some(values) = args.as_object() else { return invalid("Export arguments must be an object") };
-            if values.keys().any(|key| !matches!(key.as_str(), "handles" | "name" | "tolerance_mm" | "operationId")) {
-                return invalid("Parameters outside the STL export tool contract");
+            const OPTIONS: [&str; 5] = ["tolerance_mm", "quality", "mode", "drop_to_bed", "dry_run"];
+            if values.keys().any(|key| !matches!(key.as_str(), "handles" | "name" | "operationId") && !OPTIONS.contains(&key.as_str())) {
+                return invalid("Parameters outside the export tool contract");
             }
             if !backend.edit {
                 return invalid("Drawing edits must be enabled before STL export");
@@ -1890,9 +1901,15 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             if name.is_empty() || name.len() > 48 || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
                 return invalid("STL export name must use 1–48 letters, digits, hyphens or underscores");
             }
-            let tolerance = args.get("tolerance_mm").and_then(Value::as_f64).unwrap_or(0.05);
-            if !tolerance.is_finite() || !(0.01..=1.0).contains(&tolerance) {
-                return invalid("STL tolerance must be between 0.01 and 1 mm");
+            if args.get("tolerance_mm").is_some_and(|v| !v.as_f64().is_some_and(|t| (0.01..=1.0).contains(&t))) {
+                return invalid("Export tolerance must be between 0.01 and 1 mm");
+            }
+            let one_of = |key: &str, allowed: [&str; 3]| args.get(key).is_none_or(|v| v.as_str().is_some_and(|v| allowed.contains(&v)));
+            if !one_of("quality", ["draft", "normal", "fine"]) || !one_of("mode", ["together", "merge", "separate"]) {
+                return invalid("`quality` must be draft, normal or fine; `mode` together, merge or separate");
+            }
+            if ["drop_to_bed", "dry_run"].iter().any(|key| args.get(key).is_some_and(|v| !v.is_boolean())) {
+                return invalid("`drop_to_bed` and `dry_run` must be true or false");
             }
             if let Err(error) = claim_operation(operations, args.get("operationId").and_then(Value::as_str)) {
                 return invalid(error);
@@ -1916,21 +1933,27 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
             // write refuses, and the next free name is tried.
             let mut taken = 0;
             return Some(loop {
-                let output = match available_stl_path(&directory, name) {
+                let output = match available_export_path(&directory, name, extension) {
                     Ok(output) => output,
                     Err(error) => return invalid(error.as_str()),
                 };
                 let output_path = output.to_string_lossy().into_owned();
-                let params = json!({
-                    "handles":handles,
-                    "path":output_path.clone(),
-                    "unit":"mm",
-                    "save_units":false,
-                    "tolerance_mm":tolerance
-                });
-                match call_backend.call("engine.execute", json!({"command":"export.stl","params":params})) {
+                // The drawing's own units apply; the file is always in millimetres.
+                let mut params = json!({"handles":handles, "path":output_path.clone(), "save_units":false});
+                if let Some(object) = params.as_object_mut() {
+                    for key in OPTIONS {
+                        if let Some(value) = args.get(key) {
+                            object.insert(key.into(), value.clone());
+                        }
+                    }
+                }
+                match call_backend.call("engine.execute", json!({"command":format!("export.{extension}"),"params":params})) {
                     Ok(mut result) => {
-                        if let Some(object) = result.as_object_mut() {
+                        // A dry run writes nothing, and a separate export names its own files.
+                        if let Some(object) = result.as_object_mut()
+                            && object.get("dry_run") != Some(&Value::Bool(true))
+                            && !object.contains_key("files")
+                        {
                             object.insert("path".into(), json!(output_path));
                         }
                         break tool_reply(message["id"].clone(), result, false);
@@ -2005,7 +2028,7 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
                 .map(|rule| rule.command.as_str())
                 .chain(["operation.status"]);
             execute["description"] = json!(
-                "Execute an admitted axialCAD command by id with JSON params (see list_commands or pack_catalog for parameter docs). Mutating commands require a unique operationId (16-64 chars). Multi-operand 3D booleans in one call: union {handles:[\"A\",\"B\",\"C\"]}, intersect {handles:[...]}, subtract {from:[\"A\"], remove:[\"B\",\"C\"]}. When chaining solid booleans to build a model, pass delete_operands:true so only the result remains (the default false keeps every operand and accumulates redundant mega-solids). For STL export use the dedicated export_stl tool (tools/list), not the export.stl command. To ask how a timed-out write ended, send command operation.status with params {operationId: the one it was sent with}."
+                "Execute an admitted axialCAD command by id with JSON params (see list_commands or pack_catalog for parameter docs). Mutating commands require a unique operationId (16-64 chars). Multi-operand 3D booleans in one call: union {handles:[\"A\",\"B\",\"C\"]}, intersect {handles:[...]}, subtract {from:[\"A\"], remove:[\"B\",\"C\"]}. When chaining solid booleans to build a model, pass delete_operands:true so only the result remains (the default false keeps every operand and accumulates redundant mega-solids). To export for 3D printing use the dedicated export_3mf or export_stl tools (tools/list), not the export commands. To ask how a timed-out write ended, send command operation.status with params {operationId: the one it was sent with}."
             );
             execute["inputSchema"]["properties"]["command"]["enum"] = json!(commands.collect::<Vec<_>>());
             execute["inputSchema"]["properties"]["operationId"] = json!({"type":"string","minLength":16,"maxLength":64});
@@ -2051,21 +2074,24 @@ fn dispatch(backend: &LocalBackend, operations: &Mutex<HashSet<String>>, message
         }));
         // Always listed so MCP clients can discover STL export. The default
         // folder is computed by the desktop; MCP clients cannot choose it.
-        tools.push(json!({
-            "name":"export_stl",
-            "description":"Export selected solid handles as a validated STL into the default axialCAD-export folder in the system documents folder, or into the folder chosen in axialCAD's MCP panel. The default is created when drawing edits are enabled and recreated if deleted; a missing chosen folder returns an error with its path. The filename is name.stl, then name-2.stl, name-3.stl and so on when those names are occupied; existing files are never overwritten, and the full created path is returned. Requires drawing edits enabled. MCP clients cannot choose or change the folder.",
-            "inputSchema":{
-                "type":"object",
-                "properties":{
-                    "handles":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"string"}},
-                    "name":{"type":"string","minLength":1,"maxLength":48},
-                    "tolerance_mm":{"type":"number","minimum":0.01,"maximum":1},
-                    "operationId":{"type":"string","minLength":16,"maxLength":64}
-                },
-                "required":["handles","operationId"]
-            },
-            "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}
-        }));
+        let options = json!({
+            "handles":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"string"}},
+            "name":{"type":"string","minLength":1,"maxLength":48},
+            "quality":{"type":"string","enum":["draft","normal","fine"]},
+            "mode":{"type":"string","enum":["together","merge","separate"]},
+            "drop_to_bed":{"type":"boolean"},
+            "dry_run":{"type":"boolean"},
+            "tolerance_mm":{"type":"number","minimum":0.01,"maximum":1},
+            "operationId":{"type":"string","minLength":16,"maxLength":64}
+        });
+        for (tool, format) in [("export_3mf", "3MF (preferred for 3D printing)"), ("export_stl", "STL (only for software that can't read 3MF)")] {
+            tools.push(json!({
+                "name":tool,
+                "description":format!("Export solid handles as {format}, in millimetres, into the default axialCAD-export folder in the system documents folder, or into the folder chosen in axialCAD's MCP panel. The default is created when drawing edits are enabled and recreated if deleted; a missing chosen folder returns an error with its path. The filename is name, then name-2, name-3 and so on when those names are occupied; existing files are never overwritten, and the full created path is returned. Solids that touch or overlap need `mode`: merge (boolean union), separate (one file each, listed in `files`) or together. Parts stand on Z=0 in the file unless drop_to_bed is false. dry_run reports triangles and size and writes nothing. Requires drawing edits enabled. MCP clients cannot choose or change the folder."),
+                "inputSchema":{"type":"object", "properties":options.clone(), "required":["handles","operationId"]},
+                "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}
+            }));
+        }
     }
     Some(reply)
 }
@@ -2485,10 +2511,10 @@ mod tests {
         let state = ExportDirectory { selected: Some(selected.clone()), default: Some(root.join("default")) };
         let directory = Arc::new(Mutex::new(state));
         let output = selected.join("axialcad-random.stl");
-        assert!(validate_safe_stl_path(&json!({"path":output}), &directory, true).is_ok());
-        assert!(validate_safe_stl_path(&json!({"path":root.join("outside.stl")}), &directory, true).is_err());
+        assert!(validate_safe_export_path(&json!({"path":output}), "stl", &directory, true).is_ok());
+        assert!(validate_safe_export_path(&json!({"path":root.join("outside.stl")}), "stl", &directory, true).is_err());
         std::fs::write(&output, b"existing").unwrap();
-        assert!(validate_safe_stl_path(&json!({"path":output}), &directory, true).is_err());
+        assert!(validate_safe_export_path(&json!({"path":output}), "stl", &directory, true).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2579,6 +2605,39 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(response["result"]["structuredContent"]["path"], json!(selected.join("part-2.stl").to_string_lossy()));
         assert_eq!(std::fs::read(selected.join("part.stl")).unwrap(), b"theirs");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_3mf_tool_writes_into_the_same_folder_with_the_printing_options() {
+        let root = export_test_root("threemf-tool");
+        let selected = root.join("selected");
+        std::fs::create_dir_all(&selected).unwrap();
+        std::fs::write(selected.join("part.3mf"), b"mine").unwrap();
+        let state = ExportDirectory { selected: Some(selected.clone()), default: Some(root.join("default")) };
+        let (tx, rx) = mpsc::sync_channel(4);
+        let backend = stl_backend(tx, true, state);
+        let worker = std::thread::spawn(move || {
+            let request = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(request.begin());
+            assert_eq!(request.params["command"], "export.3mf");
+            let params = request.params["params"].clone();
+            request.reply.send(json!({"ok":true,"result":{"status":"ok"}})).unwrap();
+            params
+        });
+        let mut call = stl_request_named("threemf-operation-1", "part");
+        call["params"]["name"] = json!("export_3mf");
+        call["params"]["arguments"]["mode"] = json!("merge");
+        let response = dispatch(&backend, &Mutex::new(HashSet::new()), call.clone()).unwrap();
+        let params = worker.join().unwrap();
+        assert_eq!(params["path"], json!(selected.join("part-2.3mf").to_string_lossy()));
+        assert_eq!((&params["mode"], &params["no_overwrite"]), (&json!("merge"), &json!(true)));
+        assert_eq!(response["result"]["structuredContent"]["path"], params["path"]);
+
+        call["params"]["arguments"]["operationId"] = json!("threemf-operation-2");
+        call["params"]["arguments"]["mode"] = json!("../elsewhere");
+        let refused = dispatch(&backend, &Mutex::new(HashSet::new()), call).unwrap();
+        assert!(refused["error"]["message"].as_str().unwrap().contains("mode"), "{refused}");
         std::fs::remove_dir_all(root).unwrap();
     }
 

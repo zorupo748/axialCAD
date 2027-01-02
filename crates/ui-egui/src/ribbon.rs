@@ -402,7 +402,11 @@ pub const TABS: &[RibbonTab] = &[
                         CompactItem::Button { icon: Icon::Switcher, id: "ui.toggle.ucsicon", label: "", tip: "UCS Icon" },
                     ]),
                 ],
-                more: &[("massprop", "Region/Mass Properties", Icon::Area), ("stlout", "Export STL...", Icon::Export)],
+                more: &[
+                    ("massprop", "Region/Mass Properties", Icon::Area),
+                    ("ui.dialog.print3d", "Export for 3D Printing...", Icon::Export),
+                    ("stlout", "Export STL...", Icon::Export),
+                ],
             },
         ],
     },
